@@ -94,6 +94,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckQueuePersistence(asm);
             CheckUnplayableSkip(asm);
             CheckLyricProtocol(asm);
+            CheckLyricScroll(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -564,6 +565,105 @@ namespace Hd2Qd.HD2Music.Verify
         static object engineOf(Assembly asm)
         {
             return Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.Engine"), Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
+        }
+
+        /// <summary>The sheet is rebuilt when a new song's lyrics arrive, and the scroll has to
+        /// follow that rebuild: a deep offset from the previous song, clamped by the shorter new
+        /// sheet, parks the list at its bottom with the first lines off screen.</summary>
+        static void CheckLyricScroll(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine");
+            MethodInfo refresh = playerType?.GetMethod("RefreshLyricSheet", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo sheetField = playerType?.GetField("_lyricSheet", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo rowsField = stateType?.GetField("LyricRows");
+            if (engineType == null || playerType == null || stateType == null || lineType == null
+                || refresh == null || sheetField == null || rowsField == null)
+            {
+                Fail("PlayerView.RefreshLyricSheet or _lyricSheet is missing");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(playerType, engineOf(asm));
+            Layout(view);
+            var sheet = (ListBox)sheetField.GetValue(view);
+            Func<int, int, string, object> song = (count, index, title) =>
+            {
+                object state = Activator.CreateInstance(stateType);
+                stateType.GetField("Title").SetValue(state, title);
+                stateType.GetField("State").SetValue(state, "playing");
+                stateType.GetField("LyricIndex").SetValue(state, index);
+                var rows = (System.Collections.IList)rowsField.GetValue(state);
+                for (int i = 0; i < count; i++)
+                {
+                    object line = Activator.CreateInstance(lineType);
+                    lineType.GetField("At").SetValue(line, i * 3.0);
+                    lineType.GetField("Text").SetValue(line, title + " line " + i);
+                    rows.Add(line);
+                }
+                return state;
+            };
+            refresh.Invoke(view, new object[] { song(90, 0, "A") });
+            refresh.Invoke(view, new object[] { song(90, 80, "A") });
+            Layout(view);
+            double deep = OffsetOf(sheet);
+            refresh.Invoke(view, new object[] { song(24, 0, "B") });
+            Layout(view);
+            double after = OffsetOf(sheet);
+            if (deep < 40.0)
+            {
+                Fail("the harness could not scroll the long song deep enough to test the switch: " + deep);
+                return;
+            }
+            if (after > 1.0)
+            {
+                Fail("the sheet kept the previous song's scroll: a switch to a short song lands at " + after);
+                return;
+            }
+            // The position the plugin publishes right after a skip is still the outgoing
+            // stream's, so the first index of the new sheet can already be its last line.
+            // A new song opens at its first line; the sheet follows once it plays on.
+            refresh.Invoke(view, new object[] { song(90, 0, "C") });
+            refresh.Invoke(view, new object[] { song(90, 80, "C") });
+            Layout(view);
+            refresh.Invoke(view, new object[] { song(24, 23, "D") });
+            Layout(view);
+            double stale = OffsetOf(sheet);
+            if (stale > 1.0)
+            {
+                Fail("a new song opened at its last line because the old position was still published: offset " + stale);
+                return;
+            }
+            // and it must still follow the sung line within one song
+            refresh.Invoke(view, new object[] { song(90, 0, "E") });
+            refresh.Invoke(view, new object[] { song(90, 40, "E") });
+            Layout(view);
+            double follows = OffsetOf(sheet);
+            if (follows < 30.0)
+            {
+                Fail("the sheet stopped following the sung line within a song: offset " + follows);
+                return;
+            }
+            Pass("the lyric sheet follows the new song instead of keeping the old scroll depth");
+        }
+
+        static double OffsetOf(DependencyObject node)
+        {
+            if (node is ScrollViewer viewer)
+            {
+                return viewer.VerticalOffset;
+            }
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                double found = OffsetOf(VisualTreeHelper.GetChild(node, i));
+                if (found >= 0.0)
+                {
+                    return found;
+                }
+            }
+            return -1.0;
         }
 
         static void CheckTab(Assembly asm, object engine)

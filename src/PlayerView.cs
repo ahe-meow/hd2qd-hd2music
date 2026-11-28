@@ -67,6 +67,7 @@ namespace Hd2Qd.HD2Music
         string _qualityRequested;
         ListBox _lyricSheet;
         string _lyricSheetSignature = "";
+        string _lyricSheetTitle = "";
         int _lyricShown = -1;
 
         bool _lyricRebuilt;
@@ -516,7 +517,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.0.5 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.0.6 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -1792,9 +1793,11 @@ namespace Hd2Qd.HD2Music
         {
             string signature = state.LyricRows.Count + "|" + state.Title
                 + "|" + (state.LyricRows.Count > 0 ? state.LyricRows[0].Text : "");
+            bool switched = !string.Equals(_lyricSheetTitle, state.Title, StringComparison.Ordinal);
             if (signature != _lyricSheetSignature)
             {
                 _lyricSheetSignature = signature;
+                _lyricSheetTitle = state.Title;
                 _lyricSheet.Items.Clear();
                 foreach (LyricLine line in state.LyricRows)
                 {
@@ -1873,7 +1876,11 @@ namespace Hd2Qd.HD2Music
                         blocks[2].FontSize = (active ? 14.0 : 12.5) * _lyricFontScale;
                     }
                 }
-                CenterLyric(current);
+                // A new song opens at its first line. The position the plugin publishes just
+                // after a skip is still the outgoing stream's, so the first index of the new
+                // sheet can already be its last line; centring on it parked the panel at the
+                // bottom. From the next line on the sheet follows the sung one as usual.
+                CenterLyric(switched ? -1 : current);
             }
         }
 
@@ -1930,6 +1937,9 @@ namespace Hd2Qd.HD2Music
             }
             if (index >= _lyricSheet.Items.Count)
             {
+                // an index from a longer sheet: park at the top instead of leaving whatever
+                // depth the previous song had, which the shorter sheet would clamp to its end
+                viewer.ScrollToVerticalOffset(0.0);
                 return;
             }
             double rows = viewer.ViewportHeight > 0.0 ? viewer.ViewportHeight : 11.0;
