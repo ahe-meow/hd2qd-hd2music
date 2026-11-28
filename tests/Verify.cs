@@ -514,6 +514,41 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("no payload pins the unlock header the helper writes into data.dat");
                 return;
             }
+            // 1.2.9 swapped the whole body: new session, 189851 bytes, new digest and a new
+            // 32-byte unlock header. Without its row a deployed 1.2.9 pack gets no reply at all
+            // and the mod's own UI never loads, which reads as "the plugin does nothing".
+            bool latest = false;
+            foreach (object row in rows)
+            {
+                Type payload = row.GetType();
+                if ((long)payload.GetField("Size").GetValue(row) != 189851L)
+                {
+                    continue;
+                }
+                byte[] key = payload.GetField("Unlock")?.GetValue(row) as byte[];
+                if (!Same((string)payload.GetField("Digest").GetValue(row),
+                        "981387e41ea6c6e08411ef98848c284df673246fd05110ba55c515fd23cbcf01")
+                    || key == null || key.Length != 32
+                    || !Same((string)payload.GetField("UnlockedDigest").GetValue(row),
+                        "dd023f42acc521cd8833820bd44902c85f711810f7b37ace66095fe8059146de"))
+                {
+                    Fail("DataHub's 1.2.9 payload row is wrong: digest, unlock or delivered digest");
+                    return;
+                }
+                string unlock = BitConverter.ToString(System.Security.Cryptography.SHA256.Create().ComputeHash(key))
+                    .Replace("-", "").ToLowerInvariant();
+                if (!Same(unlock, "7c03e0230bd33638983102c0993ed2fab89ba503421c0eb89be5935b994f0d60"))
+                {
+                    Fail("DataHub's 1.2.9 unlock header does not hash to the signed unlock_digest");
+                    return;
+                }
+                latest = true;
+            }
+            if (!latest)
+            {
+                Fail("DataHub does not know the 1.2.9 payload (189851 bytes)");
+                return;
+            }
             // 1.2.6 moved the body behind the handshake, so the heartbeat cannot precede it:
             // if these two ever stop being wired the plugin deadlocks against a live game
             PropertyInfo handshaked = hub.GetProperty("Handshaked");
@@ -523,7 +558,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("a delivered handshake must count as liveness (DataHub.Handshaked -> GameWatch.Modern)");
                 return;
             }
-            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, 1.2.7's unlock header installed, delivered only when the helper is absent, and counted as liveness until the mod beats back");
+            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, the 1.2.7 and 1.2.9 unlock headers installed, delivered only when the helper is absent, and counted as liveness until the mod beats back");
         }
 
         static object engineOf(Assembly asm)
@@ -1091,6 +1126,9 @@ namespace Hd2Qd.HD2Music.Verify
 
         static bool Has(Type type, string name, Type returns) =>
             type.GetMethod(name, BindingFlags.Public | BindingFlags.Static)?.ReturnType == returns;
+
+        static bool Same(string left, string right) =>
+            string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
         static void Pass(string text) => Console.WriteLine("  ok   " + text);
 
