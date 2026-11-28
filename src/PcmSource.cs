@@ -3,7 +3,10 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
+using IStream = System.Runtime.InteropServices.ComTypes.IStream;
+using STATSTG = System.Runtime.InteropServices.ComTypes.STATSTG;
 using System.Text;
 using System.Threading;
 
@@ -202,11 +205,34 @@ public sealed class PcmSource
 	bool PumpMediaFoundation()
 	{
 		Mf.IMFSourceReader reader = null;
+		NetStream net = null;
 		try
 		{
 			try
 			{
-				reader = Mf.OpenPcm(_url, Rate, Channels);
+				// the player's own download, so that Kill aborts it at once: a stalled read
+				// inside Media Foundation's HTTP stream can be cancelled by nothing, and it
+				// retries for about 3 minutes
+				net = NetStream.Open(_url, _kill.Token);
+				if (net != null)
+				{
+					try
+					{
+						reader = Mf.OpenPcm(net, Rate, Channels);
+					}
+					catch (COMException) when (!_kill.IsCancellationRequested)
+					{
+						// the download worked but Media Foundation did not take it (an
+						// unexpected content type): let it open the URL itself
+						net.Close();
+						net = null;
+					}
+				}
+				if (reader == null)
+				{
+					_kill.Token.ThrowIfCancellationRequested();
+					reader = Mf.OpenPcm(_url, Rate, Channels);
+				}
 				if (_position > 0.0)
 				{
 					Mf.Seek(reader, _position);
@@ -263,6 +289,7 @@ public sealed class PcmSource
 		finally
 		{
 			Mf.Release(reader);
+			net?.Close();
 		}
 	}
 
@@ -420,11 +447,66 @@ internal static class Mf
 		}
 	}
 
+	[DllImport("mfplat.dll", ExactSpelling = true)]
+	static extern int MFCreateMFByteStreamOnStream(IStream stream, out IntPtr byteStream);
+
+	[DllImport("mfreadwrite.dll", ExactSpelling = true)]
+	static extern int MFCreateSourceReaderFromByteStream(IntPtr byteStream, IntPtr attributes, out IMFSourceReader reader);
+
+	static readonly Guid AttributesIid = new Guid("2cd2d921-c447-44a7-a13c-4adabfc247e3");
+
+	static readonly Guid ContentType = new Guid("fc358289-3cb6-460c-a424-b6681260375a");
+
+	/// <summary>IMFAttributes::SetString: IUnknown (3), then SetString is the 23rd method.</summary>
+	const int SetStringSlot = 25;
+
+	[UnmanagedFunctionPointer(CallingConvention.StdCall)]
+	delegate int SetStringMethod(IntPtr self, ref Guid key, [MarshalAs(UnmanagedType.LPWStr)] string value);
+
 	public static IMFSourceReader OpenPcm(string url, int rate, int channels)
 	{
 		Startup();
 		IMFSourceReader reader;
 		Check(MFCreateSourceReaderFromURL(url, IntPtr.Zero, out reader), "MFCreateSourceReaderFromURL");
+		return Configure(reader, rate, channels);
+	}
+
+	/// <summary>A reader on the player's own download; the content type picks the MP3 or FLAC
+	/// source, as the URL would.</summary>
+	public static IMFSourceReader OpenPcm(NetStream stream, int rate, int channels)
+	{
+		Startup();
+		IntPtr byteStream;
+		Check(MFCreateMFByteStreamOnStream(stream, out byteStream), "MFCreateMFByteStreamOnStream");
+		try
+		{
+			IntPtr attributes;
+			Guid iid = AttributesIid;
+			if (stream.ContentType != null && Marshal.QueryInterface(byteStream, ref iid, out attributes) >= 0)
+			{
+				try
+				{
+					IntPtr method = Marshal.ReadIntPtr(Marshal.ReadIntPtr(attributes), SetStringSlot * IntPtr.Size);
+					Guid key = ContentType;
+					((SetStringMethod)Marshal.GetDelegateForFunctionPointer(method, typeof(SetStringMethod)))(attributes, ref key, stream.ContentType);
+				}
+				finally
+				{
+					Marshal.Release(attributes);
+				}
+			}
+			IMFSourceReader reader;
+			Check(MFCreateSourceReaderFromByteStream(byteStream, IntPtr.Zero, out reader), "MFCreateSourceReaderFromByteStream");
+			return Configure(reader, rate, channels);
+		}
+		finally
+		{
+			Marshal.Release(byteStream);
+		}
+	}
+
+	static IMFSourceReader Configure(IMFSourceReader reader, int rate, int channels)
+	{
 		IMFMediaType type = null;
 		try
 		{
@@ -626,5 +708,264 @@ internal static class Mf
 		[PreserveSig] int Lock(out IntPtr data, out int maxLength, out int currentLength);
 		[PreserveSig] int Unlock();
 		[PreserveSig] int GetCurrentLength(out int length);
+	}
+}
+
+/// <summary>The stream's bytes, downloaded by the player and read by Media Foundation through
+/// IStream. Kill aborts the request, so a read that waits on a stalled CDN fails at once. A
+/// read that breaks or waits 8 s reconnects from where it stopped (Range), like ffmpeg's
+/// -rw_timeout 8000000 -reconnect 1.</summary>
+internal sealed class NetStream : IStream
+{
+	const int TimeoutMs = 8000;
+
+	const int Reconnects = 3;
+
+	/// <summary>A forward seek shorter than this reads on instead of reconnecting.</summary>
+	const long SkipLimit = 256 * 1024;
+
+	readonly string _url;
+
+	readonly CancellationToken _kill;
+
+	readonly object _gate = new object();
+
+	HttpWebRequest _request;
+
+	HttpWebResponse _response;
+
+	Stream _body;
+
+	long _at;
+
+	long _position;
+
+	/// <summary>Set once the reconnects are spent: every later read fails at once, so Media
+	/// Foundation stops instead of asking again.</summary>
+	bool _broken;
+
+	public long Length;
+
+	/// <summary>audio/mpeg or audio/flac, from the URL's extension or else the server.</summary>
+	public string ContentType;
+
+	NetStream(string url, CancellationToken kill)
+	{
+		_url = url;
+		_kill = kill;
+	}
+
+	/// <summary>Null when the URL is not HTTP(S) or the server gives no length; Media
+	/// Foundation then opens the URL itself.</summary>
+	public static NetStream Open(string url, CancellationToken kill)
+	{
+		if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+		{
+			return null;
+		}
+		NetStream stream = new NetStream(url, kill);
+		kill.Register(stream.Close);
+		stream.Connect(0);
+		if (stream.Length <= 0)
+		{
+			stream.Close();
+			return null;
+		}
+		string path = new Uri(url).AbsolutePath.ToLowerInvariant();
+		stream.ContentType = path.EndsWith(".flac") ? "audio/flac" : path.EndsWith(".mp3") ? "audio/mpeg" : stream.ContentType;
+		return stream;
+	}
+
+	void Connect(long offset)
+	{
+		Close();
+		HttpWebRequest request = (HttpWebRequest)WebRequest.Create(_url);
+		request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+		request.Timeout = TimeoutMs;
+		request.ReadWriteTimeout = TimeoutMs;
+		request.AllowAutoRedirect = true;
+		// the current stream, the next one and a reconnect may share a CDN host
+		request.ServicePoint.ConnectionLimit = Math.Max(request.ServicePoint.ConnectionLimit, 8);
+		if (offset > 0)
+		{
+			request.AddRange(offset);
+		}
+		lock (_gate)
+		{
+			_kill.ThrowIfCancellationRequested();
+			_request = request;
+		}
+		HttpWebResponse response = (HttpWebResponse)request.GetResponse();
+		try
+		{
+			if (offset > 0 && response.StatusCode != HttpStatusCode.PartialContent)
+			{
+				throw new IOException("the server ignored the Range request");
+			}
+			if (Length <= 0)
+			{
+				Length = response.ContentLength;
+				ContentType = response.ContentType;
+			}
+			lock (_gate)
+			{
+				_kill.ThrowIfCancellationRequested();
+				_response = response;
+				_body = response.GetResponseStream();
+				_at = offset;
+			}
+		}
+		catch
+		{
+			request.Abort();
+			response.Close();
+			throw;
+		}
+	}
+
+	/// <summary>Drops the connection without reading the rest of the body, which Close on an
+	/// unfinished response would wait for.</summary>
+	public void Close()
+	{
+		lock (_gate)
+		{
+			try
+			{
+				_request?.Abort();
+			}
+			catch
+			{
+			}
+			try
+			{
+				_response?.Close();
+			}
+			catch
+			{
+			}
+			_request = null;
+			_response = null;
+			_body = null;
+		}
+	}
+
+	public void Read(byte[] pv, int cb, IntPtr pcbRead)
+	{
+		int total = 0;
+		int failures = 0;
+		cb = (int)Math.Min(cb, Math.Max(0, Length - _position));
+		while (total < cb)
+		{
+			_kill.ThrowIfCancellationRequested();
+			if (_broken)
+			{
+				throw new IOException("the stream broke");
+			}
+			try
+			{
+				if (_body == null || _position < _at || _position - _at > SkipLimit)
+				{
+					Connect(_position);
+				}
+				int read;
+				if (_at < _position)
+				{
+					read = _body.Read(pv, total, (int)Math.Min(cb - total, _position - _at));
+					if (read <= 0)
+					{
+						throw new IOException("the stream ended early");
+					}
+					_at += read;
+					continue;
+				}
+				read = _body.Read(pv, total, cb - total);
+				if (read <= 0)
+				{
+					throw new IOException("the stream ended early");
+				}
+				total += read;
+				_position += read;
+				_at += read;
+				failures = 0;
+			}
+			catch (Exception) when (!_kill.IsCancellationRequested && ++failures <= Reconnects)
+			{
+				Close();
+				_kill.WaitHandle.WaitOne(Math.Min(2000, 500 * failures));
+			}
+			catch
+			{
+				_broken = true;
+				Close();
+				throw;
+			}
+		}
+		if (pcbRead != IntPtr.Zero)
+		{
+			Marshal.WriteInt32(pcbRead, total);
+		}
+	}
+
+	public void Seek(long dlibMove, int dwOrigin, IntPtr plibNewPosition)
+	{
+		long position = dwOrigin == 0 ? dlibMove : dwOrigin == 1 ? _position + dlibMove : Length + dlibMove;
+		if (position < 0)
+		{
+			throw new IOException("seek before the start");
+		}
+		_position = position;
+		if (plibNewPosition != IntPtr.Zero)
+		{
+			Marshal.WriteInt64(plibNewPosition, position);
+		}
+	}
+
+	public void Stat(out STATSTG pstatstg, int grfStatFlag)
+	{
+		pstatstg = new STATSTG
+		{
+			type = 2,
+			cbSize = Length,
+			grfMode = 0
+		};
+	}
+
+	public void Write(byte[] pv, int cb, IntPtr pcbWritten)
+	{
+		throw new NotSupportedException();
+	}
+
+	public void SetSize(long libNewSize)
+	{
+		throw new NotSupportedException();
+	}
+
+	public void CopyTo(IStream pstm, long cb, IntPtr pcbRead, IntPtr pcbWritten)
+	{
+		throw new NotSupportedException();
+	}
+
+	public void Commit(int grfCommitFlags)
+	{
+	}
+
+	public void Revert()
+	{
+		throw new NotSupportedException();
+	}
+
+	public void LockRegion(long libOffset, long cb, int dwLockType)
+	{
+		throw new NotSupportedException();
+	}
+
+	public void UnlockRegion(long libOffset, long cb, int dwLockType)
+	{
+		throw new NotSupportedException();
+	}
+
+	public void Clone(out IStream ppstm)
+	{
+		throw new NotSupportedException();
 	}
 }
