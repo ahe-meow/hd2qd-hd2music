@@ -182,6 +182,11 @@ public sealed class Engine : IDisposable
 
 	private DateTime _blockedUntil;
 
+	/// <summary>The queue index the announcement belongs to. The outgoing stream reports
+	/// "playing" for a moment after a skip starts, so the pending advance cannot be judged by
+	/// the published state: it is due while this index is still the one selected.</summary>
+	private int _blockedIndex = -1;
+
 	/// <summary>Unplayable tracks in a row: a queue where nothing plays must stop, not cycle.</summary>
 	private int _blockedCount;
 
@@ -3540,6 +3545,7 @@ public sealed class Engine : IDisposable
 			{
 				// not one track of the queue plays: stop here rather than cycle for ever
 				_blocked = null;
+				_blockedIndex = -1;
 				_blockedCount = 0;
 				_state = "finished";
 				_notice = "歌单中没有可播放的歌曲";
@@ -3547,10 +3553,31 @@ public sealed class Engine : IDisposable
 			}
 			string line = UnplayableText(track, I18n.CurrentLang);
 			_blocked = line;
+			_blockedIndex = index;
 			_blockedUntil = DateTime.UtcNow.AddMilliseconds(AnnounceMs);
 			_state = "buffering";
 			// the lyric panel carries the sentence; the notice only explains the move
 			_notice = I18n.Text("正在切到下一首…");
+			// the state file only carries the sentence: keep the id and the level asked for,
+			// or a report of "it will not play" cannot be told from a broken download
+			Util.Log("unplayable id=" + track.Id + " quality=" + _quality);
+		}
+		// The track being left must not keep playing under a "skipping" notice: left running,
+		// it also reported "playing" on the next tick and the pending advance was dropped.
+		if (Player != null)
+		{
+			Player.Close();
+		}
+	}
+
+	/// <summary>Whether the announced skip is due and still belongs to the track on screen.
+	/// Judged on the queue index, never on _state: the stream being left reports "playing"
+	/// until it is closed, and that status once cancelled every advance.</summary>
+	private bool BlockedDue()
+	{
+		lock (_lock)
+		{
+			return _blocked != null && DateTime.UtcNow >= _blockedUntil && _index == _blockedIndex;
 		}
 	}
 
@@ -3558,20 +3585,16 @@ public sealed class Engine : IDisposable
 	/// (a stop, a click on another track, the game closing) already took the player away.</summary>
 	private void AdvanceBlocked()
 	{
-		string state;
 		lock (_lock)
 		{
-			if (_blocked == null || DateTime.UtcNow < _blockedUntil)
+			if (!BlockedDue())
 			{
 				return;
 			}
-			state = _state;
 			_blocked = null;
+			_blockedIndex = -1;
 		}
-		if (state == "buffering")
-		{
-			Next();
-		}
+		Next();
 	}
 
 	private void LoadLyrics(string song)
@@ -3957,6 +3980,10 @@ public sealed class Engine : IDisposable
 		{
 			_state = "idle";
 			_notice = "";
+			// a stop cancels the announced skip: otherwise the pending advance would start
+			// playing again two seconds after the user asked for silence
+			_blocked = null;
+			_blockedIndex = -1;
 			_lyricsRows.Clear();
 			_lyricsSong = "";
 			_seeking = false;

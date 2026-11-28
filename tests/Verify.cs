@@ -862,6 +862,37 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Engine does not carry the announcement into the state file");
                 return;
             }
+            // The stream being left keeps reporting "playing" for a moment after a skip starts,
+            // and that status used to veto the pending advance: the panel sat on "skipping to
+            // the next track" while the old song played on. The decision must not read _state.
+            object sample = engineOf(asm);
+            FieldInfo blocked = engine.GetField("_blocked", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo blockedIndex = engine.GetField("_blockedIndex", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo blockedUntil = engine.GetField("_blockedUntil", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo at = engine.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo phase = engine.GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo due = engine.GetMethod("BlockedDue", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (blockedIndex == null || due == null)
+            {
+                Fail("Engine does not remember which track the skip belongs to, so the skip can stall");
+                return;
+            }
+            blocked.SetValue(sample, "歌曲「晴天」无法播放");
+            blockedIndex.SetValue(sample, 3);
+            at.SetValue(sample, 3);
+            phase.SetValue(sample, "playing");
+            blockedUntil.SetValue(sample, DateTime.UtcNow.AddMilliseconds(-1));
+            if (!(bool)due.Invoke(sample, null))
+            {
+                Fail("an announced skip stops advancing as soon as the outgoing stream reports playing");
+                return;
+            }
+            at.SetValue(sample, 4);
+            if ((bool)due.Invoke(sample, null))
+            {
+                Fail("an announced skip still advances after another track was chosen");
+                return;
+            }
             Pass("an unplayable track announces itself in the lyric line, then skips");
         }
 
