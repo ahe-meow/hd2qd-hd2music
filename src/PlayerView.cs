@@ -535,7 +535,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.3 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.4 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2051,7 +2051,7 @@ namespace Hd2Qd.HD2Music
 
             _sheet = new Border
             {
-                Width = 440.0,
+                Width = 480.0,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Background = Theme.Ground700,
                 BorderBrush = Theme.Grid,
@@ -2146,8 +2146,11 @@ namespace Hd2Qd.HD2Music
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 10.0,
                 Foreground = Theme.Muted,
-                MaxWidth = 300.0,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                // A fixed width keeps the picker button inside the sheet; long paths wrap
+                // and grow the row instead of pushing the button out of the container.
+                Width = 250.0,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.None,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0.0, 0.0, 10.0, 0.0)
             };
@@ -2167,6 +2170,7 @@ namespace Hd2Qd.HD2Music
             });
             pick.MinHeight = 30.0;
             pick.Height = 30.0;
+            pick.Width = 72.0;
             ffmpegRow.Children.Add(pick);
             Grid ffmpegSetting = (Grid)SettingRow("FFmpeg 备用", ffmpegRow);
             _ffmpegLabel = (TextBlock)ffmpegSetting.Children[0];

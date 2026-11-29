@@ -2521,6 +2521,18 @@ namespace Hd2Qd.HD2Music.Verify
             }
             object view = Activator.CreateInstance(playerType, new object[] { engineOf(asm), new Dictionary<string, object> { { "lang", "zh-CN" } } });
             try { playerType.GetMethod("Stop", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(view, null); } catch { }
+            // A long ffmpeg path must wrap inside a fixed-width box, not push the picker
+            // button out of the sheet. Assert the layout, not just the labels.
+            var ffmpegBox = (TextBlock)playerType.GetField("_ffmpeg", priv).GetValue(view);
+            var sheetBorder = (System.Windows.Controls.Border)playerType.GetField("_sheet", priv).GetValue(view);
+            if (ffmpegBox.TextWrapping != TextWrapping.Wrap || ffmpegBox.TextTrimming != TextTrimming.None
+                || ffmpegBox.Width <= 0.0 || double.IsNaN(ffmpegBox.Width) || sheetBorder.Width < 460.0)
+            {
+                Fail("ffmpeg path layout is not fixed-width wrapping: wrap=" + ffmpegBox.TextWrapping
+                    + " trim=" + ffmpegBox.TextTrimming + " width=" + ffmpegBox.Width
+                    + " sheet=" + sheetBorder.Width);
+                return;
+            }
             var active = (TextBlock)activeField.GetValue(view);
             var label = (TextBlock)labelField.GetValue(view);
             bool mf = (bool)pcmType.GetProperty("MfAvailable", BindingFlags.Static | BindingFlags.Public).GetValue(null);
