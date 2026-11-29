@@ -405,5 +405,11 @@
   "房间只同步“放哪首、到哪了”，不转发音频。": "A room shares what is playing and where — never the audio.",
   "VIP 歌曲需要各自的账号有 VIP。": "VIP tracks need VIP on each account.",
   "房主退出后原房间失效，除非房主在本机重新开房。": "The room dies when the host leaves, unless the host reopens it from that machine.",
-  "一起听协议尚未接入（下一步 M1–M4）": "The listening-room protocol is not wired up yet (next milestone M1–M4)."
+  "一起听协议尚未接入（下一步 M1–M4）": "The listening-room protocol is not wired up yet (next milestone M1–M4).",
+  "TOGETHER": "TOGETHER",
+  "TOGETHER / LOBBY": "TOGETHER / LOBBY",
+  "TOGETHER / ROOM": "TOGETHER / ROOM",
+  "ROOM QUEUE": "ROOM QUEUE",
+  "ROOM": "ROOM",
+  "SUGGESTIONS": "SUGGESTIONS"
 }

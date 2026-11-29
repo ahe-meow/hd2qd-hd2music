@@ -1,0 +1,31 @@
+# AGENTS.md — HD2 Music 插件
+
+本文件是给后续接手者的硬约束。与 `docs/` 里的设计文档冲突时，以这里为准。
+
+## 1. 双语是硬约束，不是装饰
+
+- 任何**可见文本**都必须能随语言切换：`src/Lang/zh-CN.json` 与 `src/Lang/en.json` 必须同时存在同一个键。
+- 约定：代码里写**英文原样**作为键（如 `SectionLabel("TOGETHER / LOBBY")`、`GhostButton("Create room", …)`）或中文原样作键，二者都行；但**必须**在两个语言文件里都有条目，否则中文模式下会漏英文、英文模式下会漏中文。
+- 标签页（`Tab("together", "TOGETHER", …)`）、区块标题（`SectionLabel`）、按钮（`Button.Content`）、复选框（`CheckBox.Content`）、输入框占位（`TextBox.Tag`）、提示（`ToolTip`）全部走 `I18n.Apply()` 的视觉树遍历，因此它们必须是**能被 `Words.Get` 命中的字符串**，不要拼接后再翻译。
+- 新增界面后自检：`grep` 新文件里的中文字面量，逐个确认 `en.json` 有键；再用中文/英文各开一次窗口看有没有残留。
+- 已有键示例：`"CONSOLE": "控制台"`、`"RADIO / PODCAST": "电台 / 播客"`、`"SETTINGS": "设置"`。
+
+## 2. 版式与容器
+
+- 只用 `Theme` / `Ui.xaml` 的 token：`Ground900/700`、`Grid`、`Ink`、`Muted`、`Yellow`、`Blue`；字体 `Ui`（Bahnschrift + 雅黑）与 `Mono`（Cascadia Mono）。**不新增颜色**，Yellow 是唯一强调色。
+- 数字、时间、计数一律 `Mono` 等宽；区块标题一律 `SectionLabel`（6×6 黄方块 + Mono 9 SemiBold）。
+- **动作按钮属于它操作的容器**：列表的刷新/翻页放在该列表所在卡片的页头里，不要放到卡片外的页面页头。页面级页头只放这一页的 `SectionLabel` 与该页整体动作。
+- **空态文本按"它所在的容器"居中**。如果一个页面是"主区 + 右侧卡片"的两列结构，空态属于主区，就只在主区居中；若希望跨整页居中，就不要用两列残余宽度承载它——改成整页宽的单卡片（`TOGETHER` 的空大厅就是这样处理的）。
+- 行高、列宽、内距沿用同类页面：队列行 46、房间队列行 34、卡片内距 12–14、页边距 `18,16,18,14`。
+
+## 3. 数据与状态
+
+- 一个状态源：`RoomView`（房间） / `UiState`（播放）。界面只读快照，不缓存第二份。
+- 助手占锁时走 `MirrorHelper` + `MirrorRoom`，插件端**只读**，不发起网络、不写状态文件。
+- 命令解析器只有一份：mod 的 `together …` 与插件页面的点击都必须落到 `Engine.RoomAct`。
+
+## 4. 提交前
+
+- `cmd /c build.bat` 必须 Full + Lite + Verify 全绿；界面改动要重拍/更新 `docs/window.png`，或明确说明为何没有。
+- 版本号同时改两处：`src/HD2QD.HD2Music.csproj` 与 `src/PlayerView.cs` 的状态栏版本串。
+- 安装到 `~/.hd2-mod-cli/plugins/` 前先备份旧 DLL 到 `~/.hd2-mod-cli/backup/<日期>/`。

@@ -28,6 +28,7 @@ namespace Hd2Qd.HD2Music
         TextBlock _roomMemberHint;
         TextBlock _roomSuggestHint;
         TextBlock _roomLobbyHint;
+        StackPanel _roomLobbyEmpty;
 
         TextBox _roomInviteInput;
         TextBox _roomChatInput;
@@ -87,19 +88,61 @@ namespace Hd2Qd.HD2Music
         Grid BuildRoomIdle()
         {
             Grid page = new Grid();
-            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320.0) });
 
-            DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 16.0), LastChildFill = false };
+            Grid body = new Grid();
+            body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+
+            DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 12.0), LastChildFill = false };
             head.Children.Add(SectionLabel("TOGETHER / LOBBY"));
             Button refresh = GhostButton("刷新", delegate { _engine.RoomAct("lobby"); });
             DockPanel.SetDock(refresh, Dock.Right);
             head.Children.Add(refresh);
+            body.Children.Add(head);
 
-            Grid column = new Grid();
-            column.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            column.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
-            column.Children.Add(head);
+            Grid joinBar = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 14.0) };
+            joinBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            joinBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            joinBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            joinBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _roomInviteInput = new TextBox
+            {
+                Height = 30.0,
+                Style = Theme.S("Input"),
+                Tag = "粘贴 96 位邀请码",
+                ToolTip = "好友码是一串 96 位十六进制字符",
+                Margin = new Thickness(0.0, 0.0, 10.0, 0.0)
+            };
+            _roomInviteInput.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Return)
+                {
+                    _engine.RoomAct("join", _roomInviteInput.Text);
+                }
+            };
+            joinBar.Children.Add(_roomInviteInput);
+            Button enter = GhostButton("加入房间", delegate { _engine.RoomAct("join", _roomInviteInput.Text); });
+            Grid.SetColumn(enter, 1);
+            joinBar.Children.Add(enter);
+            Button paste = GhostButton("粘贴并加入", delegate { _engine.RoomAct("join_clipboard"); });
+            Grid.SetColumn(paste, 2);
+            joinBar.Children.Add(paste);
+            Button create = new Button
+            {
+                Content = "创建房间",
+                Style = Theme.S("Primary"),
+                Height = 30.0,
+                MinHeight = 30.0,
+                Padding = new Thickness(18.0, 0.0, 18.0, 0.0),
+                FontSize = 11.0,
+                Margin = new Thickness(10.0, 0.0, 0.0, 0.0)
+            };
+            create.Click += delegate { _engine.RoomAct("create"); };
+            Grid.SetColumn(create, 3);
+            joinBar.Children.Add(create);
+            Grid.SetRow(joinBar, 1);
+            body.Children.Add(joinBar);
 
             _roomLobbyList = new ListBox
             {
@@ -116,66 +159,22 @@ namespace Hd2Qd.HD2Music
             };
             Grid listHost = new Grid();
             listHost.Children.Add(_roomLobbyList);
+            _roomLobbyEmpty = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                MaxWidth = 420.0,
+                IsHitTestVisible = false
+            };
             _roomLobbyHint = new TextBlock
             {
                 Text = "还没有公开房间。也可以让好友把邀请码发给你。",
                 FontSize = 12.0,
                 Foreground = Theme.Muted,
                 TextWrapping = TextWrapping.Wrap,
-                TextAlignment = TextAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                MaxWidth = 260.0,
-                IsHitTestVisible = false
+                TextAlignment = TextAlignment.Center
             };
-            listHost.Children.Add(_roomLobbyHint);
-            Grid.SetRow(listHost, 1);
-            column.Children.Add(listHost);
-            Grid.SetColumn(column, 0);
-            page.Children.Add(column);
-
-            StackPanel join = new StackPanel();
-            join.Children.Add(SectionLabel("JOIN / CREATE"));
-
-            Button create = new Button
-            {
-                Content = "创建房间",
-                Style = Theme.S("Primary"),
-                Height = 36.0,
-                MinHeight = 36.0,
-                FontSize = 11.0,
-                Margin = new Thickness(0.0, 12.0, 0.0, 12.0)
-            };
-            create.Click += delegate { _engine.RoomAct("create"); };
-            join.Children.Add(create);
-
-            _roomInviteInput = new TextBox
-            {
-                Height = 30.0,
-                Style = Theme.S("Input"),
-                Tag = "粘贴 96 位邀请码",
-                ToolTip = "好友码是一串 96 位十六进制字符",
-                Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
-            };
-            _roomInviteInput.KeyDown += delegate(object sender, KeyEventArgs e)
-            {
-                if (e.Key == Key.Return)
-                {
-                    _engine.RoomAct("join", _roomInviteInput.Text);
-                }
-            };
-            join.Children.Add(_roomInviteInput);
-
-            StackPanel pair = new StackPanel { Orientation = Orientation.Horizontal };
-            Button enter = GhostButton("加入房间", delegate { _engine.RoomAct("join", _roomInviteInput.Text); });
-            enter.Style = Theme.S("Primary");
-            enter.Height = 30.0;
-            enter.MinHeight = 30.0;
-            pair.Children.Add(enter);
-            pair.Children.Add(GhostButton("粘贴并加入", delegate { _engine.RoomAct("join_clipboard"); }));
-            join.Children.Add(pair);
-
-            StackPanel note = new StackPanel { Margin = new Thickness(0.0, 16.0, 0.0, 0.0) };
+            _roomLobbyEmpty.Children.Add(_roomLobbyHint);
             foreach (string line in new[]
             {
                 "房间只同步“放哪首、到哪了”，不转发音频。",
@@ -183,20 +182,22 @@ namespace Hd2Qd.HD2Music
                 "房主退出后原房间失效，除非房主在本机重新开房。"
             })
             {
-                note.Children.Add(new TextBlock
+                _roomLobbyEmpty.Children.Add(new TextBlock
                 {
                     Text = line,
                     FontSize = 11.0,
                     LineHeight = 18.0,
                     Foreground = Theme.Muted,
-                    TextWrapping = TextWrapping.Wrap
+                    TextWrapping = TextWrapping.Wrap,
+                    TextAlignment = TextAlignment.Center,
+                    Margin = new Thickness(0.0, 6.0, 0.0, 0.0)
                 });
             }
-            join.Children.Add(note);
+            listHost.Children.Add(_roomLobbyEmpty);
+            Grid.SetRow(listHost, 2);
+            body.Children.Add(listHost);
 
-            Border card = Theme.Card(join, 14);
-            card.VerticalAlignment = VerticalAlignment.Top;
-            Grid.SetColumn(card, 1);
+            Border card = Theme.Card(body, 14);
             page.Children.Add(card);
             return page;
         }
@@ -582,7 +583,7 @@ namespace Hd2Qd.HD2Music
                     }));
                 }
             }
-            _roomLobbyHint.Visibility = (room.LobbyRooms == null || room.LobbyRooms.Count == 0) ? Visibility.Visible : Visibility.Collapsed;
+            _roomLobbyEmpty.Visibility = (room.LobbyRooms == null || room.LobbyRooms.Count == 0) ? Visibility.Visible : Visibility.Collapsed;
             _roomLobbyHint.Text = room.LobbyState == "loading" ? "正在读取大厅…"
                 : room.LobbyState == "error" ? "大厅读取失败，请稍后重试。"
                 : "还没有公开房间。也可以让好友把邀请码发给你。";
@@ -593,6 +594,7 @@ namespace Hd2Qd.HD2Music
             Grid row = new Grid { Height = 44.0 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70.0) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44.0) });
             StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             words.Children.Add(new TextBlock
             {
@@ -613,6 +615,10 @@ namespace Hd2Qd.HD2Music
             people.TextAlignment = TextAlignment.Right;
             Grid.SetColumn(people, 1);
             row.Children.Add(people);
+            TextBlock join = Mono("加入", 9.0, Theme.Muted);
+            join.TextAlignment = TextAlignment.Right;
+            Grid.SetColumn(join, 2);
+            row.Children.Add(join);
             return row;
         }
 

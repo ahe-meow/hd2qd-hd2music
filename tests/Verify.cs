@@ -776,7 +776,26 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("the chat limit does not accept 1..120 characters and refuse the rest");
                 return;
             }
-            Pass("the TOGETHER tab: six pages, lobby when idle, host and guest rooms, reconnecting banner, 120-character chat cap");
+            // bilingual is a hard rule for this window: a label that only exists in one
+            // language is the defect this check exists to catch
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words");
+            MethodInfo get = words?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            if (get == null)
+            {
+                Fail("Words.Get is missing, so the tab labels cannot be checked");
+                return;
+            }
+            foreach (string key in new[] { "TOGETHER", "TOGETHER / LOBBY", "TOGETHER / ROOM", "ROOM QUEUE", "ROOM", "SUGGESTIONS" })
+            {
+                string zh = (string)get.Invoke(null, new object[] { "zh-CN", key });
+                string en = (string)get.Invoke(null, new object[] { "en", key });
+                if (zh == key || en != key)
+                {
+                    Fail("the label \"" + key + "\" is not bilingual: zh=\"" + zh + "\" en=\"" + en + "\"");
+                    return;
+                }
+            }
+            Pass("the TOGETHER tab: six pages, lobby when idle, host and guest rooms, reconnecting banner, 120-character chat cap, bilingual labels");
         }
 
         static double OffsetOf(DependencyObject node)        {
