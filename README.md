@@ -190,6 +190,11 @@ public `Plugin`, `Title`/`Summary` in both languages), the embedded icon and tex
 Framework assemblies are referenced, the tab path with a fake `host["tab"]`, and builds the view,
 the fallback window and the login window off-screen. It needs no game, network or manager.
 
+Released by `.github/workflows/release.yml`: pushing a tag (`git tag v2.3.5 && git push origin v2.3.5`)
+builds both DLLs with that version on a runner GitHub hosts, runs the same checks, attests their
+build provenance and publishes the release. The community plugin list needs that attestation, so a
+DLL built by `build.bat` locally is not listed; do not replace a release's file by hand.
+
 Current output:
 
 ```
