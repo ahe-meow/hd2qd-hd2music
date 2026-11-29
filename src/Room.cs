@@ -127,7 +127,9 @@ internal sealed class RoomSession : IDisposable
 	long _pageAt;
 	long _probeAt;
 	long _refreshAt;
-	long _chatSentAt;
+	// Mono() starts at zero with the worker; a zero sentinel blocked the first chat of a
+	// freshly loaded plugin for 2.5 s. Upstream has the same sentinel but a long-lived process.
+	long _chatSentAt = -10000L;
 	long _lobbyPollAt;
 	long _lobbyPublishAt;
 	string _lastInvitation = "";
@@ -308,8 +310,9 @@ internal sealed class RoomSession : IDisposable
 				DrainCommands();
 				Step();
 			}
-			catch
+			catch (Exception e)
 			{
+				Util.Log("room worker error: " + e.Message);
 				lock (_gate)
 				{
 					if (_id != null && !_reconnecting)
@@ -683,6 +686,7 @@ internal sealed class RoomSession : IDisposable
 			_voteSent = _ballot = null;
 			_voted = _resume = _reconnecting = _auto = false;
 			_pollAt = _sendAt = _lastSend = _controlAt = _pageAt = _probeAt = _refreshAt = 0L;
+			_chatSentAt = -10000L;
 			_notice = host ? "已创建房间" : "已加入房间";
 			_title = "";
 			if (host)
@@ -895,19 +899,29 @@ internal sealed class RoomSession : IDisposable
 		{
 			return;
 		}
+		bool rejected = false;
 		lock (_gate)
 		{
 			if (now < _chatSentAt + 2500L)
 			{
-				Notice("发送太快或当前队列已满");
-				return;
+				_notice = "发送太快或当前队列已满";
+				rejected = true;
 			}
-			if (Enqueue("chat", new Dictionary<string, object> { { "text", clean } }) == null)
+			else if (Enqueue("chat", new Dictionary<string, object> { { "text", clean } }) == null)
 			{
-				Notice("发送太快或当前队列已满");
-				return;
+				_notice = "发送太快或当前队列已满";
+				rejected = true;
 			}
-			_chatSentAt = now;
+			else
+			{
+				_chatSentAt = now;
+			}
+		}
+		// Notice() takes the engine lock; calling it while _gate is held would invert the
+		// lock order used by Snapshot() and deadlock the room worker against the UI.
+		if (rejected)
+		{
+			_host.Notice(_notice);
 		}
 	}
 
@@ -1172,8 +1186,9 @@ internal sealed class RoomSession : IDisposable
 		{
 			messages = RoomTransport.Poll(id.Url, "270s");
 		}
-		catch (Exception)
+		catch (Exception e)
 		{
+			Util.Log("room poll failed: " + e.Message);
 			lock (_gate)
 			{
 				if (_id == id && !_reconnecting)
@@ -1193,7 +1208,27 @@ internal sealed class RoomSession : IDisposable
 			}
 			foreach (string message in messages)
 			{
-				Receive(id, message, mono, Wall());
+				// One bad row must not take the whole room down: Accept() has already
+				// validated it, so a throw here is a local bug, not a lost connection.
+				try
+				{
+					Receive(id, message, mono, Wall());
+				}
+				catch (Exception e)
+				{
+					Util.Log("room receive error: " + e.Message);
+				}
+			}
+			// A host has no peer to confirm recovery. Matching the helper, the next
+			// successful poll is the acknowledgement: without this a single timeout
+			// leaves F7 stuck on 正在重连… until the plugin is restarted.
+			if (_reconnecting && id.Host)
+			{
+				_reconnecting = false;
+				_notice = "房间已重新连接";
+				_sendAt = 0L;
+				_voteSent = null;
+				_settingsSent = null;
 			}
 			bool chatFast = mono < _chatWatch + 15000L;
 			_pollAt = mono + (chatFast ? 6000L : 12000L);
@@ -1621,10 +1656,13 @@ internal sealed class RoomSession : IDisposable
 		{
 			RoomTransport.Send(id.Url, payload);
 		}
-		catch (Exception)
+		catch (Exception e)
 		{
+			Util.Log("room send failed: " + e.Message);
 			sent = false;
 		}
+		bool chat = payload.Contains("\"kind\":\"chat\"");
+		string failure = null;
 		lock (_gate)
 		{
 			if (_id != id)
@@ -1653,7 +1691,18 @@ internal sealed class RoomSession : IDisposable
 			else if (!sent)
 			{
 				_controlAt = mono + 6000L;
+				// The chat line stays in the outbox for a later retry. Without a notice the
+				// sender saw the input clear and nothing else: indistinguishable from a bug.
+				if (chat)
+				{
+					_notice = "房间消息发送失败，稍后重试";
+					failure = _notice;
+				}
 			}
+		}
+		if (failure != null)
+		{
+			_host.Notice(failure);
 		}
 	}
 

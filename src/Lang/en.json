@@ -430,6 +430,7 @@
   "已复制邀请好友码": "Invitation copied",
   "无法复制邀请好友码": "Could not copy the invitation",
   "发送太快或当前队列已满": "Sending too fast or the queue is full",
+  "房间消息发送失败，稍后重试": "Could not send the room message; it will be retried",
   "点歌已提交": "Request submitted",
   "已加入队列": "Added to the queue",
   "主持人未接受": "The host declined",

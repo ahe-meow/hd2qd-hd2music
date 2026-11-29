@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.Versioning;
 using System.Text;
@@ -116,6 +118,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRoomStateMachine(asm);
             CheckRoomNickname(asm);
             CheckRoomChatIsolation(asm);
+            CheckHostReconnectRecovery(asm);
+            CheckChatSendFailure(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
@@ -1763,6 +1767,139 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>One tiny HTTP stub for the room worker: it answers the next ntfy request
+        /// with a fixed body so the state machine can be driven without the live service.</summary>
+        static string StartStubNtfy(string body, out Action stop)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    using (TcpClient client = listener.AcceptTcpClient())
+                    using (NetworkStream stream = client.GetStream())
+                    {
+                        var buffer = new byte[4096];
+                        while (stream.Read(buffer, 0, buffer.Length) > 0
+                            && !Encoding.ASCII.GetString(buffer).Contains("\r\n\r\n"))
+                        {
+                        }
+                        byte[] payload = Encoding.UTF8.GetBytes(body);
+                        byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: "
+                            + payload.Length + "\r\nConnection: close\r\n\r\n");
+                        stream.Write(head, 0, head.Length);
+                        stream.Write(payload, 0, payload.Length);
+                        stream.Flush();
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+            stop = () => { listener.Stop(); thread.Join(1000); };
+            return "http://127.0.0.1:" + port + "/room";
+        }
+
+        /// <summary>A host has no other node to confirm recovery, so one successful ntfy poll
+        /// has to clear the reconnect flag. The helper does this; a host that misses it stays
+        /// stuck on 正在重连… forever after a single transient failure.</summary>
+        static void CheckHostReconnectRecovery(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-reconnect-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            object session = engineType.GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            var ctor = idType.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .First(c => c.GetParameters().Length == 4);
+            object id = ctor.Invoke(new object[] { true, null, null, null });
+            Action stop;
+            string url = StartStubNtfy("", out stop);
+            try
+            {
+                idType.GetField("Url").SetValue(id, url);
+                sessionType.GetField("_id", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(session, id);
+                sessionType.GetField("_checks", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .SetValue(session, Activator.CreateInstance(packetType, new object[] { null }));
+                sessionType.GetField("_reconnecting", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(session, true);
+                sessionType.GetField("_pollAt", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(session, 0L);
+                sessionType.GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(session, new object[] { id, 0L });
+                bool reconnecting = (bool)sessionType.GetField("_reconnecting", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(session);
+                string notice = (string)sessionType.GetField("_notice", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(session);
+                if (reconnecting || notice != "房间已重新连接")
+                {
+                    Fail("a successful host poll left the room stuck in reconnecting: flag=" + reconnecting + " notice=" + notice);
+                    return;
+                }
+                Pass("a host room recovers after one successful poll");
+            }
+            finally
+            {
+                stop();
+                idType.GetMethod("Dispose").Invoke(id, null);
+            }
+        }
+
+        /// <summary>When ntfy refuses a chat POST the line must not vanish silently: the packet
+        /// stays in the outbox for a retry and the room shows why nothing appeared.</summary>
+        static void CheckChatSendFailure(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-chat-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            object session = engineType.GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            var ctor = idType.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .First(c => c.GetParameters().Length == 4);
+            object id = ctor.Invoke(new object[] { true, null, null, null });
+            // Port 1 is closed on every machine: Send() throws without touching the network.
+            idType.GetField("Url").SetValue(id, "http://127.0.0.1:1/room");
+            try
+            {
+                sessionType.GetField("_id", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(session, id);
+                sessionType.GetField("_notice", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(session, "");
+                sessionType.GetField("_controlAt", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(session, 0L);
+                sessionType.GetField("_chatSentAt", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(session, -10000L);
+                sessionType.GetMethod("SendChat", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(session, new object[] { "hello" });
+                sessionType.GetMethod("SendOutbox", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(session, new object[] { 0L, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+                string notice = (string)sessionType.GetField("_notice", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(session);
+                object outbox = sessionType.GetField("_outbox", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(session);
+                int queued = (int)outbox.GetType().GetProperty("Count").GetValue(outbox);
+                if (string.IsNullOrEmpty(notice) || queued != 1)
+                {
+                    Fail("a rejected chat POST vanished without feedback or retry: notice=" + notice + " queued=" + queued);
+                    return;
+                }
+                Type words = asm.GetType("Hd2Qd.HD2Music.Words");
+                MethodInfo get = words?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+                string en = (string)get?.Invoke(null, new object[] { "en", notice });
+                if (string.IsNullOrEmpty(en) || en == notice)
+                {
+                    Fail("the chat send failure notice is not bilingual: " + notice);
+                    return;
+                }
+                Pass("a rejected chat POST stays queued and explains the failure in both languages");
+            }
+            finally
+            {
+                idType.GetMethod("Dispose").Invoke(id, null);
+            }
+        }
+
         /// <summary>The plugin's own room name is an editable nickname plus a fixed offline
         /// marker. It must survive a restart, stay inside the 48-character wire limit and
         /// never repeat the marker when the user types it themselves.</summary>
@@ -1899,7 +2036,7 @@ namespace Hd2Qd.HD2Music.Verify
                 "正在重新加入上次房间…", "没有可重新加入的房间", "房主私钥不可用，请重新创建房间",
                 "无法恢复上次的房间", "请先创建或加入房间", "邀请码无效，请让主持人用同版本重新创建房间",
                 "房间列表已过期，请刷新", "已复制邀请好友码", "无法复制邀请好友码",
-                "发送太快或当前队列已满", "点歌已提交", "已加入队列", "主持人未接受",
+                "发送太快或当前队列已满", "房间消息发送失败，稍后重试", "点歌已提交", "已加入队列", "主持人未接受",
                 "主持人邀请你一起听", "跳歌投票通过", "点歌已过期或游戏未就绪",
                 "点歌音源不可用，请稍后重试", "正在跟随主持人播放"
             };
