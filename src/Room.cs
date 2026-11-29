@@ -655,6 +655,8 @@ internal sealed class RoomSession : IDisposable
 			_members.Clear();
 			_suggestions.Clear();
 			_sentSuggestions.Clear();
+			_chat.Clear();
+			_chat.AddRange(LoadChat());
 			_chatSenders.Clear();
 			_votes.Clear();
 			_outbox.Clear();
@@ -1795,7 +1797,18 @@ internal sealed class RoomSession : IDisposable
 
 	// --- persistence ---------------------------------------------------------------
 
-	static string ChatFile => Path.Combine(Util.Root, "ncm_room_chat.json");
+	/// <summary>Chat belongs to one room, not to the plugin as a whole. Keying the file by the
+	/// invitation keeps a rejoined room's history without leaking it into the next room.</summary>
+	string ChatFile
+	{
+		get
+		{
+			string invitation = _id == null ? _lastInvitation : _id.Invitation;
+			string key = string.IsNullOrEmpty(invitation) ? "local"
+				: RoomHex.Sha256(Encoding.UTF8.GetBytes(invitation)).Substring(0, 16);
+			return Path.Combine(Util.Root, "ncm_room_chat_" + key + ".json");
+		}
+	}
 	static string LastFile => Path.Combine(Util.Root, "ncm_room_last.json");
 	static string KeyFile => Path.Combine(Util.Root, "ncm_room_key.dat");
 
@@ -1879,7 +1892,7 @@ internal sealed class RoomSession : IDisposable
 		}
 	}
 
-	static List<RoomChatLine> LoadChat()
+	List<RoomChatLine> LoadChat()
 	{
 		var lines = new List<RoomChatLine>();
 		try

@@ -100,6 +100,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRoomProtocol(asm);
             CheckRoomStateMachine(asm);
             CheckRoomNickname(asm);
+            CheckRoomChatIsolation(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
             CheckStreamWatchdog(asm);
@@ -1029,6 +1030,79 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("quality label follows the real level after a click");
+        }
+
+        /// <summary>Chat is persisted for reconnects, but one room's history must never show up
+        /// in another. Joining a different room clears the view and loads that room's own file.</summary>
+        static void CheckRoomChatIsolation(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession");
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.RoomChatLine");
+            object engine = engineOf(asm);
+            string root = (string)engineType.GetField("Root").GetValue(engine);
+            string[] pattern = Directory.GetFiles(root, "ncm_room_chat_*.json");
+            var backup = pattern.ToDictionary(path => path, path => File.ReadAllBytes(path));
+
+            try
+            {
+                object session = engineType.GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                // Join directly: the worker's ntfy long-poll can hold the command queue for
+                // seconds, which would make this check flaky rather than test the chat store.
+                var act = sessionType.GetMethod("Join", BindingFlags.Instance | BindingFlags.NonPublic);
+                var remember = sessionType.GetMethod("RememberChat", BindingFlags.Instance | BindingFlags.NonPublic);
+                var snapshot = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
+                string first = new string('a', 32) + new string('b', 64);
+                string second = new string('c', 32) + new string('d', 64);
+
+                act.Invoke(session, new object[] { first, false });
+                Thread.Sleep(150);
+                object line = Activator.CreateInstance(lineType);
+                lineType.GetField("Nonce").SetValue(line, "isolate-first");
+                lineType.GetField("Name").SetValue(line, "甲");
+                lineType.GetField("Text").SetValue(line, "first-room-only");
+                lineType.GetField("At").SetValue(line, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                remember.Invoke(session, new object[] { line });
+
+                act.Invoke(session, new object[] { second, false });
+                Thread.Sleep(150);
+                object room = snapshot.Invoke(engine, null).GetType().GetField("Room")
+                    .GetValue(snapshot.Invoke(engine, null));
+                var chat = (System.Collections.IEnumerable)room.GetType().GetField("Chat").GetValue(room);
+                if (chat.Cast<object>().Any())
+                {
+                    Fail("the second room inherited the first room's chat");
+                    return;
+                }
+
+                act.Invoke(session, new object[] { first, false });
+                Thread.Sleep(150);
+                room = snapshot.Invoke(engine, null).GetType().GetField("Room")
+                    .GetValue(snapshot.Invoke(engine, null));
+                chat = (System.Collections.IEnumerable)room.GetType().GetField("Chat").GetValue(room);
+                object restoredLine = chat.Cast<object>().FirstOrDefault();
+                if (restoredLine == null
+                    || (string)restoredLine.GetType().GetField("Text").GetValue(restoredLine) != "first-room-only")
+                {
+                    Fail("rejoining a room did not restore that room's chat");
+                    return;
+                }
+                Pass("room chat is persisted per room and never crosses rooms");
+            }
+            finally
+            {
+                foreach (string path in Directory.GetFiles(root, "ncm_room_chat_*.json"))
+                {
+                    if (backup.TryGetValue(path, out byte[] data))
+                    {
+                        File.WriteAllBytes(path, data);
+                    }
+                    else
+                    {
+                        File.Delete(path);
+                    }
+                }
+            }
         }
 
         /// <summary>The plugin's own room name is an editable nickname plus a fixed offline
