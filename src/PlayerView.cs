@@ -529,7 +529,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.8 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.9 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -923,7 +923,7 @@ namespace Hd2Qd.HD2Music
             // SetQuality only forwards the command when locked out, so paint the request now.
             _qualityRequested = next;
             _qualityRequestedAt = DateTime.UtcNow;
-            _qualityButton.Content = QualityName(next);
+            _qualityButton.Content = I18n.Text(QualityName(next));
             _engine.SetQuality(next);
             Refresh();
         }
@@ -2433,8 +2433,12 @@ namespace Hd2Qd.HD2Music
                 _qualityRequested = null;
             }
             string quality = QualityName(_qualityRequested ?? state.Quality);
-            _qualityButton.Content = quality;
-            _qualityButton.ToolTip = "音质 · " + quality + "（点击切换）";
+            // The manager can leave this tab out of the visual tree while another tab is
+            // active; I18n.Apply then cannot reach the dock. Translate the label here so the
+            // click/quality state is visible without waiting for a visual-tree pass.
+            string shown = I18n.Text(quality);
+            _qualityButton.Content = shown;
+            _qualityButton.ToolTip = I18n.Text("音质 · " + quality + "（点击切换）");
             string order = OrderName(state.Order);
             _orderIcon.Data = state.Order switch
             {
@@ -2452,6 +2456,9 @@ namespace Hd2Qd.HD2Music
             // set before the lib/search refreshes: one bad row must not leave the transport
             // showing yesterday's action
             UpdatePlayButton();
+            // The dock owns the transport and the quality label. Paint it before any page
+            // specific work: one bad row or cover must not leave yesterday's quality visible.
+            RefreshDock(state);
             string stateName = (state.State ?? "idle").ToUpperInvariant();
             _stateText.Text = stateName;
             _stateText.Foreground = state.State == "playing" ? Theme.Yellow : (state.State == "paused" || state.State == "buffering" ? Theme.Blue : Theme.Muted);
@@ -2472,7 +2479,6 @@ namespace Hd2Qd.HD2Music
             _notice.Text = I18n.Text(state.Notice ?? "");
 
             SetImage(state.CoverUrl);
-            RefreshDock(state);
 
             MarkSegments(_qualitySegments, state.Quality);
             MarkSegments(_orderSegments, state.Order);

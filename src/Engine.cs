@@ -977,10 +977,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	static Dictionary<string, string> HelperState()
+	Dictionary<string, string> HelperState()
 	{
 		var values = new Dictionary<string, string>(StringComparer.Ordinal);
-		string text = Util.ReadText(Path.Combine(Util.Root, "ncm_state.txt"));
+		string text = Util.ReadText(Path.Combine(Root, "ncm_state.txt"));
 		if (string.IsNullOrEmpty(text))
 		{
 			return values;

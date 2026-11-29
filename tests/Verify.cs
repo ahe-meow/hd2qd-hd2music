@@ -23,10 +23,23 @@ namespace Hd2Qd.HD2Music.Verify
     static class Program
     {
         static int _failed;
+        static Application _app;
+
+        /// <summary>One WPF application for the whole run: the default OnLastWindowClose
+        /// clears Application.Current after the first window test, leaving later windows
+        /// unloaded so I18n.Apply never walks their controls.</summary>
+        static void EnsureApp()
+        {
+            if (Application.Current == null && _app == null)
+            {
+                _app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            }
+        }
 
         [STAThread]
         static int Main(string[] args)
         {
+            EnsureApp();
             string path = Path.GetFullPath(args.Length > 0 ? args[0] : @"release\HD2QD.HD2Music.dll");
             Console.WriteLine("verifying " + path);
             if (!File.Exists(path))
@@ -117,6 +130,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRoomNameKnownRow(asm);
             CheckLobbyMemberCount(asm);
             CheckGuestVoteRows(asm);
+            CheckLockedOutQualityLive(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -1164,6 +1178,8 @@ namespace Hd2Qd.HD2Music.Verify
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
             Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
             object engine = engineOf(asm);
             string root = Path.Combine(Path.GetTempPath(), "hd2qd-quality-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
@@ -1181,7 +1197,7 @@ namespace Hd2Qd.HD2Music.Verify
             string baseline = (string)snapshot.Invoke(engine, null).GetType().GetField("Quality")
                 .GetValue(snapshot.Invoke(engine, null));
                 refresh.Invoke(view, null);
-                if (!string.Equals(button.Content as string, QualityLabel(baseline), StringComparison.Ordinal))
+                if (!string.Equals(button.Content as string, (string)text.Invoke(null, new object[] { QualityLabel(baseline) }), StringComparison.Ordinal))
                 {
                     Fail("the initial quality label does not match engine state: " + button.Content);
                     return;
@@ -1192,7 +1208,7 @@ namespace Hd2Qd.HD2Music.Verify
             string after = (string)snapshot.Invoke(engine, null).GetType().GetField("Quality")
                 .GetValue(snapshot.Invoke(engine, null));
             refresh.Invoke(view, null);
-            if (!string.Equals(button.Content as string, QualityLabel(after), StringComparison.Ordinal))
+            if (!string.Equals(button.Content as string, (string)text.Invoke(null, new object[] { QualityLabel(after) }), StringComparison.Ordinal))
             {
                 Fail("refresh did not repaint the quality label from engine state: " + button.Content);
                 return;
@@ -1219,7 +1235,7 @@ namespace Hd2Qd.HD2Music.Verify
                 object stateObj = snapshot.Invoke(engine, null);
                 string seen = (string)stateObj.GetType().GetField("Quality").GetValue(stateObj);
                 refresh.Invoke(view, null);
-                if (seen != "hires" || !string.Equals(button.Content as string, "Hi-Res", StringComparison.Ordinal))
+                if (seen != "hires" || !string.Equals(button.Content as string, (string)text.Invoke(null, new object[] { "Hi-Res" }), StringComparison.Ordinal))
                 {
                     Fail("the quality label did not follow an external state change: seen="
                         + seen + " shown=" + button.Content);
@@ -1366,6 +1382,56 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("quality button keeps refreshing when the host never raises Loaded");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>With the game's helper owning playback the plugin mirrors ncm_state.txt.
+        /// The reported symptom is that the dock button stays on the old level until the tab
+        /// is rebuilt: this drives the view's own clock against a changed helper quality row.</summary>
+        static void CheckLockedOutQualityLive(Assembly asm)
+        {
+            EnsureApp();
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-locked-quality-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            string stateFile = Path.Combine(root, "ncm_state.txt");
+            engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, true);
+            File.WriteAllText(stateFile, "state=playing\nquality=standard\n");
+            object view = Activator.CreateInstance(playerType, engine);
+            var button = (System.Windows.Controls.Button)playerType
+                .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            Action pump = delegate
+            {
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                using (var timer = new Timer(delegate { frame.Continue = false; }, null, 1100, Timeout.Infinite))
+                {
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+            };
+            try
+            {
+                pump();
+                string initial = button.Content as string;
+                File.WriteAllText(stateFile, "state=playing\nquality=hires\n");
+                pump();
+                string shown = button.Content as string;
+                string want = (string)text.Invoke(null, new object[] { "Hi-Res" });
+                if (!string.Equals(shown, want, StringComparison.Ordinal))
+                {
+                    Fail("quality button froze while the helper owned playback: initial=" + initial
+                        + " shown=" + shown + " want=" + want);
+                    return;
+                }
+                Pass("dock quality follows ncm_state.txt while the helper owns playback");
             }
             finally
             {
