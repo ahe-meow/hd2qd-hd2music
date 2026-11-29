@@ -142,6 +142,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckHostReconnectRecovery(asm);
             CheckChatSendFailure(asm);
             CheckChatCommandPaths(asm);
+            CheckTwoNodeRoom(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
@@ -2032,6 +2033,113 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>An in-memory ntfy topic shared by two room sessions. POST stores a message
+        /// body; GET /json returns every stored body as an ntfy "message" envelope. This is the
+        /// smallest relay that lets a host and a guest actually exchange signed packets without
+        /// the live ntfy.sh service (whose anonymous quota is exhausted during development).</summary>
+        sealed class RoomRelay : IDisposable
+        {
+            readonly TcpListener _listener;
+            readonly Thread _thread;
+            readonly object _gate = new object();
+            readonly List<string> _messages = new List<string>();
+            volatile bool _stop;
+
+            public string Url { get; private set; }
+
+            public RoomRelay()
+            {
+                _listener = new TcpListener(IPAddress.Loopback, 0);
+                _listener.Start();
+                int port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+                Url = "http://127.0.0.1:" + port + "/room";
+                _thread = new Thread(Serve) { IsBackground = true };
+                _thread.Start();
+            }
+
+            void Serve()
+            {
+                while (!_stop)
+                {
+                    TcpClient client;
+                    try { client = _listener.AcceptTcpClient(); }
+                    catch { return; }
+                    try { Handle(client); }
+                    catch { }
+                }
+            }
+
+            void Handle(TcpClient client)
+            {
+                using (client)
+                using (NetworkStream stream = client.GetStream())
+                {
+                    var raw = new MemoryStream();
+                    var buf = new byte[4096];
+                    string head = "";
+                    int headerEnd = -1;
+                    while (headerEnd < 0)
+                    {
+                        int n = stream.Read(buf, 0, buf.Length);
+                        if (n <= 0) return;
+                        raw.Write(buf, 0, n);
+                        head = Encoding.ASCII.GetString(raw.ToArray(), 0, (int)Math.Min(raw.Length, 16384));
+                        headerEnd = head.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                    }
+                    int contentLength = 0;
+                    foreach (string line in head.Substring(0, headerEnd).Split('\r', '\n'))
+                    {
+                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                            int.TryParse(line.Substring("Content-Length:".Length).Trim(), out contentLength);
+                    }
+                    int bodyStart = headerEnd + 4;
+                    while (raw.Length < bodyStart + contentLength)
+                    {
+                        int n = stream.Read(buf, 0, buf.Length);
+                        if (n <= 0) break;
+                        raw.Write(buf, 0, n);
+                    }
+                    byte[] all = raw.ToArray();
+                    byte[] reply;
+                    bool post = head.StartsWith("POST ", StringComparison.Ordinal);
+                    if (post)
+                    {
+                        string body = new UTF8Encoding(false, false).GetString(all, bodyStart,
+                            Math.Min(contentLength, all.Length - bodyStart));
+                        lock (_gate) _messages.Add(body);
+                        reply = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                    else
+                    {
+                        string[] snapshot;
+                        lock (_gate) snapshot = _messages.ToArray();
+                        var serializer = new JavaScriptSerializer();
+                        var body = new StringBuilder();
+                        foreach (string message in snapshot)
+                        {
+                            var envelope = new Dictionary<string, object>
+                            {
+                                { "event", "message" }, { "message", message }
+                            };
+                            body.Append(serializer.Serialize(envelope)).Append('\n');
+                        }
+                        byte[] payload = new UTF8Encoding(false).GetBytes(body.ToString());
+                        reply = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: "
+                            + payload.Length + "\r\nConnection: close\r\n\r\n").Concat(payload).ToArray();
+                    }
+                    stream.Write(reply, 0, reply.Length);
+                    stream.Flush();
+                }
+            }
+
+            public void Dispose()
+            {
+                _stop = true;
+                try { _listener.Stop(); } catch { }
+                _thread.Join(1000);
+            }
+        }
+
         /// <summary>One tiny HTTP stub for the room worker: it answers the next ntfy request
         /// with a fixed body so the state machine can be driven without the live service.</summary>
         static string StartStubNtfy(string body, out Action stop)
@@ -2214,6 +2322,258 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 idType.GetMethod("Dispose").Invoke(id, null);
+            }
+        }
+
+        /// <summary>End-to-end host/guest run over the in-memory relay: two independent engines
+        /// on a shared topic, driven by hand so timing is deterministic. It covers create, join
+        /// by invitation, member discovery on both sides, chat both ways and leave.</summary>
+        static void CheckTwoNodeRoom(Assembly asm)
+        {
+            try { CheckTwoNodeRoomBody(asm); }
+            catch (Exception e)
+            {
+                Fail("two-node room threw " + e.GetType().FullName + ": " + e.Message
+                    + " at " + (e.StackTrace == null ? "-" : e.StackTrace.Split('\n')[0].Trim()));
+            }
+        }
+
+        static void CheckTwoNodeRoomBody(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type viewType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            Type memberType = asm.GetType("Hd2Qd.HD2Music.RoomMember", true);
+            Type chatType = asm.GetType("Hd2Qd.HD2Music.RoomChatLine", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+
+            MethodInfo join = sessionType.GetMethod("Join", priv);
+            MethodInfo poll = sessionType.GetMethod("Poll", priv);
+            MethodInfo publishRoom = sessionType.GetMethod("PublishRoom", priv);
+            MethodInfo sendOutbox = sessionType.GetMethod("SendOutbox", priv);
+            MethodInfo sendChat = sessionType.GetMethod("SendChat", priv);
+            MethodInfo leave = sessionType.GetMethod("Leave", priv);
+            MethodInfo publish = sessionType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo idField = sessionType.GetField("_id", priv);
+            FieldInfo outboxField = sessionType.GetField("_outbox", priv);
+            FieldInfo chatSentAt = sessionType.GetField("_chatSentAt", priv);
+            FieldInfo workerField = sessionType.GetField("_worker", priv);
+            FieldInfo stopField = sessionType.GetField("_stop", priv);
+
+            string hostRoot = Path.Combine(Path.GetTempPath(), "hd2qd-two-host-" + Guid.NewGuid().ToString("N"));
+            string guestRoot = Path.Combine(Path.GetTempPath(), "hd2qd-two-guest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(hostRoot);
+            Directory.CreateDirectory(guestRoot);
+            string ffmpeg = Path.Combine(Path.GetTempPath(), "ffmpeg.exe");
+            object hostEngine = Activator.CreateInstance(engineType, new object[] { ffmpeg });
+            object guestEngine = Activator.CreateInstance(engineType, new object[] { ffmpeg });
+            engineType.GetField("Root").SetValue(hostEngine, hostRoot);
+            engineType.GetField("Root").SetValue(guestEngine, guestRoot);
+            object host = engineType.GetField("_session", priv).GetValue(hostEngine);
+            object guest = engineType.GetField("_session", priv).GetValue(guestEngine);
+
+            Action<object> stopWorker = session =>
+            {
+                try
+                {
+                    stopField.SetValue(session, true);
+                    var thread = workerField.GetValue(session) as Thread;
+                    if (thread != null && thread.IsAlive) thread.Join(1000);
+                }
+                catch { }
+            };
+            Func<object, object> viewOf = session =>
+            {
+                object view = Activator.CreateInstance(viewType);
+                publish.Invoke(session, new object[] { view });
+                return view;
+            };
+            Func<object, string, bool> hasRole = (view, role) =>
+            {
+                var members = (System.Collections.IEnumerable)viewType.GetField("Members").GetValue(view);
+                foreach (object member in members)
+                {
+                    if (string.Equals(memberType.GetField("Role").GetValue(member) as string, role, StringComparison.Ordinal))
+                        return true;
+                }
+                return false;
+            };
+            Func<object, int> memberCount = view =>
+            {
+                var members = (System.Collections.IEnumerable)viewType.GetField("Members").GetValue(view);
+                int count = 0;
+                foreach (object member in members) count++;
+                return count;
+            };
+            Func<object, string, bool> hasChat = (view, text) =>
+            {
+                var lines = (System.Collections.IEnumerable)viewType.GetField("Chat").GetValue(view);
+                foreach (object line in lines)
+                {
+                    if (string.Equals(chatType.GetField("Text").GetValue(line) as string, text, StringComparison.Ordinal))
+                        return true;
+                }
+                return false;
+            };
+
+            Action<object> clearOutbox = session =>
+                outboxField.GetValue(session).GetType().GetMethod("Clear", BindingFlags.Instance | BindingFlags.Public)
+                    .Invoke(outboxField.GetValue(session), null);
+            Func<object, string> describe = view =>
+            {
+                string role = (string)viewType.GetField("Role").GetValue(view);
+                string notice = (string)viewType.GetField("Notice").GetValue(view);
+                string track = (string)viewType.GetField("TrackTitle").GetValue(view);
+                var lines = (System.Collections.IEnumerable)viewType.GetField("Chat").GetValue(view);
+                int chatCount = 0;
+                foreach (object line in lines) chatCount++;
+                return "role=" + role + " members=" + memberCount(view) + " track=" + (string.IsNullOrEmpty(track) ? "-" : track)
+                    + " chat=" + chatCount + " notice=" + (notice ?? "-");
+            };
+
+            using (var relay = new RoomRelay())
+            {
+                object hostId = null;
+                object guestId = null;
+                try
+                {
+                    // Host creates a room; guest joins with the邀请码 on a separate engine.
+                    join.Invoke(host, new object[] { null, true });
+                    stopWorker(host);
+                    hostId = idField.GetValue(host);
+                    string invitation = (string)idType.GetField("Invitation").GetValue(hostId);
+                    idType.GetField("Url").SetValue(hostId, relay.Url);
+                    if (invitation.Length != 96)
+                    {
+                        Fail("host invitation is not 96 hex: " + invitation);
+                        return;
+                    }
+                    join.Invoke(guest, new object[] { invitation, false });
+                    stopWorker(guest);
+                    guestId = idField.GetValue(guest);
+                    idType.GetField("Url").SetValue(guestId, relay.Url);
+                    string hostSender = (string)idType.GetField("Sender").GetValue(hostId);
+                    string guestSender = (string)idType.GetField("Sender").GetValue(guestId);
+                    if (string.Equals(hostSender, guestSender, StringComparison.Ordinal))
+                    {
+                        Fail("host and guest derived the same sender identity");
+                        return;
+                    }
+
+                    // Drive both sides by hand: publish -> post outbox -> poll. mono is a
+                    // synthetic clock far ahead of every throttle; wall stays real so the
+                    // packet validator accepts the signatures.
+                    long mono = 100000L;
+                    Action pump = () =>
+                    {
+                        long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        mono += 130000L;
+                        publishRoom.Invoke(host, new object[] { mono, wall });
+                        sendOutbox.Invoke(host, new object[] { mono, wall });
+                        publishRoom.Invoke(guest, new object[] { mono, wall });
+                        sendOutbox.Invoke(guest, new object[] { mono, wall });
+                        poll.Invoke(host, new object[] { hostId, mono });
+                        poll.Invoke(guest, new object[] { guestId, mono });
+                    };
+                    for (int i = 0; i < 6; i++) pump();
+
+                    Console.WriteLine("      [join]  host: " + describe(viewOf(host)));
+                    Console.WriteLine("      [join]  guest: " + describe(viewOf(guest)));
+                    object hostView = viewOf(host);
+                    object guestView = viewOf(guest);
+                    string hostRole = (string)viewType.GetField("Role").GetValue(hostView);
+                    string guestRole = (string)viewType.GetField("Role").GetValue(guestView);
+                    if (hostRole != "host" || guestRole != "guest")
+                    {
+                        Fail("two-node roles are wrong: host=" + hostRole + " guest=" + guestRole);
+                        return;
+                    }
+                    bool hostSeesGuest = hasRole(hostView, "guest");
+                    bool guestSeesHost = hasRole(guestView, "host");
+                    if (!hostSeesGuest || !guestSeesHost)
+                    {
+                        Fail("host and guest did not discover each other through the relay: host sees guest="
+                            + hostSeesGuest + " guest sees host=" + guestSeesHost
+                            + " (host members=" + memberCount(hostView) + " guest members=" + memberCount(guestView) + ")");
+                        return;
+                    }
+
+                    // Playback sync: give the host a playing track, then the guest must see it.
+                    // Cue()/Follow() need a Player and a queue; build both off-screen.
+                    Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+                    Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, "123456789");
+                    trackType.GetField("Title").SetValue(track, "房主的歌");
+                    trackType.GetField("Artist").SetValue(track, "歌手");
+                    var queue = (System.Collections.IList)engineType.GetField("_queueTracks", priv).GetValue(hostEngine);
+                    queue.Clear();
+                    queue.Add(track);
+                    engineType.GetField("_index", priv).SetValue(hostEngine, 0);
+                    engineType.GetField("_state", priv).SetValue(hostEngine, "playing");
+                    engineType.GetField("_seeking", priv).SetValue(hostEngine, false);
+                    object player = Activator.CreateInstance(playerType,
+                        new object[] { ffmpeg, Path.Combine(hostRoot, "ncm_game_alive.txt") });
+                    playerType.GetField("Active").SetValue(player, true);
+                    playerType.GetField("AwaitingPlay").SetValue(player, false);
+                    engineType.GetField("Player").SetValue(hostEngine, player);
+                    for (int i = 0; i < 4; i++) pump();
+                    Console.WriteLine("      [play]  host: " + describe(viewOf(host)));
+                    Console.WriteLine("      [play]  guest: " + describe(viewOf(guest)));
+                    string guestTrack = (string)viewType.GetField("TrackTitle").GetValue(viewOf(guest));
+                    if (!string.Equals(guestTrack, "房主的歌", StringComparison.Ordinal))
+                    {
+                        Fail("the guest did not follow the host's play packet: track=" + (guestTrack ?? "-"));
+                        return;
+                    }
+
+                    // Chat both ways. Clear both outboxes so the line is at the head, and reset
+                    // the send throttle exactly as a fresh join does.
+                    chatSentAt.SetValue(host, -10000L);
+                    clearOutbox(host);
+                    sendChat.Invoke(host, new object[] { "主持人消息" });
+                    for (int i = 0; i < 3; i++) pump();
+                    if (!hasChat(viewOf(guest), "主持人消息"))
+                    {
+                        Fail("the guest did not receive the host's chat over the relay");
+                        return;
+                    }
+                    chatSentAt.SetValue(guest, -10000L);
+                    clearOutbox(guest);
+                    sendChat.Invoke(guest, new object[] { "客人消息" });
+                    for (int i = 0; i < 3; i++) pump();
+                    if (!hasChat(viewOf(host), "客人消息"))
+                    {
+                        Fail("the host did not receive the guest's chat over the relay");
+                        return;
+                    }
+
+                    // Guest leaves; the host must drop the member after polling the leave packet.
+                    leave.Invoke(guest, null);
+                    clearOutbox(guest);
+                    for (int i = 0; i < 3; i++) pump();
+                    if (hasRole(viewOf(host), "guest"))
+                    {
+                        Fail("the host still lists the guest after a leave packet");
+                        return;
+                    }
+                    Console.WriteLine("      [chat]  host: " + describe(viewOf(host)));
+                    Console.WriteLine("      [chat]  guest: " + describe(viewOf(guest)));
+                    Console.WriteLine("      [leave] host: " + describe(viewOf(host)));
+                    Console.WriteLine("      two-node: host=" + hostSender + " guest=" + guestSender
+                        + " chat both ways, leave observed");
+                    Pass("host and guest complete create/join/member/chat/leave over a shared relay");
+                }
+                finally
+                {
+                    stopWorker(host);
+                    stopWorker(guest);
+                    try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { }
+                    try { idType.GetMethod("Dispose").Invoke(guestId, null); } catch { }
+                    try { Directory.Delete(hostRoot, true); } catch { }
+                    try { Directory.Delete(guestRoot, true); } catch { }
+                }
             }
         }
 
