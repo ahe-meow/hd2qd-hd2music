@@ -27,9 +27,9 @@ sealed class DataHub
 
 		public string Digest;
 
-		// 1.2.7's shell takes bytes 8..39 of data.dat as key material, and 1.2.9 keeps that
-		// layout. The helper overwrites that header with a bundled unlock before replying;
-		// the raw .stream cannot work.
+		// Every build since 1.2.7 takes bytes 8..39 of data.dat as key material. The helper
+		// overwrites that header with a bundled unlock before replying; the raw .stream
+		// cannot work.
 		public byte[] Unlock;
 
 		public string UnlockedDigest;
@@ -69,6 +69,19 @@ sealed class DataHub
 				0xb5, 0x83, 0x3b, 0x2f, 0x7d, 0x99, 0x55, 0x5d
 			},
 			UnlockedDigest = "dd023f42acc521cd8833820bd44902c85f711810f7b37ace66095fe8059146de"
+		},
+		new Payload
+		{
+			Session = "3d45ee8ae0aafbe21a5d96cf",
+			Size = 187144L,
+			Digest = "72bfdee9a9d52ba71e1b21d2bfbcd2fbb3dbb711b08b916c840f869cbd1afc4e",
+			Unlock = new byte[]
+			{
+				0x3b, 0x06, 0xc0, 0xbb, 0xf5, 0x67, 0x14, 0x07, 0x80, 0xc5, 0x7e, 0x24,
+				0x8f, 0xbe, 0x1f, 0xc6, 0xe0, 0x12, 0xfa, 0x2b, 0xd1, 0x3c, 0xe1, 0xbe,
+				0x36, 0x94, 0xb3, 0xc7, 0xdf, 0x0d, 0xd2, 0x3e
+			},
+			UnlockedDigest = "7e3a23902f821cae306d0dc753b4c8c837e5d2f1ed35bb43f3c1e2ca335c4e0c"
 		}
 	};
 
@@ -240,9 +253,9 @@ sealed class DataHub
 					continue;
 				}
 				// the helper does not reply with the bare stream: it swaps the 32-byte header
-				// for the unlocked key before writing data.dat. The 1.2.7 and 1.2.9 decoders
-				// read that header as key material, so a raw stream decrypts to garbage and
-				// the body gives up silently. Refuse anything that does not hash to the pin.
+				// for the unlocked key before writing data.dat. Every shell since 1.2.7 reads
+				// that header as key material, so a raw stream decrypts to garbage and the
+				// body gives up silently. Refuse anything that does not hash to the pin.
 				if (known != null && known.Unlock != null)
 				{
 					if (data.Length < 8 + known.Unlock.Length)

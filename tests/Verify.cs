@@ -515,40 +515,61 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("no payload pins the unlock header the helper writes into data.dat");
                 return;
             }
-            // 1.2.9 swapped the whole body: new session, 189851 bytes, new digest and a new
-            // 32-byte unlock header. Without its row a deployed 1.2.9 pack gets no reply at all
-            // and the mod's own UI never loads, which reads as "the plugin does nothing".
-            bool latest = false;
-            foreach (object row in rows)
+            // Every shipping build swaps the whole body: new session, new size, new digest and
+            // a new 32-byte unlock header. Without the row a deployed pack of that build gets
+            // no reply at all and the mod's own UI never loads, which reads as "the plugin does
+            // nothing". The unlock header must also hash to the signed unlock_digest.
+            var pinned = new[]
             {
-                Type payload = row.GetType();
-                if ((long)payload.GetField("Size").GetValue(row) != 189851L)
+                new
                 {
-                    continue;
+                    Size = 189851L,
+                    Digest = "981387e41ea6c6e08411ef98848c284df673246fd05110ba55c515fd23cbcf01",
+                    UnlockDigest = "7c03e0230bd33638983102c0993ed2fab89ba503421c0eb89be5935b994f0d60",
+                    Delivered = "dd023f42acc521cd8833820bd44902c85f711810f7b37ace66095fe8059146de",
+                    Name = "1.2.9"
+                },
+                new
+                {
+                    Size = 187144L,
+                    Digest = "72bfdee9a9d52ba71e1b21d2bfbcd2fbb3dbb711b08b916c840f869cbd1afc4e",
+                    UnlockDigest = "e3b9463f0ec2d99cf9feac4723dde3e83615044e5e8a27e1d6e9172a64d8f416",
+                    Delivered = "7e3a23902f821cae306d0dc753b4c8c837e5d2f1ed35bb43f3c1e2ca335c4e0c",
+                    Name = "1.3.0"
                 }
-                byte[] key = payload.GetField("Unlock")?.GetValue(row) as byte[];
-                if (!Same((string)payload.GetField("Digest").GetValue(row),
-                        "981387e41ea6c6e08411ef98848c284df673246fd05110ba55c515fd23cbcf01")
-                    || key == null || key.Length != 32
-                    || !Same((string)payload.GetField("UnlockedDigest").GetValue(row),
-                        "dd023f42acc521cd8833820bd44902c85f711810f7b37ace66095fe8059146de"))
+            };
+            foreach (var expect in pinned)
+            {
+                bool found = false;
+                foreach (object row in rows)
                 {
-                    Fail("DataHub's 1.2.9 payload row is wrong: digest, unlock or delivered digest");
+                    Type payload = row.GetType();
+                    if ((long)payload.GetField("Size").GetValue(row) != expect.Size)
+                    {
+                        continue;
+                    }
+                    byte[] key = payload.GetField("Unlock")?.GetValue(row) as byte[];
+                    if (!Same((string)payload.GetField("Digest").GetValue(row), expect.Digest)
+                        || key == null || key.Length != 32
+                        || !Same((string)payload.GetField("UnlockedDigest").GetValue(row), expect.Delivered))
+                    {
+                        Fail("DataHub's " + expect.Name + " payload row is wrong: digest, unlock or delivered digest");
+                        return;
+                    }
+                    string unlock = BitConverter.ToString(System.Security.Cryptography.SHA256.Create().ComputeHash(key))
+                        .Replace("-", "").ToLowerInvariant();
+                    if (!Same(unlock, expect.UnlockDigest))
+                    {
+                        Fail("DataHub's " + expect.Name + " unlock header does not hash to the signed unlock_digest");
+                        return;
+                    }
+                    found = true;
+                }
+                if (!found)
+                {
+                    Fail("DataHub does not know the " + expect.Name + " payload (" + expect.Size + " bytes)");
                     return;
                 }
-                string unlock = BitConverter.ToString(System.Security.Cryptography.SHA256.Create().ComputeHash(key))
-                    .Replace("-", "").ToLowerInvariant();
-                if (!Same(unlock, "7c03e0230bd33638983102c0993ed2fab89ba503421c0eb89be5935b994f0d60"))
-                {
-                    Fail("DataHub's 1.2.9 unlock header does not hash to the signed unlock_digest");
-                    return;
-                }
-                latest = true;
-            }
-            if (!latest)
-            {
-                Fail("DataHub does not know the 1.2.9 payload (189851 bytes)");
-                return;
             }
             // 1.2.6 moved the body behind the handshake, so the heartbeat cannot precede it:
             // if these two ever stop being wired the plugin deadlocks against a live game
@@ -559,7 +580,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("a delivered handshake must count as liveness (DataHub.Handshaked -> GameWatch.Modern)");
                 return;
             }
-            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, the 1.2.7 and 1.2.9 unlock headers installed, delivered only when the helper is absent, and counted as liveness until the mod beats back");
+            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, each build's own unlock header installed, delivered only when the helper is absent, and counted as liveness until the mod beats back");
         }
 
         static object engineOf(Assembly asm)
