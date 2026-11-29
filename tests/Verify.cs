@@ -144,6 +144,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckHostReconnectRecovery(asm);
             CheckChatSendFailure(asm);
             CheckChatCommandPaths(asm);
+            CheckLobbyNonBlocking(asm);
             CheckTwoNodeRoom(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
@@ -2325,6 +2326,70 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 idType.GetMethod("Dispose").Invoke(id, null);
             }
+        }
+
+        /// <summary>The lobby long-poll can hang for seconds. It must not run on the room
+        /// worker: a blocking poll used to freeze every room command and end in "大厅读取失败".
+        /// Inject a 2-second poll, click refresh, then click create; create must be handled
+        /// well before the poll returns.</summary>
+        static void CheckLobbyNonBlocking(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo hookField = sessionType.GetField("_lobbyPollHook", BindingFlags.Static | BindingFlags.NonPublic);
+            if (hookField == null)
+            {
+                Fail("RoomSession has no lobby poll seam");
+                return;
+            }
+            Type funcType = typeof(Func<>).MakeGenericType(typeof(List<string>));
+            object blocking = Delegate.CreateDelegate(funcType, typeof(Program)
+                .GetMethod("BlockingLobbyPoll", BindingFlags.Static | BindingFlags.NonPublic));
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-lobby-nb-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            object session = engineType.GetField("_session", priv).GetValue(engine);
+            MethodInfo handle = sessionType.GetMethod("Handle", priv);
+            MethodInfo stepLobby = sessionType.GetMethod("StepLobby", priv);
+            FieldInfo idField = sessionType.GetField("_id", priv);
+            try
+            {
+                hookField.SetValue(null, blocking);
+                // Refresh sets _lobbyRequested directly (Handle is the worker's command
+                // consumer). Then simulate one worker turn: StepLobby first, then Handle(create).
+                // If the poll still ran on the worker, StepLobby blocks 2s and create is late.
+                handle.Invoke(session, new object[] { "lobby", "" });
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                stepLobby.Invoke(session, new object[] { null, 100000L });
+                handle.Invoke(session, new object[] { "create", "" });
+                stopwatch.Stop();
+                object id = idField.GetValue(session);
+                if (id == null)
+                {
+                    Fail("room create was not handled while the lobby poll was in flight");
+                    return;
+                }
+                if (stopwatch.Elapsed.TotalSeconds >= 1.0)
+                {
+                    Fail("room create waited " + stopwatch.Elapsed.TotalSeconds.ToString("0.0")
+                        + "s behind the lobby long-poll");
+                    return;
+                }
+                Pass("lobby long-poll runs off the worker; room commands stay responsive");
+            }
+            finally
+            {
+                hookField.SetValue(null, null);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static List<string> BlockingLobbyPoll()
+        {
+            Thread.Sleep(2000);
+            return new List<string>();
         }
 
         /// <summary>End-to-end host/guest run over the in-memory relay: two independent engines

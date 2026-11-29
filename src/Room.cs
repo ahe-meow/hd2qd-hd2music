@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Hd2Qd.HD2Music;
 
@@ -135,6 +136,13 @@ internal sealed class RoomSession : IDisposable
 	string _lastInvitation = "";
 	string _lastRole = "";
 	long _lastSavedAt;
+
+	// A lobby poll is a long-poll that can hang for seconds. It must never run on the room
+	// worker: doing so stalled every room command behind it. The job runs on its own thread
+	// and the worker only starts/collects it. The hook is a test seam for a blocking poll.
+	static Func<List<string>> _lobbyPollHook;
+	Task<List<string>> _lobbyJob;
+	string _lobbyJobKind;
 
 	public RoomSession(IRoomHost host)
 	{
@@ -1814,63 +1822,88 @@ internal sealed class RoomSession : IDisposable
 
 	void StepLobby(RoomIdentity id, long mono)
 	{
-		bool requested;
-		bool listed;
-		lock (_gate)
+		// Collect a finished job first. The long-poll can hang for seconds; running it on the
+		// room worker blocked every room command behind it (create/join/chat/queue froze).
+		// All lobby I/O runs on its own task; the worker only starts and collects jobs, exactly
+		// like the helper's dedicated lobby_pool. A job is never aborted, just ignored if the
+		// room changed while it was in flight.
+		Task<List<string>> job = _lobbyJob;
+		if (job != null && job.IsCompleted)
 		{
-			requested = _lobbyRequested && mono >= _lobbyPollAt && _id == id;
-			listed = id != null && _listed && id.Host && mono >= _lobbyPublishAt;
-		}
-		if (requested)
-		{
-			List<string> rows;
+			_lobbyJob = null;
+			string kind = _lobbyJobKind;
+			_lobbyJobKind = null;
 			try
 			{
-				rows = RoomTransport.Poll(RoomPacket.LobbyUrl, "125s");
+				if (kind == "poll")
+				{
+					List<string> rows = job.Result;
+					var found = new Dictionary<string, RoomListing>(StringComparer.Ordinal);
+					foreach (string row in rows)
+					{
+						RoomListing listing = RoomListing.Accept(row, Wall());
+						if (listing == null || !listing.Visible)
+						{
+							continue;
+						}
+						if (!found.TryGetValue(listing.Invitation, out RoomListing old) || listing.Time > old.Time)
+						{
+							found[listing.Invitation] = listing;
+						}
+					}
+					lock (_gate)
+					{
+						_lobby.Clear();
+						_lobby.AddRange(found.Values.OrderByDescending(x => x.Time).Take(30));
+						_lobbyState = "ready";
+					}
+				}
 			}
 			catch (Exception)
 			{
 				lock (_gate)
 				{
-					_lobbyState = "error";
-					_lobbyPollAt = mono + 10000L;
-					_lobbyRequested = false;
+					if (kind == "poll") _lobbyState = "error";
 				}
-				return;
-			}
-			var found = new Dictionary<string, RoomListing>(StringComparer.Ordinal);
-			foreach (string row in rows)
-			{
-				RoomListing listing = RoomListing.Accept(row, Wall());
-				if (listing == null || !listing.Visible)
-				{
-					continue;
-				}
-				if (!found.TryGetValue(listing.Invitation, out RoomListing old) || listing.Time > old.Time)
-				{
-					found[listing.Invitation] = listing;
-				}
-			}
-			lock (_gate)
-			{
-				_lobby.Clear();
-				_lobby.AddRange(found.Values.OrderByDescending(x => x.Time).Take(30));
-				_lobbyState = "ready";
-				_lobbyPollAt = mono + 10000L;
-				_lobbyRequested = false;
 			}
 			return;
 		}
-		if (!listed)
+		if (job != null)
 		{
 			return;
 		}
-		RoomQueuePage page = _host.Queue(1, 1);
-		string track = page == null ? "" : page.Rows.FirstOrDefault() ?? "";
-		LobbySend(RoomListing.Build(id, true, _name, LobbyMembers(_members.Count), track, _title));
+		bool requested;
+		bool listed;
+		string payload = null;
 		lock (_gate)
 		{
-			_lobbyPublishAt = mono + 48000L;
+			requested = _lobbyRequested && mono >= _lobbyPollAt && _id == id;
+			listed = id != null && _listed && id.Host && mono >= _lobbyPublishAt;
+			if (requested)
+			{
+				_lobbyState = "loading";
+				_lobbyRequested = false;
+				_lobbyPollAt = mono + 10000L;
+			}
+			if (listed)
+			{
+				_lobbyPublishAt = mono + 48000L;
+			}
+		}
+		if (requested)
+		{
+			_lobbyJobKind = "poll";
+			_lobbyJob = Task.Run(() => (_lobbyPollHook != null) ? _lobbyPollHook()
+				: RoomTransport.Poll(RoomPacket.LobbyUrl, "125s"));
+			return;
+		}
+		if (listed)
+		{
+			RoomQueuePage page = _host.Queue(1, 1);
+			string track = page == null ? "" : page.Rows.FirstOrDefault() ?? "";
+			payload = RoomListing.Build(id, true, _name, LobbyMembers(_members.Count), track, _title);
+			_lobbyJobKind = "publish";
+			_lobbyJob = Task.Run(() => { LobbySend(payload); return new List<string>(); });
 		}
 	}
 
