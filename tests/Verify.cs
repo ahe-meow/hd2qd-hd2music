@@ -2803,6 +2803,12 @@ namespace Hd2Qd.HD2Music.Verify
                     sessionType.GetField("_reconnecting", priv).SetValue(guest, false);
                     // Do not force _hostSender: Step() reconnects when the sender is not in
                     // _members yet, which drops the play packet. Let presence establish it.
+                    // Also clear the host outbox: join-stage presence/settings/title packets
+                    // queue ahead of play, and SendOutbox emits only one per pump — with 4
+                    // pumps the play packet could still be stuck behind them.
+                    clearOutbox(host);
+                    sessionType.GetField("_lastSend", priv).SetValue(host, 0L);
+                    sessionType.GetField("_controlAt", priv).SetValue(host, 0L);
                     Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
                     Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
                     object track = Activator.CreateInstance(trackType);
@@ -2848,12 +2854,15 @@ namespace Hd2Qd.HD2Music.Verify
                             .GetField("Song", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
                             .GetValue(current) as string;
                         string revision = sessionType.GetField("_revision", priv).GetValue(guest) as string;
+                        string guestHostSender = sessionType.GetField("_hostSender", priv).GetValue(guest) as string;
+                        var guestMembers = (System.Collections.ICollection)sessionType.GetField("_members", priv).GetValue(guest);
                         string hostTitle = viewType.GetField("TrackTitle").GetValue(viewOf(host)) as string;
                         Fail("the guest did not follow the host's play packet: track=" + (guestTrack ?? "-")
                             + " queue=" + guestQueueTitle + " notice=" + (guestNotice ?? "-")
                             + " auto=" + auto + " reconnecting=" + guestReconnecting
                             + " current=" + (currentSong ?? "-") + " revision=" + (revision ?? "-")
-                            + " host=" + (hostTitle ?? "-"));
+                            + " hostSender=" + (guestHostSender ?? "-") + " members=" + guestMembers.Count
+                            + " expectedHost=" + hostSender + " host=" + (hostTitle ?? "-"));
                         return;
                     }
 
