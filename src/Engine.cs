@@ -4707,6 +4707,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			list8.Add("track=" + (l + 1) + "\t" + text5 + "\t");
 		}
+		AppendRoomRows(list8, index2 + 1);
 		try
 		{
 			Util.AtomicWrite(Path.Combine(Root, "ncm_state.txt"), string.Join("\n", list8) + "\n");
@@ -5207,7 +5208,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						break;
 					}
 					int num3 = value.IndexOf(' ');
-					if (num3 > 0 && value.Substring(0, num3) == _currentListId && int.TryParse(value.Substring(num3 + 1), out var number) && number >= 1 && number <= _queueTracks.Count)
+					// F7 numbers rows from the state file it last read. The list id can drift
+					// (room switch, playlist refresh) while the rows are still ours; treating
+					// that as a silent no-op made a middle-row click look broken in game.
+					if (num3 > 0 && int.TryParse(value.Substring(num3 + 1), NumberStyles.Integer,
+						CultureInfo.InvariantCulture, out var number) && number >= 1 && number <= _queueTracks.Count)
 					{
 						Post(delegate
 						{

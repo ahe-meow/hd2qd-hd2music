@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -104,6 +106,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
+            CheckF7Bridge(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -1031,6 +1034,116 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("quality label follows the real level after a click");
+        }
+
+        /// <summary>F7 reads ncm_state.txt, not the manager window. A room created from F7 must
+        /// publish room rows there, and a click on a middle queue row must move the engine to
+        /// that row. Both checks drive the same command handler the mod feeds.</summary>
+        static void CheckF7Bridge(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            object engine = engineOf(asm);
+            string root = (string)engineType.GetField("Root").GetValue(engine);
+            string stateFile = Path.Combine(root, "ncm_state.txt");
+            byte[] saved = File.Exists(stateFile) ? File.ReadAllBytes(stateFile) : null;
+            var command = engineType.GetMethod("Command", BindingFlags.Public | BindingFlags.Instance);
+            var publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+            var snapshot = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
+            try
+            {
+                command.Invoke(engine, new object[] { "together create", 0.0 });
+                string role = "";
+                for (int i = 0; i < 40 && role != "host"; i++)
+                {
+                    Thread.Sleep(25);
+                    object s = snapshot.Invoke(engine, null);
+                    object r = s.GetType().GetField("Room").GetValue(s);
+                    role = (string)r.GetType().GetField("Role").GetValue(r);
+                }
+                if (role != "host")
+                {
+                    Fail("F7 create did not create a room: role=" + role);
+                    return;
+                }
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                publish.Invoke(engine, null);
+                string rows = File.Exists(stateFile) ? File.ReadAllText(stateFile) : "";
+                bool roomBridged = rows.Contains("room_role=host") && rows.Contains("room_member=host\t1\t");
+                if (!roomBridged)
+                {
+                    Fail("the room created from F7 is missing from ncm_state.txt, so F7 cannot see it");
+                }
+                else
+                {
+                    Pass("F7 create publishes the room into the game's state file");
+                }
+
+                // The mod sends "track_play <list_id> <row>" with the list_id the state file
+                // advertises; start that row instead of leaving the current song playing.
+                var tracks = (System.Collections.IList)engineType
+                    .GetField("_queueTracks", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                tracks.Clear();
+                for (int i = 1; i <= 6; i++)
+                {
+                    object t = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(t, i.ToString(CultureInfo.InvariantCulture));
+                    trackType.GetField("Title").SetValue(t, "song " + i);
+                    tracks.Add(t);
+                }
+                engineType.GetField("_currentListId", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, "735040");
+                engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, 0);
+                command.Invoke(engine, new object[] { "track_play 735040 4", 0.0 });
+                var pending = (BlockingCollection<Action>)engineType
+                    .GetField("_queue", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                Action action;
+                while (pending.TryTake(out action))
+                {
+                    action();
+                }
+                int index = (int)engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                if (index != 3)
+                {
+                    Fail("F7 queue click did not switch to the middle song: index=" + index);
+                }
+                else
+                {
+                    Pass("F7 track_play switches to the clicked queue row");
+                }
+
+                // F7 can be one state frame behind (room switch or a refreshed playlist) and
+                // still send the list id it saw. The row it clicked is ours, so it must play.
+                engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, 0);
+                command.Invoke(engine, new object[] { "track_play together 6", 0.0 });
+                while (pending.TryTake(out action))
+                {
+                    action();
+                }
+                index = (int)engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                if (index != 5)
+                {
+                    Fail("F7 queue click was dropped because its list id had drifted: index=" + index);
+                }
+                else
+                {
+                    Pass("F7 track_play survives a stale list id");
+                }
+            }
+            catch (Exception e)
+            {
+                Fail("F7 bridge check threw " + e.GetType().Name + ": " + e.Message);
+            }
+            finally
+            {
+                // Like the other engine-based checks, leave the background room worker alone:
+                // disposing a CNG identity while its ntfy thread still uses it can tear down
+                // the process at exit, which hides the assertion result.
+                if (saved == null) { if (File.Exists(stateFile)) File.Delete(stateFile); }
+                else File.WriteAllBytes(stateFile, saved);
+            }
         }
 
         /// <summary>Drive the real 300 ms refresh path, not CycleQuality in isolation: the label

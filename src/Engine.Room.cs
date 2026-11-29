@@ -84,6 +84,92 @@ public sealed partial class Engine
 		return _room.Copy();
 	}
 
+	/// <summary>While the plugin owns the play lock it also owns ncm_state.txt. The game's F7
+	/// renders the room from room_* rows, so a room created from either UI has to be written
+	/// here too — the manager tab is otherwise the only place that knows it exists.</summary>
+	void AppendRoomRows(List<string> rows, int currentRow)
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		var room = new RoomView();
+		_session.Publish(room);
+		if (string.IsNullOrEmpty(room.Role))
+		{
+			return;
+		}
+		rows.Add("room_role=" + room.Role);
+		rows.Add("room_auto=" + (room.Auto ? 1 : 0));
+		rows.Add("room_notice=" + Util.Clean(room.Notice));
+		rows.Add("room_public=" + (room.Public ? 1 : 0));
+		rows.Add("room_title=" + Util.Clean(room.Title));
+		rows.Add("lobby_state=" + Util.Clean(room.LobbyState));
+		foreach (RoomMember member in room.Members)
+		{
+			rows.Add("room_member=" + member.Role + "\t" + (member.Self ? "1" : "0")
+				+ "\t" + Util.Clean(member.Name));
+		}
+		if (!string.IsNullOrEmpty(room.TrackTitle))
+		{
+			rows.Add("room_track=" + Util.Clean(room.TrackTitle));
+			rows.Add("room_artist=" + Util.Clean(room.TrackArtist));
+			rows.Add("room_track_state=" + room.TrackState);
+			rows.Add("room_position=" + room.Position.ToString("0.000", CultureInfo.InvariantCulture));
+		}
+		if (room.QueueTotal > 0)
+		{
+			rows.Add("room_queue_total=" + room.QueueTotal.ToString(CultureInfo.InvariantCulture));
+			rows.Add("room_queue_order=" + room.QueueOrder);
+			rows.Add("room_queue_current=" + (room.Role == "host" ? currentRow : room.QueueCurrent)
+				.ToString(CultureInfo.InvariantCulture));
+			for (int i = 0; i < room.QueueRows.Count; i++)
+			{
+				rows.Add("room_queue_row=" + (room.QueueFirst + i) + "\t" + Util.Clean(room.QueueRows[i]));
+			}
+		}
+		if (room.QueuePending > 0)
+		{
+			rows.Add("room_queue_pending=" + room.QueuePending.ToString(CultureInfo.InvariantCulture));
+		}
+		if (room.QueueError)
+		{
+			rows.Add("room_queue_error=1");
+		}
+		rows.Add("room_reconnecting=" + (room.Reconnecting ? 1 : 0));
+		if (room.Role == "host")
+		{
+			rows.Add("room_voting=" + (room.VotingOn ? 1 : 0));
+			rows.Add("room_requests=" + (room.RequestsOn ? 1 : 0));
+			rows.Add("room_review=" + (room.ReviewOn ? 1 : 0));
+		}
+		foreach (RoomSuggestion suggestion in room.Suggestions)
+		{
+			rows.Add("room_suggestion=" + suggestion.Nonce + "\t" + Util.Clean(suggestion.Name)
+				+ "\t" + Util.Clean(suggestion.Title));
+		}
+		foreach (RoomChatLine line in room.Chat)
+		{
+			rows.Add("room_chat=" + line.Nonce + "\t" + (line.Mine ? "1" : "0")
+				+ "\t" + Util.Clean(line.Name) + "\t" + Util.Clean(line.Text));
+		}
+		if (!string.IsNullOrEmpty(room.ChatDraft))
+		{
+			rows.Add("room_chat_draft=" + Util.Clean(room.ChatDraft));
+		}
+		if (!string.IsNullOrEmpty(room.PendingNonce))
+		{
+			rows.Add("room_request=" + room.PendingNonce);
+			rows.Add("room_song=" + Util.Clean(room.PendingSong));
+		}
+		foreach (LobbyRoom lobby in room.LobbyRooms)
+		{
+			rows.Add("lobby_room=" + lobby.Invitation + "\t" + lobby.Members.ToString(CultureInfo.InvariantCulture)
+				+ "\t" + Util.Clean(lobby.Host) + "\t" + Util.Clean(lobby.Track)
+				+ "\t" + Util.Clean(lobby.Title));
+		}
+	}
+
 	/// <summary>One entry point for both UIs: the tab's buttons and the mod's
 	/// <c>together …</c> commands land here, so there is only ever one implementation.</summary>
 	public void RoomAct(string action, string value = null)
