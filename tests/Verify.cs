@@ -2801,7 +2801,8 @@ namespace Hd2Qd.HD2Music.Verify
                     // timed out; Receive drops play packets while reconnecting, so normalise it
                     // here — this test is about play propagation, not reconnection.
                     sessionType.GetField("_reconnecting", priv).SetValue(guest, false);
-                    sessionType.GetField("_hostSender", priv).SetValue(guest, hostSender);
+                    // Do not force _hostSender: Step() reconnects when the sender is not in
+                    // _members yet, which drops the play packet. Let presence establish it.
                     Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
                     Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
                     object track = Activator.CreateInstance(trackType);
