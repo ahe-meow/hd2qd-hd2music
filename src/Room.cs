@@ -155,6 +155,10 @@ internal sealed class RoomSession : IDisposable
 		{
 			return;
 		}
+		// The worker is the only consumer of _commands, so it has to exist before the first
+		// command is queued. Starting it from Handle() deadlocked every button: create/join
+		// were queued, nobody drained them, and EnsureWorker only ran inside the drain.
+		EnsureWorker();
 		lock (_gate)
 		{
 			_commands.Enqueue(new KeyValuePair<string, string>(action, value ?? ""));
@@ -386,6 +390,7 @@ internal sealed class RoomSession : IDisposable
 			lock (_gate)
 			{
 				_lobbyRequested = true;
+				_lobbyState = "loading";
 			}
 			EnsureWorker();
 			break;

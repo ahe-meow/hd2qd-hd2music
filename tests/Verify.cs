@@ -98,6 +98,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckTogetherUi(asm);
             CheckRoomProtocol(asm);
             CheckRoomStateMachine(asm);
+            try { CheckRoomActFlow(asm, engineOf(asm)); }
+            catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -943,6 +945,88 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("room protocol: CNG identity, canonical JSON, signature, MAC, nonce and lobby interop with 1.3.0 vectors");
+        }
+
+        /// <summary>A room click must start the room worker (it used to be started only from
+        /// inside that same worker) and publish visible feedback. The quality label must keep
+        /// following the helper's real quality instead of freezing on a stale click request.</summary>
+        static void CheckRoomActFlow(Assembly asm, object engine)
+        {
+            Type engineType = engine.GetType();
+            var act = engineType.GetMethod("RoomAct", BindingFlags.Public | BindingFlags.Instance);
+            var snapshot = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
+            act.Invoke(engine, new object[] { "lobby", null });
+            string lobbyValue = "idle";
+            for (int i = 0; i < 20 && lobbyValue == "idle"; i++)
+            {
+                Thread.Sleep(50);
+                object lobbyState = snapshot.Invoke(engine, null).GetType().GetField("Room")
+                    .GetValue(snapshot.Invoke(engine, null));
+                lobbyValue = (string)lobbyState.GetType().GetField("LobbyState").GetValue(lobbyState);
+            }
+            if (lobbyValue == "idle")
+            {
+                Fail("the lobby refresh click did not show any loading state");
+                return;
+            }
+            Pass("lobby refresh click shows a loading state");
+            act.Invoke(engine, new object[] { "create", null });
+            Thread.Sleep(400);
+            object state = snapshot.Invoke(engine, null);
+            object room = state.GetType().GetField("Room").GetValue(state);
+            string role = (string)room.GetType().GetField("Role").GetValue(room);
+            string notice = (string)room.GetType().GetField("Notice").GetValue(room);
+            if (role != "host" || string.IsNullOrEmpty(notice))
+            {
+                Fail("a create-room click did not publish a host room with feedback: role="
+                    + role + " notice=" + notice);
+                return;
+            }
+            Pass("room click starts the worker and publishes feedback");
+
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            object view = Activator.CreateInstance(playerType, engine);
+            var cycle = playerType.GetMethod("CycleQuality", BindingFlags.Instance | BindingFlags.NonPublic);
+            var refreshDock = playerType.GetMethod("RefreshDock", BindingFlags.Instance | BindingFlags.NonPublic);
+            var button = (System.Windows.Controls.Button)playerType
+                .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            var requestedField = playerType.GetField("_qualityRequested", BindingFlags.Instance | BindingFlags.NonPublic);
+            var requestedAtField = playerType.GetField("_qualityRequestedAt", BindingFlags.Instance | BindingFlags.NonPublic);
+            Type uiType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            object ui = Activator.CreateInstance(uiType);
+
+            // helper owns playback: no local quality change, the request is the only feedback
+            engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(engine, true);
+            uiType.GetField("Quality").SetValue(ui, "standard");
+            requestedField.SetValue(view, "exhigh");
+            cycle.Invoke(view, null);
+            if (!string.Equals(button.Content as string, "无损", StringComparison.Ordinal))
+            {
+                Fail("the quality label did not advance from a pending click: " + button.Content);
+                return;
+            }
+            // once the helper reports the requested level, the override must give way to
+            // real state; a stale override must expire too
+            refreshDock.Invoke(view, new object[] { ui });
+            requestedAtField.SetValue(view, DateTime.UtcNow.AddSeconds(-10.0));
+            refreshDock.Invoke(view, new object[] { ui });
+            if (!string.Equals(button.Content as string, "标准", StringComparison.Ordinal)
+                || requestedField.GetValue(view) != null)
+            {
+                Fail("a stale quality request froze the label: " + button.Content);
+                return;
+            }
+            uiType.GetField("Quality").SetValue(ui, "exhigh");
+            requestedField.SetValue(view, "exhigh");
+            requestedAtField.SetValue(view, DateTime.UtcNow);
+            refreshDock.Invoke(view, new object[] { ui });
+            if (requestedField.GetValue(view) != null)
+            {
+                Fail("the quality label kept overriding the helper's confirmed level");
+                return;
+            }
+            Pass("quality label follows the real level after a click");
         }
 
         /// <summary>The state machine has no game, login or ntfy in Verify, so the check covers

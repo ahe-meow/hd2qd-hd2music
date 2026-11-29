@@ -65,6 +65,7 @@ namespace Hd2Qd.HD2Music
         int _lastVolume = 65;
         bool _playingShown;
         string _qualityRequested;
+        DateTime _qualityRequestedAt;
         ListBox _lyricSheet;
         string _lyricSheetSignature = "";
         string _lyricSheetTitle = "";
@@ -525,7 +526,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.0 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.1 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -910,12 +911,15 @@ namespace Hd2Qd.HD2Music
 
         void CycleQuality()
         {
-            string current = _engine.Snapshot().Quality;
+            UiState state = _engine.Snapshot();
+            // while the helper owns playback its state file lags a click: cycle from the
+            // value we last asked for, otherwise repeated clicks keep showing the same level
+            string current = _qualityRequested ?? state.Quality;
             int i = Array.IndexOf(Engine.Qualities, current);
             string next = Engine.Qualities[(i + 1) % Engine.Qualities.Length];
-            // when the helper owns playback SetQuality only forwards the command, so the
-            // snapshot stays stale. Show the requested value on this click.
+            // SetQuality only forwards the command when locked out, so paint the request now.
             _qualityRequested = next;
+            _qualityRequestedAt = DateTime.UtcNow;
             _qualityButton.Content = QualityName(next);
             _engine.SetQuality(next);
             Refresh();
@@ -2416,7 +2420,12 @@ namespace Hd2Qd.HD2Music
             _volumeIcon.Data = state.Volume > 0 ? Icon.Volume : Icon.Mute;
             _volumeButton.ToolTip = state.Volume > 0 ? "静音" : "取消静音 (" + _lastVolume + "%)";
 
-            if (!_engine.IsLockedOut)
+            // The click override is only a bridge until the helper reports the new level.
+            // Keep it forever and the label stops following the real quality; drop it as
+            // soon as the helper agrees, and after a short grace period if it never does.
+            if (!_engine.IsLockedOut || _qualityRequested == null
+                || string.Equals(_qualityRequested, state.Quality, StringComparison.Ordinal)
+                || DateTime.UtcNow - _qualityRequestedAt > TimeSpan.FromSeconds(5.0))
             {
                 _qualityRequested = null;
             }
