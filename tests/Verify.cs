@@ -120,6 +120,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRoomChatIsolation(asm);
             CheckHostReconnectRecovery(asm);
             CheckChatSendFailure(asm);
+            CheckChatCommandPaths(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
@@ -1898,6 +1899,88 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 idType.GetMethod("Dispose").Invoke(id, null);
             }
+        }
+
+        /// <summary>Both chat entry points have to land on the same room packet: F7 sends a
+        /// hex-encoded argument, the tab sends plain text. Neither may stop at the command
+        /// dispatcher and leave the outbox empty.</summary>
+        static void CheckChatCommandPaths(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-chatcmd-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            object session = engineType.GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            var ctor = idType.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .First(c => c.GetParameters().Length == 4);
+            object id = ctor.Invoke(new object[] { true, null, null, null });
+            idType.GetField("Url").SetValue(id, "http://127.0.0.1:1/room");
+            try
+            {
+                sessionType.GetField("_id", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(session, id);
+                object outbox = sessionType.GetField("_outbox", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(session);
+                var command = engineType.GetMethod("Command", BindingFlags.Public | BindingFlags.Instance);
+                var act = engineType.GetMethod("RoomAct", BindingFlags.Public | BindingFlags.Instance);
+                var sendChat = sessionType.GetMethod("SendChat", BindingFlags.Instance | BindingFlags.NonPublic);
+                var chatSentAt = sessionType.GetField("_chatSentAt", BindingFlags.Instance | BindingFlags.NonPublic);
+
+                var drain = sessionType.GetMethod("DrainCommands", BindingFlags.Instance | BindingFlags.NonPublic);
+                command.Invoke(engine, new object[] { "together chat e4bda0e5a5bd", 0.0 });
+                drain.Invoke(session, null);
+                string fromGame = WaitForChat(outbox, "你好");
+                if (fromGame != "你好")
+                {
+                    Fail("the F7 together chat command did not produce a chat packet: " + (fromGame ?? "none"));
+                    return;
+                }
+                chatSentAt.SetValue(session, -10000L);
+                act.Invoke(engine, new object[] { "chat", "面板消息" });
+                drain.Invoke(session, null);
+                string fromTab = WaitForChat(outbox, "面板消息");
+                if (fromTab != "面板消息")
+                {
+                    Fail("the tab chat input did not produce a chat packet: " + (fromTab ?? "none"));
+                    return;
+                }
+                Pass("F7 hex chat and tab plain-text chat produce the same room packet");
+            }
+            finally
+            {
+                idType.GetMethod("Dispose").Invoke(id, null);
+            }
+        }
+
+        /// <summary>The room worker owns the command queue, so give it a moment to drain.</summary>
+        static string WaitForChat(object outbox, string wanted)
+        {
+            string found = null;
+            for (int i = 0; i < 20 && found != wanted; i++)
+            {
+                Thread.Sleep(50);
+                found = ChatText(outbox);
+            }
+            return found;
+        }
+
+        /// <summary>Read the newest queued chat line; an empty queue means the click died
+        /// before the protocol layer.</summary>
+        static string ChatText(object outbox)
+        {
+            var queue = (System.Collections.IEnumerable)outbox;
+            string last = null;
+            foreach (object item in queue)
+            {
+                var pair = (KeyValuePair<long, string>)item;
+                if (pair.Value.Contains("\"kind\":\"chat\""))
+                {
+                    var body = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(pair.Value);
+                    last = (string)body["text"];
+                }
+            }
+            return last;
         }
 
         /// <summary>The plugin's own room name is an editable nickname plus a fixed offline
