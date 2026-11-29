@@ -2406,6 +2406,25 @@ namespace Hd2Qd.HD2Music.Verify
                 foreach (object member in members) count++;
                 return count;
             };
+            Func<object, string, bool> hasSuggestion = (view, title) =>
+            {
+                var rows = (System.Collections.IEnumerable)viewType.GetField("Suggestions").GetValue(view);
+                var suggestionType = asm.GetType("Hd2Qd.HD2Music.RoomSuggestion", true);
+                foreach (object row in rows)
+                {
+                    if (string.Equals(suggestionType.GetField("Title").GetValue(row) as string, title, StringComparison.Ordinal))
+                        return true;
+                }
+                return false;
+            };
+            Func<object, string> firstSuggestionNonce = view =>
+            {
+                var rows = (System.Collections.IEnumerable)viewType.GetField("Suggestions").GetValue(view);
+                var suggestionType = asm.GetType("Hd2Qd.HD2Music.RoomSuggestion", true);
+                foreach (object row in rows)
+                    return suggestionType.GetField("Nonce").GetValue(row) as string;
+                return null;
+            };
             Func<object, string, bool> hasChat = (view, text) =>
             {
                 var lines = (System.Collections.IEnumerable)viewType.GetField("Chat").GetValue(view);
@@ -2507,9 +2526,14 @@ namespace Hd2Qd.HD2Music.Verify
                     trackType.GetField("Id").SetValue(track, "123456789");
                     trackType.GetField("Title").SetValue(track, "房主的歌");
                     trackType.GetField("Artist").SetValue(track, "歌手");
+                    object track2 = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track2, "987654321");
+                    trackType.GetField("Title").SetValue(track2, "第二首");
+                    trackType.GetField("Artist").SetValue(track2, "歌手");
                     var queue = (System.Collections.IList)engineType.GetField("_queueTracks", priv).GetValue(hostEngine);
                     queue.Clear();
                     queue.Add(track);
+                    queue.Add(track2);
                     engineType.GetField("_index", priv).SetValue(hostEngine, 0);
                     engineType.GetField("_state", priv).SetValue(hostEngine, "playing");
                     engineType.GetField("_seeking", priv).SetValue(hostEngine, false);
@@ -2527,6 +2551,65 @@ namespace Hd2Qd.HD2Music.Verify
                         Fail("the guest did not follow the host's play packet: track=" + (guestTrack ?? "-"));
                         return;
                     }
+
+                    // Act() queues a command; the worker normally drains it. Drive the drain
+                    // by hand so suggest/vote use the same entry points as a real F7 click.
+                    MethodInfo act = sessionType.GetMethod("Act", BindingFlags.Instance | BindingFlags.Public);
+                    MethodInfo drain = sessionType.GetMethod("DrainCommands", priv);
+                    Action<object, string, string> command = (session, actionName, value) =>
+                    {
+                        act.Invoke(session, new object[] { actionName, value });
+                        drain.Invoke(session, null);
+                    };
+
+                    // 点歌: the guest suggests a song; the host sees it in its suggestion list;
+                    // the host accepts; the guest is told "已加入队列".
+                    clearOutbox(guest);
+                    command(guest, "suggest", "555666123 客人点歌");
+                    for (int i = 0; i < 3; i++) pump();
+                    if (!hasSuggestion(viewOf(host), "客人点歌"))
+                    {
+                        Fail("the host did not receive the guest's song suggestion");
+                        return;
+                    }
+                    string nonce = firstSuggestionNonce(viewOf(host));
+                    if (string.IsNullOrEmpty(nonce))
+                    {
+                        Fail("the host's suggestion list had no nonce to accept");
+                        return;
+                    }
+                    clearOutbox(host);
+                    command(host, "suggest_add", nonce);
+                    for (int i = 0; i < 3; i++) pump();
+                    // Notice can be overwritten by a later play packet, so check the direct
+                    // evidence: the guest's pending-suggestion entry was consumed by the result.
+                    var sentSuggestions = (System.Collections.IDictionary)sessionType
+                        .GetField("_sentSuggestions", priv).GetValue(guest);
+                    if (sentSuggestions.Contains(nonce))
+                    {
+                        Fail("the guest did not consume the host's suggest_result");
+                        return;
+                    }
+
+                    // 投票: the host publishes vote_status (needs >=2 members and a next track),
+                    // the guest sees voting enabled and casts a skip vote, the host counts it.
+                    clearOutbox(host);
+                    for (int i = 0; i < 3; i++) pump();
+                    if (!(bool)viewType.GetField("VoteEnabled").GetValue(viewOf(guest)))
+                    {
+                        Fail("the guest did not see skip voting enabled from the host");
+                        return;
+                    }
+                    clearOutbox(guest);
+                    command(guest, "vote", null);
+                    for (int i = 0; i < 3; i++) pump();
+                    int voteCount = (int)viewType.GetField("VoteCount").GetValue(viewOf(host));
+                    if (voteCount < 1)
+                    {
+                        Fail("the host did not count the guest's skip vote: count=" + voteCount);
+                        return;
+                    }
+                    Console.WriteLine("      [suggest/vote] host suggestions accepted, guest vote counted=" + voteCount);
 
                     // Chat both ways. Clear both outboxes so the line is at the head, and reset
                     // the send throttle exactly as a fresh join does.
