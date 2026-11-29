@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 
 namespace Hd2Qd.HD2Music;
 
@@ -14,7 +15,64 @@ public sealed partial class Engine
 {
 	readonly RoomView _room = new RoomView();
 	readonly RoomSession _session;
-	string _roomName = "HD2 Music";
+	const string NicknameFile = "ncm_room_nickname.txt";
+	const string NicknameSuffix = "（离线插件）";
+	static readonly int NicknameLimit = 48 - NicknameSuffix.Length; // wire limit includes the suffix
+	string _roomNickname = LoadRoomNickname();
+	string _roomName;
+
+	static string LoadRoomNickname()
+	{
+		return NormalizeRoomNickname(Util.ReadText(Path.Combine(Util.Root, NicknameFile)));
+	}
+
+	static string NormalizeRoomNickname(string raw)
+	{
+		string clean = RoomHex.Text(raw, NicknameLimit);
+		if (clean.EndsWith(NicknameSuffix, StringComparison.Ordinal))
+		{
+			clean = clean.Substring(0, clean.Length - NicknameSuffix.Length);
+		}
+		clean = clean.Trim();
+		return clean.Length == 0 ? "HD2 Music" : clean;
+	}
+
+	public static string RoomDisplayName(string raw)
+	{
+		return NormalizeRoomNickname(raw) + NicknameSuffix;
+	}
+
+	public string RoomNickname
+	{
+		get { lock (_lock) { return _roomNickname; } }
+	}
+
+	public string RoomName
+	{
+		get { lock (_lock) { return _roomName; } }
+	}
+
+	/// <summary>Only the plugin's own nickname carries the offline suffix; a name pushed by
+	/// the game mod is left alone. Saving also updates a live room without recreating it.</summary>
+	public void SetRoomNickname(string raw)
+	{
+		string nickname = NormalizeRoomNickname(raw);
+		string display = nickname + NicknameSuffix;
+		lock (_lock)
+		{
+			_roomNickname = nickname;
+			_roomName = display;
+		}
+		try
+		{
+			Util.AtomicWrite(Path.Combine(Root, NicknameFile), nickname);
+		}
+		catch
+		{
+		}
+		_session.Act("name", RoomHex.Lower(Encoding.UTF8.GetBytes(display)));
+		Util.Log("room nickname -> " + display);
+	}
 
 	RoomView SnapshotRoom()
 	{

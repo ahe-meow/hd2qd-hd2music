@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Versioning;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
@@ -98,6 +99,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckTogetherUi(asm);
             CheckRoomProtocol(asm);
             CheckRoomStateMachine(asm);
+            CheckRoomNickname(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
             CheckStreamWatchdog(asm);
@@ -1027,6 +1029,95 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("quality label follows the real level after a click");
+        }
+
+        /// <summary>The plugin's own room name is an editable nickname plus a fixed offline
+        /// marker. It must survive a restart, stay inside the 48-character wire limit and
+        /// never repeat the marker when the user types it themselves.</summary>
+        static void CheckRoomNickname(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            var display = engineType.GetMethod("RoomDisplayName", BindingFlags.Public | BindingFlags.Static);
+            if (display == null)
+            {
+                Fail("Engine.RoomDisplayName is missing");
+                return;
+            }
+            if ((string)display.Invoke(null, new object[] { "小明（离线插件）" }) != "小明（离线插件）"
+                || (string)display.Invoke(null, new object[] { "小明" }) != "小明（离线插件）")
+            {
+                Fail("the offline marker is not appended exactly once");
+                return;
+            }
+            string longName = (string)display.Invoke(null, new object[] { new string('x', 80) });
+            if (longName.Length != 48 || !longName.EndsWith("（离线插件）", StringComparison.Ordinal))
+            {
+                Fail("the displayed nickname does not fit the wire limit: " + longName.Length);
+                return;
+            }
+
+            object engine = engineOf(asm);
+            string root = (string)engineType.GetField("Root").GetValue(engine);
+            string path = Path.Combine(root, "ncm_room_nickname.txt");
+            byte[] backup = File.Exists(path) ? File.ReadAllBytes(path) : null;
+            try
+            {
+                engineType.GetMethod("SetRoomNickname", BindingFlags.Public | BindingFlags.Instance)
+                    .Invoke(engine, new object[] { " verify昵称 " });
+                string shown = (string)engineType.GetProperty("RoomName").GetValue(engine);
+                if (shown != "verify昵称（离线插件）")
+                {
+                    Fail("saving the nickname did not update the displayed name: " + shown);
+                    return;
+                }
+                if (!File.Exists(path) || File.ReadAllText(path, Encoding.UTF8) != "verify昵称")
+                {
+                    Fail("the nickname was not persisted");
+                    return;
+                }
+                object reopened = engineOf(asm);
+                string restored = (string)engineType.GetProperty("RoomName").GetValue(reopened);
+                if (restored != shown)
+                {
+                    Fail("a restarted engine lost the nickname: " + restored);
+                    return;
+                }
+                Thread.Sleep(200);
+                object session = engineType.GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                string sessionName = (string)session.GetType()
+                    .GetField("_name", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(session);
+                if (sessionName != shown)
+                {
+                    Fail("the live room did not pick up the new nickname: " + sessionName);
+                    return;
+                }
+                Pass("nickname input: offline marker, wire limit, persistence and live room update");
+            }
+            finally
+            {
+                if (backup == null)
+                {
+                    if (File.Exists(path)) { File.Delete(path); }
+                }
+                else
+                {
+                    File.WriteAllBytes(path, backup);
+                }
+            }
+
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words");
+            MethodInfo get = words?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            foreach (string key in new[] { "昵称", "保存昵称", "填写昵称", "房间里的名字会自动加上「（离线插件）」", "显示为：" })
+            {
+                string zh = (string)get?.Invoke(null, new object[] { "zh-CN", key });
+                string en = (string)get?.Invoke(null, new object[] { "en", key });
+                if (string.IsNullOrEmpty(zh) || string.IsNullOrEmpty(en) || en == key || en == zh)
+                {
+                    Fail("the nickname label \"" + key + "\" is not bilingual");
+                    return;
+                }
+            }
+            Pass("nickname labels are bilingual");
         }
 
         /// <summary>The state machine has no game, login or ntfy in Verify, so the check covers

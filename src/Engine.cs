@@ -648,6 +648,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		Root = Util.Root;
 		FfmpegPath = ffmpegPath;
+		_roomName = RoomDisplayName(_roomNickname);
 		_session = new RoomSession(this);
 	}
 

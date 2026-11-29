@@ -438,5 +438,10 @@
   "点歌已过期或游戏未就绪": "The request expired or the game is not ready",
   "点歌音源不可用，请稍后重试": "Track source unavailable; try again later",
   "正在跟随主持人播放": "Following the host's playback",
-  "重新加入上次房间": "Rejoin last room"
+  "重新加入上次房间": "Rejoin last room",
+  "昵称": "Nickname",
+  "保存昵称": "Save nickname",
+  "填写昵称": "Enter a nickname",
+  "房间里的名字会自动加上「（离线插件）」": "The (offline plugin) suffix is added to your room name automatically",
+  "显示为：": "Shown as: "
 }

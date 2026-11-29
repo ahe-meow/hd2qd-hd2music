@@ -27,10 +27,12 @@ namespace Hd2Qd.HD2Music
         TextBlock _roomMemberHint;
         TextBlock _roomSuggestHint;
         TextBlock _roomLobbyHint;
+        TextBlock _roomNickHint;
         StackPanel _roomLobbyEmpty;
         Button _roomRejoin;
 
         TextBox _roomInviteInput;
+        TextBox _roomNickInput;
         TextBox _roomChatInput;
         TextBox _roomTitleInput;
 
@@ -103,6 +105,7 @@ namespace Hd2Qd.HD2Music
 
             Grid body = new Grid();
             body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
 
             Grid head = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 12.0) };
@@ -164,6 +167,58 @@ namespace Hd2Qd.HD2Music
             head.Children.Add(refresh);
             body.Children.Add(head);
 
+            Grid nick = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 12.0) };
+            nick.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            nick.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240.0) });
+            nick.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            nick.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            nick.Children.Add(new TextBlock
+            {
+                Text = "昵称",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0.0, 0.0, 16.0, 0.0)
+            });
+            _roomNickInput = new TextBox
+            {
+                Height = RoomBarHeight,
+                MinHeight = RoomBarHeight,
+                Width = 240.0,
+                Style = Theme.S("Input"),
+                Tag = "填写昵称",
+                ToolTip = "房间里的名字会自动加上「（离线插件）」",
+                VerticalContentAlignment = VerticalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _roomNickInput.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Return)
+                {
+                    _engine.SetRoomNickname(_roomNickInput.Text);
+                }
+            };
+            Grid.SetColumn(_roomNickInput, 1);
+            nick.Children.Add(_roomNickInput);
+
+            Button saveNick = RoomBarButton("保存昵称", delegate { _engine.SetRoomNickname(_roomNickInput.Text); });
+            saveNick.Margin = new Thickness(8.0, 0.0, 12.0, 0.0);
+            Grid.SetColumn(saveNick, 2);
+            nick.Children.Add(saveNick);
+
+            _roomNickHint = new TextBlock
+            {
+                Text = "显示为：" + _engine.RoomName,
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetColumn(_roomNickHint, 3);
+            nick.Children.Add(_roomNickHint);
+            Grid.SetRow(nick, 1);
+            body.Children.Add(nick);
+
             _roomLobbyList = new ListBox
             {
                 Background = Brushes.Transparent,
@@ -217,7 +272,7 @@ namespace Hd2Qd.HD2Music
             _roomRejoin.Visibility = Visibility.Collapsed;
             _roomLobbyEmpty.Children.Add(_roomRejoin);
             listHost.Children.Add(_roomLobbyEmpty);
-            Grid.SetRow(listHost, 1);
+            Grid.SetRow(listHost, 2);
             body.Children.Add(listHost);
 
             Border card = Theme.Card(body, 14);
@@ -710,6 +765,11 @@ namespace Hd2Qd.HD2Music
 
         void RefreshLobby(RoomView room)
         {
+            if (!_roomNickInput.IsKeyboardFocusWithin && _roomNickInput.Text != _engine.RoomNickname)
+            {
+                _roomNickInput.Text = _engine.RoomNickname;
+            }
+            _roomNickHint.Text = I18n.Text("显示为：") + _engine.RoomName;
             string signature = room.LobbyState + "|" + room.LobbyRooms.Count;
             if (signature != _roomSignature)
             {
