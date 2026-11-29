@@ -240,6 +240,11 @@ namespace Hd2Qd.HD2Music
             _tick.Tick += delegate { Refresh(); };
             _spectrumTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80.0) };
             _spectrumTick.Tick += delegate { PumpSpectrum(); };
+            // The manager hosts this view as a tab and may never raise Loaded. Waiting for
+            // that event froze every dynamic label (quality, timer, room state) at the
+            // constructor's first Refresh while the engine kept publishing new state.
+            _tick.Start();
+            _spectrumTick.Start();
 
             Loaded += delegate
             {
@@ -248,8 +253,6 @@ namespace Hd2Qd.HD2Music
                     _initialized = true;
                     ShowPage("console");
                 }
-                _tick.Start();
-                _spectrumTick.Start();
                 Window host = Window.GetWindow(this);
                 if (host != null && host != _window)
                 {
@@ -526,7 +529,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.5 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.6 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,

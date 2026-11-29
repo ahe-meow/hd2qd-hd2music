@@ -107,6 +107,8 @@ namespace Hd2Qd.HD2Music.Verify
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
             CheckF7Bridge(asm);
+            CheckQualityLive(asm);
+            CheckQualityWithoutLoaded(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -1228,6 +1230,133 @@ namespace Hd2Qd.HD2Music.Verify
                 case "lossless": return "无损";
                 case "hires": return "Hi-Res";
                 default: return "标准";
+            }
+        }
+
+        /// <summary>The dock button lives in a loaded visual tree in the real manager, where
+        /// I18n.Apply rewrites every Button.Content after RefreshDock. The simpler check runs
+        /// off-screen and never exercises that second pass; this one shows the view and drives
+        /// the same dispatcher path the 300 ms tick uses.</summary>
+        static void CheckQualityLive(Assembly asm)
+        {
+            if (Application.Current == null)
+            {
+                new Application();
+            }
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
+            Func<string, string> translated = key => (string)text.Invoke(null, new object[] { key });
+            object engine = engineOf(asm);
+            object view = Activator.CreateInstance(playerType, engine);
+            var window = new Window
+            {
+                Content = (FrameworkElement)view,
+                Width = 1120.0,
+                Height = 760.0,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -3000.0,
+                Top = -3000.0,
+                ShowActivated = false
+            };
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            MethodInfo setQuality = engineType.GetMethod("SetQuality", BindingFlags.Public | BindingFlags.Instance);
+            var button = (System.Windows.Controls.Button)playerType
+                .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            string root = (string)engineType.GetField("Root").GetValue(engine);
+            string qualityFile = Path.Combine(root, "ncm_quality.txt");
+            byte[] saved = File.Exists(qualityFile) ? File.ReadAllBytes(qualityFile) : null;
+            try
+            {
+                window.Show();
+                dispatcher.Invoke((Action)delegate { }, System.Windows.Threading.DispatcherPriority.Loaded);
+                // No manual Refresh: let the view's own 300 ms DispatcherTimer repaint, the
+                // same way the manager does. A timer that never starts is a real symptom here.
+                Action pump = delegate
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    using (var timer = new Timer(delegate { frame.Continue = false; }, null, 1100, Timeout.Infinite))
+                    {
+                        System.Windows.Threading.Dispatcher.PushFrame(frame);
+                    }
+                };
+                setQuality.Invoke(engine, new object[] { "higher" });
+                dispatcher.Invoke(pump, System.Windows.Threading.DispatcherPriority.Background);
+                string shown = button.Content as string;
+                string want = translated("较高");
+                if (!string.Equals(shown, want, StringComparison.Ordinal))
+                {
+                    Fail("live quality button after a plugin click: shown=" + shown + " want=" + want);
+                    return;
+                }
+                File.WriteAllText(qualityFile, "hires");
+                dispatcher.Invoke(pump, System.Windows.Threading.DispatcherPriority.Background);
+                shown = button.Content as string;
+                want = translated("Hi-Res");
+                if (!string.Equals(shown, want, StringComparison.Ordinal))
+                {
+                    Fail("live quality button after a game-side change: shown=" + shown + " want=" + want);
+                    return;
+                }
+                Pass("live quality button follows plugin clicks and game-side changes through I18n");
+            }
+            finally
+            {
+                window.Close();
+                if (saved == null) { if (File.Exists(qualityFile)) File.Delete(qualityFile); }
+                else File.WriteAllBytes(qualityFile, saved);
+            }
+        }
+
+        /// <summary>The manager hosts the view as a tab. If the refresh clock is only started
+        /// from Loaded, a host that never raises it leaves every dynamic label frozen at the
+        /// constructor's first Refresh while the engine keeps publishing new state. No window
+        /// here: Loaded cannot fire, so only a self-starting clock can pass this.</summary>
+        static void CheckQualityWithoutLoaded(Assembly asm)
+        {
+            if (Application.Current == null)
+            {
+                new Application();
+            }
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
+            object engine = engineOf(asm);
+            object view = Activator.CreateInstance(playerType, engine);
+            var button = (System.Windows.Controls.Button)playerType
+                .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            string root = (string)engineType.GetField("Root").GetValue(engine);
+            string qualityFile = Path.Combine(root, "ncm_quality.txt");
+            byte[] saved = File.Exists(qualityFile) ? File.ReadAllBytes(qualityFile) : null;
+            try
+            {
+                string initial = button.Content as string;
+                File.WriteAllText(qualityFile, "hires");
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                using (var timer = new Timer(delegate { frame.Continue = false; }, null, 1100, Timeout.Infinite))
+                {
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                string shown = button.Content as string;
+                string translatedWant = (string)text.Invoke(null, new object[] { "Hi-Res" });
+                // Off-screen there is no visual tree for I18n.Apply to walk, so the raw
+                // QualityName is acceptable here; what matters is that the clock repainted.
+                bool repainted = !string.Equals(shown, initial, StringComparison.Ordinal)
+                    && (string.Equals(shown, "Hi-Res", StringComparison.Ordinal)
+                        || string.Equals(shown, translatedWant, StringComparison.Ordinal));
+                if (!repainted)
+                {
+                    Fail("quality button froze without Loaded: initial=" + initial + " shown=" + shown);
+                    return;
+                }
+                Pass("quality button keeps refreshing when the host never raises Loaded");
+            }
+            finally
+            {
+                if (saved == null) { if (File.Exists(qualityFile)) File.Delete(qualityFile); }
+                else File.WriteAllBytes(qualityFile, saved);
             }
         }
 
