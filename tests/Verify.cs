@@ -252,7 +252,7 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("embedded resource " + wanted + " is missing");
                 }
             }
-            Pass(names.Contains("ffmpeg.exe.lzma") ? "embedded ffmpeg.exe.lzma (full build)" : "lite build: decoder is external");
+            Pass(names.Contains("ffmpeg.exe.lzma") ? "embedded ffmpeg.exe.lzma (full build)" : "lite build: system decoder or external ffmpeg");
             using (Stream icon = asm.GetManifestResourceStream("app.ico"))
             {
                 if (icon == null || icon.Length < 6)

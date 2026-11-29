@@ -533,7 +533,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.15 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.0 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2198,7 +2198,7 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(new TextBlock
             {
                 Text = "HD2QD.HD2Music " + typeof(Plugin).Assembly.GetName().Version.ToString(3) + " · "
-                    + I18n.Text(Ffmpeg.Embedded ? "内置解码器" : "外置解码器") + " · MIT",
+                    + I18n.Text(PcmSource.MfAvailable ? "系统解码器 Media Foundation" : (Ffmpeg.Embedded ? "内置解码器" : "外置解码器")) + " · MIT",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2563,7 +2563,9 @@ namespace Hd2Qd.HD2Music
             MarkSegments(_orderSegments, state.Order);
             _lyricsTick.IsChecked = state.LyricsEnabled;
             _automixTick.IsChecked = state.Automix;
-            _ffmpeg.Text = I18n.Text(Ffmpeg.Embedded ? "内置 · " : "外置 · ") + _engine.FfmpegPath;
+            _ffmpeg.Text = PcmSource.MfAvailable
+                ? I18n.Text("系统 · Media Foundation")
+                : I18n.Text(Ffmpeg.Embedded ? "内置 · " : "外置 · ") + _engine.FfmpegPath;
             bool decoderReady = PcmSource.MfAvailable || File.Exists(_engine.FfmpegPath);
             _ffmpeg.Foreground = decoderReady ? Theme.Muted : Theme.Yellow;
             _sheetAccount.Text = string.IsNullOrEmpty(state.Account) ? I18n.Text("未登录") : state.Account;
@@ -2610,7 +2612,9 @@ namespace Hd2Qd.HD2Music
             _statusNotice.Foreground = (busy || blocked) ? Theme.Yellow : Theme.Muted;
             _statusQueue.Text = I18n.Text("QUEUE ") + state.Count;
             _statusQuality.Text = I18n.Text("QUALITY ") + I18n.Text(state.Quality.ToUpperInvariant());
-            _statusFfmpeg.Text = I18n.Text("FFMPEG ") + I18n.Text(decoderReady ? "OK" : "MISSING");
+            _statusFfmpeg.Text = PcmSource.MfAvailable
+                ? I18n.Text("DECODER MF")
+                : I18n.Text("FFMPEG ") + I18n.Text(decoderReady ? "OK" : "MISSING");
             _statusFfmpeg.Foreground = decoderReady ? Theme.Muted : Theme.Yellow;
         }
 
