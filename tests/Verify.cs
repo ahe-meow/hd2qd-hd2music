@@ -95,6 +95,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUnplayableSkip(asm);
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
+            CheckTogetherUi(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -669,8 +670,116 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("the lyric sheet follows the new song instead of keeping the old scroll depth");
         }
 
-        static double OffsetOf(DependencyObject node)
+        /// <summary>The sixth tab draws the room the game draws behind F7. It is fed by RoomView,
+        /// not by the network, so the layout can be checked here: idle versus in-room, host
+        /// versus guest, and a reconnecting banner that must not need a live room.</summary>
+        static void CheckTogetherUi(Assembly asm)
         {
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView");
+            Type memberType = asm.GetType("Hd2Qd.HD2Music.RoomMember");
+            MethodInfo refresh = playerType?.GetMethod("RefreshTogether", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo allowed = playerType?.GetMethod("RoomChatAllowed", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo tabsField = playerType?.GetField("_tabs", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo idleField = playerType?.GetField("_togetherIdle", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo roomField = playerType?.GetField("_togetherRoom", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo hostField = playerType?.GetField("_hostOnly", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo barField = playerType?.GetField("_roomReconnectBar", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (playerType == null || stateType == null || roomType == null || memberType == null
+                || refresh == null || allowed == null || tabsField == null || idleField == null
+                || roomField == null || hostField == null || barField == null)
+            {
+                Fail("the TOGETHER tab is missing its page, its refresh or its room view");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(playerType, engineOf(asm));
+            Layout(view);
+            var tabs = (System.Collections.IList)tabsField.GetValue(view);
+            if (tabs == null || tabs.Count != 6)
+            {
+                Fail("the tab strip does not carry six pages: " + (tabs == null ? "none" : tabs.Count.ToString()));
+                return;
+            }
+            object state = Activator.CreateInstance(stateType);
+            object room = stateType.GetField("Room").GetValue(state);
+            if (room == null)
+            {
+                Fail("UiState does not carry a RoomView");
+                return;
+            }
+            // idle: the lobby and the join card, never the room body
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            if (((FrameworkElement)roomField.GetValue(view)).Visibility != Visibility.Collapsed
+                || ((FrameworkElement)idleField.GetValue(view)).Visibility != Visibility.Visible)
+            {
+                Fail("an empty RoomView does not show the lobby page");
+                return;
+            }
+            // host: invite, members and the host-only rail
+            roomType.GetField("Role").SetValue(room, "host");
+            roomType.GetField("TrackTitle").SetValue(room, "晴天");
+            roomType.GetField("QueueTotal").SetValue(room, 3);
+            var members = (System.Collections.IList)roomType.GetField("Members").GetValue(room);
+            object self = Activator.CreateInstance(memberType);
+            memberType.GetField("Role").SetValue(self, "host");
+            memberType.GetField("Name").SetValue(self, "房主");
+            memberType.GetField("Self").SetValue(self, true);
+            members.Add(self);
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            if (((FrameworkElement)roomField.GetValue(view)).Visibility != Visibility.Visible
+                || ((FrameworkElement)hostField.GetValue(view)).Visibility != Visibility.Visible)
+            {
+                Fail("a host room does not show the room body and its host-only panel");
+                return;
+            }
+            // guest: the host-only rail must go away
+            roomType.GetField("Role").SetValue(room, "guest");
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            if (((FrameworkElement)hostField.GetValue(view)).Visibility != Visibility.Collapsed)
+            {
+                Fail("a guest still sees the host-only panel");
+                return;
+            }
+            // reconnecting: banner without a live room
+            roomType.GetField("Reconnecting").SetValue(room, true);
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            if (((FrameworkElement)barField.GetValue(view)).Visibility != Visibility.Visible)
+            {
+                Fail("a reconnecting room does not show its banner");
+                return;
+            }
+            // half-decoded state must not take the manager down
+            roomType.GetField("Reconnecting").SetValue(room, false);
+            roomType.GetField("Members").SetValue(room, null);
+            roomType.GetField("QueueRows").SetValue(room, null);
+            roomType.GetField("Chat").SetValue(room, null);
+            roomType.GetField("Suggestions").SetValue(room, null);
+            try
+            {
+                refresh.Invoke(view, new object[] { state });
+            }
+            catch (TargetInvocationException error)
+            {
+                Fail("a room state with missing lists threw: " + error.InnerException?.GetType().Name);
+                return;
+            }
+            if (!(bool)allowed.Invoke(null, new object[] { "hi" })
+                || (bool)allowed.Invoke(null, new object[] { new string('x', 121) })
+                || (bool)allowed.Invoke(null, new object[] { "   " })
+                || !(bool)allowed.Invoke(null, new object[] { new string('x', 120) }))
+            {
+                Fail("the chat limit does not accept 1..120 characters and refuse the rest");
+                return;
+            }
+            Pass("the TOGETHER tab: six pages, lobby when idle, host and guest rooms, reconnecting banner, 120-character chat cap");
+        }
+
+        static double OffsetOf(DependencyObject node)        {
             if (node is ScrollViewer viewer)
             {
                 return viewer.VerticalOffset;

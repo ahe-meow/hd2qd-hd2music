@@ -37,7 +37,7 @@ spectrum keep working, because the plugin writes the same state files the mod's 
 
 ## The window
 
-One command bar, five views, no sidebar and no separate player strip:
+One command bar, six views, no sidebar and no separate player strip:
 
 - **CONSOLE** — the cover, the current line and its translation with the next line under it,
   the whole lyric sheet beside it (click a row to seek, **试听本句** to loop the line), the
@@ -50,6 +50,11 @@ One command bar, five views, no sidebar and no separate player strip:
   the four edit buttons and search rows a **⇢** that queues the hit next. **RADIO** —
   channels on the left, episodes on the right, one click plays an episode, **更多** pages either
   list.
+- **TOGETHER** — the listening room the game draws behind F7, on the same board: the public
+  lobby, create or join with a 96-character invite, the room queue with its pager, members,
+  friend requests, the skip vote, room settings and room chat. The room protocol (keys, ntfy,
+  the state machine) is the next milestone: until it lands every action answers with one honest
+  notice rather than pretending a room was created.
 - The gear opens a settings sheet over the same window (lyrics, decoder, account, about);
   quality and order live in the console's SYSTEM panel, where they are one click away. Esc
   closes the sheet. The status strip carries the current reason (reading a playlist, buffering,

@@ -1,0 +1,869 @@
+using System;
+using System.Collections.Generic;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace Hd2Qd.HD2Music
+{
+    /// <summary>
+    /// The sixth tab: the listening room the game draws behind F7, rebuilt in the manager with
+    /// the same state and the same commands. The page never talks to the network; it renders
+    /// <see cref="RoomView"/> and calls <see cref="Engine.RoomAct"/>, so the in-game UI and this
+    /// one stay one implementation.
+    /// </summary>
+    public sealed partial class PlayerView
+    {
+        Grid _togetherIdle;
+        Grid _togetherRoom;
+
+        TextBlock _roomNotice;
+        TextBlock _roomTrack;
+        TextBlock _roomArtist;
+        TextBlock _roomState;
+        TextBlock _roomPos;
+        TextBlock _roomInvite;
+        TextBlock _roomChatCount;
+        TextBlock _roomMemberHint;
+        TextBlock _roomSuggestHint;
+        TextBlock _roomLobbyHint;
+
+        TextBox _roomInviteInput;
+        TextBox _roomChatInput;
+        TextBox _roomTitleInput;
+
+        ListBox _roomQueueList;
+        ListBox _roomChatList;
+        ListBox _roomLobbyList;
+
+        StackPanel _roomMembers;
+        StackPanel _roomSuggestions;
+
+        CheckBox _roomAutoTick;
+        CheckBox _roomPublicTick;
+        CheckBox _roomVoteTick;
+        CheckBox _roomRequestTick;
+        CheckBox _roomReviewTick;
+
+        Button _roomFollow;
+        Button _roomDeny;
+        Button _roomSend;
+        Button _roomVote;
+        Button _roomConfirm;
+        Button _roomCopy;
+
+        Border _roomReconnectBar;
+        FrameworkElement _hostOnly;
+
+        string _roomSignature = "";
+        string _roomQueueSignature = "";
+        bool _roomSync;
+
+        const int RoomChatLimit = 120;
+
+        /// <summary>The chat line fits the protocol's own limit (120 characters). Counted the
+        /// way the helper counts it — one UTF-16 unit per character — so a paste that passes
+        /// here is accepted there.</summary>
+        internal static bool RoomChatAllowed(string text)
+        {
+            return text != null && text.Trim().Length > 0 && text.Trim().Length <= RoomChatLimit;
+        }
+
+        FrameworkElement TogetherPage()
+        {
+            _togetherIdle = BuildRoomIdle();
+            _togetherRoom = BuildRoomBody();
+            _togetherIdle.Visibility = Visibility.Visible;
+            _togetherRoom.Visibility = Visibility.Collapsed;
+            Grid page = new Grid();
+            page.Children.Add(_togetherIdle);
+            page.Children.Add(_togetherRoom);
+            return page;
+        }
+
+        // ------------------------------------------------------------------ idle
+
+        Grid BuildRoomIdle()
+        {
+            Grid page = new Grid();
+            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320.0) });
+
+            DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 16.0), LastChildFill = false };
+            head.Children.Add(SectionLabel("TOGETHER / LOBBY"));
+            Button refresh = GhostButton("刷新", delegate { _engine.RoomAct("lobby"); });
+            DockPanel.SetDock(refresh, Dock.Right);
+            head.Children.Add(refresh);
+
+            Grid column = new Grid();
+            column.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            column.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            column.Children.Add(head);
+
+            _roomLobbyList = new ListBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0.0),
+                ItemContainerStyle = Theme.S("Row")
+            };
+            _roomLobbyList.MouseLeftButtonUp += delegate
+            {
+                if (_roomLobbyList.SelectedItem is ListBoxItem item && item.Tag is string invitation)
+                {
+                    _engine.RoomAct("lobby_join", invitation);
+                }
+            };
+            Grid listHost = new Grid();
+            listHost.Children.Add(_roomLobbyList);
+            _roomLobbyHint = new TextBlock
+            {
+                Text = "还没有公开房间。也可以让好友把邀请码发给你。",
+                FontSize = 12.0,
+                Foreground = Theme.Muted,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                MaxWidth = 260.0,
+                IsHitTestVisible = false
+            };
+            listHost.Children.Add(_roomLobbyHint);
+            Grid.SetRow(listHost, 1);
+            column.Children.Add(listHost);
+            Grid.SetColumn(column, 0);
+            page.Children.Add(column);
+
+            StackPanel join = new StackPanel();
+            join.Children.Add(SectionLabel("JOIN / CREATE"));
+
+            Button create = new Button
+            {
+                Content = "创建房间",
+                Style = Theme.S("Primary"),
+                Height = 36.0,
+                MinHeight = 36.0,
+                FontSize = 11.0,
+                Margin = new Thickness(0.0, 12.0, 0.0, 12.0)
+            };
+            create.Click += delegate { _engine.RoomAct("create"); };
+            join.Children.Add(create);
+
+            _roomInviteInput = new TextBox
+            {
+                Height = 30.0,
+                Style = Theme.S("Input"),
+                Tag = "粘贴 96 位邀请码",
+                ToolTip = "好友码是一串 96 位十六进制字符",
+                Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
+            };
+            _roomInviteInput.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Return)
+                {
+                    _engine.RoomAct("join", _roomInviteInput.Text);
+                }
+            };
+            join.Children.Add(_roomInviteInput);
+
+            StackPanel pair = new StackPanel { Orientation = Orientation.Horizontal };
+            Button enter = GhostButton("加入房间", delegate { _engine.RoomAct("join", _roomInviteInput.Text); });
+            enter.Style = Theme.S("Primary");
+            enter.Height = 30.0;
+            enter.MinHeight = 30.0;
+            pair.Children.Add(enter);
+            pair.Children.Add(GhostButton("粘贴并加入", delegate { _engine.RoomAct("join_clipboard"); }));
+            join.Children.Add(pair);
+
+            StackPanel note = new StackPanel { Margin = new Thickness(0.0, 16.0, 0.0, 0.0) };
+            foreach (string line in new[]
+            {
+                "房间只同步“放哪首、到哪了”，不转发音频。",
+                "VIP 歌曲需要各自的账号有 VIP。",
+                "房主退出后原房间失效，除非房主在本机重新开房。"
+            })
+            {
+                note.Children.Add(new TextBlock
+                {
+                    Text = line,
+                    FontSize = 11.0,
+                    LineHeight = 18.0,
+                    Foreground = Theme.Muted,
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+            join.Children.Add(note);
+
+            Border card = Theme.Card(join, 14);
+            card.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetColumn(card, 1);
+            page.Children.Add(card);
+            return page;
+        }
+
+        // ------------------------------------------------------------------ in a room
+
+        Grid BuildRoomBody()
+        {
+            Grid page = new Grid();
+            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14.0) });
+            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320.0) });
+
+            Grid left = new Grid();
+            left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(196.0) });
+
+            DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 12.0), LastChildFill = false };
+            head.Children.Add(SectionLabel("TOGETHER / ROOM"));
+            StackPanel headActions = new StackPanel { Orientation = Orientation.Horizontal };
+            Button reconnect = GhostButton("重新连接", delegate { _engine.RoomAct("reconnect"); });
+            headActions.Children.Add(reconnect);
+            Button leave = GhostButton("离开房间", delegate { _engine.RoomAct("leave"); });
+            headActions.Children.Add(leave);
+            DockPanel.SetDock(headActions, Dock.Right);
+            head.Children.Add(headActions);
+            left.Children.Add(head);
+
+            _roomNotice = Mono("", 10.0, Theme.Muted);
+            _roomNotice.TextTrimming = TextTrimming.CharacterEllipsis;
+            _roomNotice.Margin = new Thickness(0.0, 0.0, 0.0, 8.0);
+            _roomNotice.Visibility = Visibility.Collapsed;
+            Grid.SetRow(_roomNotice, 1);
+            left.Children.Add(_roomNotice);
+
+            _roomReconnectBar = new Border
+            {
+                Background = Theme.Ground700,
+                BorderBrush = Theme.Yellow,
+                BorderThickness = new Thickness(2.0, 0.0, 0.0, 0.0),
+                Padding = new Thickness(10.0, 6.0, 10.0, 6.0),
+                Margin = new Thickness(0.0, 0.0, 0.0, 10.0),
+                Visibility = Visibility.Collapsed,
+                Child = Mono("房间正在重连…", 10.0, Theme.Yellow)
+            };
+            Grid.SetRow(_roomReconnectBar, 2);
+            left.Children.Add(_roomReconnectBar);
+
+            Border strip = Theme.Card(BuildNowPlaying(), 12);
+            strip.Margin = new Thickness(0.0, 0.0, 0.0, 12.0);
+            Grid.SetRow(strip, 3);
+            left.Children.Add(strip);
+
+            Grid queueHost = BuildQueueHost();
+            Grid.SetRow(queueHost, 4);
+            left.Children.Add(queueHost);
+            Grid chatHost = BuildChatHost();
+            Grid.SetRow(chatHost, 5);
+            left.Children.Add(chatHost);
+
+            Grid.SetColumn(left, 0);
+            page.Children.Add(left);
+
+            ScrollViewer rail = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = BuildRail()
+            };
+            Grid.SetColumn(rail, 2);
+            page.Children.Add(rail);
+            return page;
+        }
+
+        FrameworkElement BuildNowPlaying()
+        {
+            Grid grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            StackPanel words = new StackPanel();
+            _roomTrack = new TextBlock
+            {
+                Text = "未在播放",
+                FontSize = 15.0,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Ink,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            words.Children.Add(_roomTrack);
+            _roomArtist = new TextBlock { Text = "", FontSize = 11.0, Foreground = Theme.Muted };
+            words.Children.Add(_roomArtist);
+            grid.Children.Add(words);
+
+            StackPanel side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _roomState = Mono("—", 9.0, Theme.Muted);
+            _roomState.Margin = new Thickness(0.0, 0.0, 12.0, 0.0);
+            side.Children.Add(_roomState);
+            _roomPos = Mono("00:00 / 00:00", 10.0, Theme.Muted);
+            side.Children.Add(_roomPos);
+            Grid.SetColumn(side, 1);
+            grid.Children.Add(side);
+
+            StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 10.0, 0.0, 0.0) };
+            _roomFollow = GhostButton("跟随播放", delegate { _engine.RoomAct("accept", _lastPending); });
+            actions.Children.Add(_roomFollow);
+            _roomDeny = GhostButton("拒绝", delegate { _engine.RoomAct("deny", _lastPending); });
+            actions.Children.Add(_roomDeny);
+            _roomAutoTick = new CheckBox
+            {
+                Content = "自动接受",
+                Style = Theme.S("Chip"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6.0, 0.0, 0.0, 0.0)
+            };
+            _roomAutoTick.Click += delegate
+            {
+                if (!_roomSync)
+                {
+                    _engine.RoomAct("auto", _roomAutoTick.IsChecked == true ? "1" : "0");
+                }
+            };
+            actions.Children.Add(_roomAutoTick);
+            Grid.SetRow(actions, 1);
+            Grid.SetColumnSpan(actions, 2);
+            grid.Children.Add(actions);
+            return grid;
+        }
+
+        Grid BuildQueueHost()
+        {
+            Grid host = new Grid();
+            DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 8.0), LastChildFill = false };
+            head.Children.Add(SectionLabel("ROOM QUEUE"));
+            StackPanel pager = new StackPanel { Orientation = Orientation.Horizontal };
+            pager.Children.Add(GhostButton("上一页", delegate { _engine.RoomAct("queue_page", "-24"); }));
+            pager.Children.Add(GhostButton("下一页", delegate { _engine.RoomAct("queue_page", "24"); }));
+            DockPanel.SetDock(pager, Dock.Right);
+            head.Children.Add(pager);
+            host.Children.Add(head);
+
+            _roomQueueList = new ListBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0.0),
+                ItemContainerStyle = Theme.S("Row"),
+                Margin = new Thickness(0.0, 22.0, 0.0, 0.0)
+            };
+            host.Children.Add(_roomQueueList);
+            return host;
+        }
+
+        Grid BuildChatHost()
+        {
+            Grid host = new Grid();
+            DockPanel head = new DockPanel { LastChildFill = false };
+            head.Children.Add(SectionLabel("房间聊天"));
+            _roomChatCount = Mono("0/" + RoomChatLimit, 9.0, Theme.Muted);
+            DockPanel.SetDock(_roomChatCount, Dock.Right);
+            head.Children.Add(_roomChatCount);
+            host.Children.Add(head);
+
+            _roomChatList = new ListBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0.0),
+                ItemContainerStyle = Theme.S("Row"),
+                Margin = new Thickness(0.0, 26.0, 0.0, 34.0)
+            };
+            host.Children.Add(_roomChatList);
+
+            Grid entry = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0.0, 4.0, 0.0, 0.0) };
+            entry.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            entry.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            entry.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _roomChatInput = new TextBox
+            {
+                Height = 30.0,
+                Style = Theme.S("Input"),
+                Tag = "说点什么，回车发送",
+                Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
+            };
+            _roomChatInput.TextChanged += delegate { UpdateRoomChatCount(); };
+            _roomChatInput.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Return)
+                {
+                    SendRoomChat();
+                }
+            };
+            entry.Children.Add(_roomChatInput);
+            Button paste = GhostButton("粘贴", delegate { _engine.RoomAct("chat_clipboard"); });
+            Grid.SetColumn(paste, 1);
+            entry.Children.Add(paste);
+            _roomSend = GhostButton("发送", SendRoomChat);
+            _roomSend.Style = Theme.S("Primary");
+            Grid.SetColumn(_roomSend, 2);
+            entry.Children.Add(_roomSend);
+            host.Children.Add(entry);
+            UpdateRoomChatCount();
+            return host;
+        }
+
+        void SendRoomChat()
+        {
+            if (!RoomChatAllowed(_roomChatInput.Text))
+            {
+                return;
+            }
+            _engine.RoomAct("chat", _roomChatInput.Text.Trim());
+            _roomChatInput.Clear();
+        }
+
+        void UpdateRoomChatCount()
+        {
+            int length = _roomChatInput.Text == null ? 0 : _roomChatInput.Text.Trim().Length;
+            _roomChatCount.Text = length + "/" + RoomChatLimit;
+            _roomChatCount.Foreground = length > RoomChatLimit ? Theme.Yellow : Theme.Muted;
+            if (_roomSend != null)
+            {
+                _roomSend.IsEnabled = RoomChatAllowed(_roomChatInput.Text);
+            }
+        }
+
+        FrameworkElement BuildRail()
+        {
+            StackPanel rail = new StackPanel();
+
+            StackPanel room = new StackPanel();
+            room.Children.Add(SectionLabel("ROOM"));
+            Grid title = new Grid { Margin = new Thickness(0.0, 12.0, 0.0, 0.0) };
+            title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            TextBlock badge = Mono("HOST", 9.0, Theme.Yellow);
+            badge.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
+            title.Children.Add(badge);
+            _roomInvite = Mono("", 9.0, Theme.Muted);
+            _roomInvite.TextTrimming = TextTrimming.CharacterEllipsis;
+            Grid.SetColumn(_roomInvite, 1);
+            title.Children.Add(_roomInvite);
+            room.Children.Add(title);
+
+            _roomCopy = GhostButton("复制邀请码", delegate { _engine.RoomAct("copy"); });
+            _roomCopy.Margin = new Thickness(0.0, 10.0, 0.0, 0.0);
+            room.Children.Add(_roomCopy);
+
+            room.Children.Add(new TextBlock
+            {
+                Text = "成员",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 14.0, 0.0, 6.0)
+            });
+            _roomMembers = new StackPanel();
+            room.Children.Add(_roomMembers);
+            _roomMemberHint = new TextBlock { Text = "", FontSize = 11.0, Foreground = Theme.Muted };
+            room.Children.Add(_roomMemberHint);
+
+            Border roomCard = Theme.Card(room, 14);
+            roomCard.Margin = new Thickness(0.0, 0.0, 0.0, 12.0);
+            rail.Children.Add(roomCard);
+
+            StackPanel host = new StackPanel();
+            host.Children.Add(SectionLabel("SUGGESTIONS"));
+            _roomSuggestions = new StackPanel { Margin = new Thickness(0.0, 10.0, 0.0, 0.0) };
+            host.Children.Add(_roomSuggestions);
+            _roomSuggestHint = new TextBlock
+            {
+                Text = "还没有好友点歌",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
+            };
+            host.Children.Add(_roomSuggestHint);
+            host.Children.Add(new TextBlock
+            {
+                Text = "投票跳歌",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 14.0, 0.0, 6.0)
+            });
+            StackPanel vote = new StackPanel { Orientation = Orientation.Horizontal };
+            _roomVote = GhostButton("投票", delegate { _engine.RoomAct("vote"); });
+            vote.Children.Add(_roomVote);
+            _roomConfirm = GhostButton("确认跳歌", delegate { _engine.RoomAct("confirm_skip"); });
+            vote.Children.Add(_roomConfirm);
+            host.Children.Add(vote);
+
+            _hostOnly = Theme.Card(host, 14);
+            ((Border)_hostOnly).Margin = new Thickness(0.0, 0.0, 0.0, 12.0);
+            rail.Children.Add(_hostOnly);
+
+            StackPanel settings = new StackPanel();
+            settings.Children.Add(SectionLabel("SETTINGS"));
+            _roomVoteTick = RoomToggle(settings, "投票跳歌", "vote_setting");
+            _roomRequestTick = RoomToggle(settings, "好友点歌", "request_setting");
+            _roomReviewTick = RoomToggle(settings, "点歌审核", "review_setting");
+            _roomPublicTick = RoomToggle(settings, "公开房间", "public");
+            _roomPublicTick.ToolTip = "公开后其他玩家可以在大厅看到这个房间";
+
+            TextBlock nameLabel = new TextBlock
+            {
+                Text = "房名",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 10.0, 0.0, 6.0)
+            };
+            settings.Children.Add(nameLabel);
+            _roomTitleInput = new TextBox
+            {
+                Height = 28.0,
+                Style = Theme.S("Input"),
+                Tag = "房间名称（最多 32 字）"
+            };
+            _roomTitleInput.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Return)
+                {
+                    _engine.RoomAct("title", string.IsNullOrEmpty(_roomTitleInput.Text) ? "-" : _roomTitleInput.Text);
+                }
+            };
+            settings.Children.Add(_roomTitleInput);
+
+            Border settingsCard = Theme.Card(settings, 14);
+            rail.Children.Add(settingsCard);
+            return rail;
+        }
+
+        CheckBox RoomToggle(Panel parent, string label, string action)
+        {
+            CheckBox tick = new CheckBox
+            {
+                Content = label,
+                Style = Theme.S("Tick"),
+                Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
+            };
+            tick.Click += delegate
+            {
+                if (!_roomSync)
+                {
+                    _engine.RoomAct(action, tick.IsChecked == true ? "1" : "0");
+                }
+            };
+            parent.Children.Add(tick);
+            return tick;
+        }
+
+        // ------------------------------------------------------------------ refresh
+
+        void RefreshTogether(UiState state)
+        {
+            RoomView room = state.Room ?? new RoomView();
+            bool inRoom = room.InRoom;
+            _togetherIdle.Visibility = inRoom ? Visibility.Collapsed : Visibility.Visible;
+            _togetherRoom.Visibility = inRoom ? Visibility.Visible : Visibility.Collapsed;
+            if (!inRoom)
+            {
+                RefreshLobby(room);
+                return;
+            }
+            RefreshRoom(room);
+        }
+
+        void RefreshLobby(RoomView room)
+        {
+            string signature = room.LobbyState + "|" + room.LobbyRooms.Count;
+            if (signature != _roomSignature)
+            {
+                _roomSignature = signature;
+                _roomLobbyList.Items.Clear();
+                foreach (LobbyRoom entry in room.LobbyRooms ?? new List<LobbyRoom>())
+                {
+                    _roomLobbyList.Items.Add(ReadyRow(new ListBoxItem
+                    {
+                        Tag = entry.Invitation,
+                        Content = LobbyRow(entry)
+                    }));
+                }
+            }
+            _roomLobbyHint.Visibility = (room.LobbyRooms == null || room.LobbyRooms.Count == 0) ? Visibility.Visible : Visibility.Collapsed;
+            _roomLobbyHint.Text = room.LobbyState == "loading" ? "正在读取大厅…"
+                : room.LobbyState == "error" ? "大厅读取失败，请稍后重试。"
+                : "还没有公开房间。也可以让好友把邀请码发给你。";
+        }
+
+        FrameworkElement LobbyRow(LobbyRoom entry)
+        {
+            Grid row = new Grid { Height = 44.0 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70.0) });
+            StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            words.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(entry.Title) ? entry.Host : entry.Title,
+                FontSize = 12.0,
+                Foreground = Theme.Ink,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            words.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(entry.Track) ? entry.Host : (entry.Host + " · " + entry.Track),
+                FontSize = 9.5,
+                Foreground = Theme.Muted,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            row.Children.Add(words);
+            TextBlock people = Mono(entry.Members + " 人", 9.0, Theme.Muted);
+            people.TextAlignment = TextAlignment.Right;
+            Grid.SetColumn(people, 1);
+            row.Children.Add(people);
+            return row;
+        }
+
+        void RefreshRoom(RoomView room)
+        {
+            _roomReconnectBar.Visibility = room.Reconnecting ? Visibility.Visible : Visibility.Collapsed;
+            _roomNotice.Text = room.Notice ?? "";
+            _roomNotice.Visibility = string.IsNullOrEmpty(room.Notice) ? Visibility.Collapsed : Visibility.Visible;
+            _roomTrack.Text = string.IsNullOrEmpty(room.TrackTitle) ? "未在播放" : room.TrackTitle;
+            _roomArtist.Text = room.TrackArtist ?? "";
+            _roomState.Text = string.IsNullOrEmpty(room.TrackState) ? "—" : room.TrackState.ToUpperInvariant();
+            _roomPos.Text = FormatRoomTime(room.Position) + " / " + FormatRoomTime(room.Duration);
+            _roomInvite.Text = room.IsHost
+                ? (string.IsNullOrEmpty(room.Title) ? "房间未命名" : room.Title)
+                : "已加入房间";
+            _roomCopy.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
+            _hostOnly.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
+            _roomConfirm.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
+
+            _roomSync = true;
+            _roomAutoTick.IsChecked = room.Auto;
+            _roomVoteTick.IsChecked = room.VotingOn;
+            _roomRequestTick.IsChecked = room.RequestsOn;
+            _roomReviewTick.IsChecked = room.ReviewOn;
+            _roomPublicTick.IsChecked = room.Public;
+            if (!_roomTitleInput.IsKeyboardFocusWithin)
+            {
+                _roomTitleInput.Text = room.Title ?? "";
+            }
+            if (!_roomChatInput.IsKeyboardFocusWithin && !string.IsNullOrEmpty(room.ChatDraft) && _roomChatInput.Text.Length == 0)
+            {
+                _roomChatInput.Text = room.ChatDraft;
+            }
+            _roomSync = false;
+
+            _roomFollow.IsEnabled = !string.IsNullOrEmpty(room.PendingNonce);
+            _roomDeny.IsEnabled = !string.IsNullOrEmpty(room.PendingNonce);
+            _lastPending = room.PendingNonce ?? "";
+
+            RefreshRoomMembers(room);
+            RefreshRoomSuggestions(room);
+            RefreshRoomQueue(room);
+            RefreshRoomChat(room);
+        }
+
+        string _lastPending = "";
+
+        void RefreshRoomMembers(RoomView room)
+        {
+            List<RoomMember> members = room.Members ?? new List<RoomMember>();
+            string signature = room.Role + "|" + members.Count;
+            foreach (RoomMember member in members)
+            {
+                signature += "|" + member.Role + member.Name + (member.Self ? "1" : "0");
+            }
+            _roomMemberHint.Text = members.Count == 0 ? "正在等待成员…" : "";
+            if (_roomMembers.Tag as string == signature)
+            {
+                return;
+            }
+            _roomMembers.Tag = signature;
+            _roomMembers.Children.Clear();
+            foreach (RoomMember member in members)
+            {
+                DockPanel row = new DockPanel { Height = 24.0 };
+                Border dot = new Border
+                {
+                    Width = 6.0,
+                    Height = 6.0,
+                    Margin = new Thickness(0.0, 0.0, 8.0, 0.0),
+                    Background = member.Role == "host" ? Theme.Yellow : Theme.Grid,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                row.Children.Add(dot);
+                TextBlock name = new TextBlock
+                {
+                    Text = member.Name + (member.Self ? "（你）" : ""),
+                    FontSize = 11.5,
+                    Foreground = member.Role == "host" ? Theme.Ink : Theme.Muted,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                row.Children.Add(name);
+                if (member.Role == "host")
+                {
+                    TextBlock badge = Mono("HOST", 8.5, Theme.Yellow);
+                    badge.Margin = new Thickness(6.0, 0.0, 0.0, 0.0);
+                    DockPanel.SetDock(badge, Dock.Right);
+                    row.Children.Add(badge);
+                }
+                _roomMembers.Children.Add(row);
+            }
+        }
+
+        void RefreshRoomSuggestions(RoomView room)
+        {
+            List<RoomSuggestion> items = room.Suggestions ?? new List<RoomSuggestion>();
+            string signature = "s" + items.Count;
+            foreach (RoomSuggestion item in items)
+            {
+                signature += "|" + item.Nonce;
+            }
+            if (_roomSuggestions.Tag as string == signature)
+            {
+                return;
+            }
+            _roomSuggestions.Tag = signature;
+            _roomSuggestions.Children.Clear();
+            foreach (RoomSuggestion item in items)
+            {
+                StackPanel block = new StackPanel { Margin = new Thickness(0.0, 0.0, 0.0, 8.0) };
+                block.Children.Add(new TextBlock
+                {
+                    Text = item.Title,
+                    FontSize = 11.5,
+                    Foreground = Theme.Ink,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                block.Children.Add(new TextBlock
+                {
+                    Text = item.Name,
+                    FontSize = 9.5,
+                    Foreground = Theme.Muted
+                });
+                StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 4.0, 0.0, 0.0) };
+                string nonce = item.Nonce;
+                actions.Children.Add(SmallAction("队尾", delegate { _engine.RoomAct("suggest_add", nonce); }));
+                actions.Children.Add(SmallAction("下一首", delegate { _engine.RoomAct("suggest_next", nonce); }));
+                actions.Children.Add(SmallAction("拒绝", delegate { _engine.RoomAct("suggest_deny", nonce); }));
+                block.Children.Add(actions);
+                _roomSuggestions.Children.Add(block);
+            }
+            _roomSuggestHint.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        Button SmallAction(string text, Action action)
+        {
+            Button button = GhostButton(text, action);
+            button.Height = 24.0;
+            button.MinHeight = 24.0;
+            button.FontSize = 10.0;
+            button.Padding = new Thickness(8.0, 0.0, 8.0, 0.0);
+            button.Margin = new Thickness(0.0, 0.0, 6.0, 0.0);
+            return button;
+        }
+
+        void RefreshRoomQueue(RoomView room)
+        {
+            List<string> rows = room.QueueRows ?? new List<string>();
+            string signature = room.QueueFirst + "|" + room.QueueTotal + "|" + room.QueueCurrent + "|"
+                + room.QueuePending + "|" + room.QueueError + "|" + string.Join(",", rows);
+            if (signature == _roomQueueSignature)
+            {
+                return;
+            }
+            _roomQueueSignature = signature;
+            _roomQueueList.Items.Clear();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                int number = room.QueueFirst + i;
+                bool current = number == room.QueueCurrent;
+                Grid row = new Grid { Height = 34.0 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36.0) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                row.Children.Add(Mono(current ? "▶" : number.ToString("00"), 9.0, current ? Theme.Yellow : Theme.Muted));
+                TextBlock title = new TextBlock
+                {
+                    Text = rows[i],
+                    FontSize = 12.0,
+                    Foreground = current ? Theme.Yellow : Theme.Ink,
+                    FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(title, 1);
+                row.Children.Add(title);
+                if (room.QueuePending == 0 && rows.Count == 0 && room.QueueError)
+                {
+                    title.Text = "队列读取失败，请稍后重试";
+                    title.Foreground = Theme.Muted;
+                }
+                _roomQueueList.Items.Add(ReadyRow(new ListBoxItem
+                {
+                    Tag = number,
+                    Content = row,
+                    Height = 34.0,
+                    MinHeight = 34.0
+                }));
+            }
+        }
+
+        void RefreshRoomChat(RoomView room)
+        {
+            List<RoomChatLine> lines = room.Chat ?? new List<RoomChatLine>();
+            string signature = "c" + lines.Count;
+            foreach (RoomChatLine line in lines)
+            {
+                signature += "|" + line.Nonce + line.Text.Length;
+            }
+            if (_roomChatList.Tag as string == signature)
+            {
+                return;
+            }
+            _roomChatList.Tag = signature;
+            _roomChatList.Items.Clear();
+            foreach (RoomChatLine line in lines)
+            {
+                Grid row = new Grid { MinHeight = 22.0, Margin = new Thickness(0.0, 0.0, 0.0, 4.0) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3.0) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                row.Children.Add(new Border
+                {
+                    Width = 3.0,
+                    Background = line.Mine ? Theme.Yellow : Brushes.Transparent
+                });
+                TextBlock who = new TextBlock
+                {
+                    Text = line.Name,
+                    FontSize = 10.5,
+                    Foreground = line.Mine ? Theme.Yellow : Theme.Muted,
+                    Margin = new Thickness(8.0, 0.0, 8.0, 0.0),
+                    VerticalAlignment = VerticalAlignment.Top
+                };
+                Grid.SetColumn(who, 1);
+                row.Children.Add(who);
+                TextBlock text = new TextBlock
+                {
+                    Text = line.Text,
+                    FontSize = 11.5,
+                    Foreground = Theme.Ink,
+                    TextWrapping = TextWrapping.Wrap
+                };
+                Grid.SetColumn(text, 2);
+                row.Children.Add(text);
+                _roomChatList.Items.Add(ReadyRow(new ListBoxItem { Content = row, Padding = new Thickness(0.0) }));
+            }
+            if (_roomChatList.Items.Count > 0)
+            {
+                _roomChatList.ScrollIntoView(_roomChatList.Items[_roomChatList.Items.Count - 1]);
+            }
+        }
+
+        static string FormatRoomTime(double seconds)
+        {
+            if (seconds < 0.0 || double.IsNaN(seconds))
+            {
+                seconds = 0.0;
+            }
+            int total = (int)seconds;
+            return (total / 60).ToString("00") + ":" + (total % 60).ToString("00");
+        }
+    }
+}

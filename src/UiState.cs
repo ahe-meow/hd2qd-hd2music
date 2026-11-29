@@ -127,4 +127,8 @@ public sealed class UiState
 
 	/// <summary>The whole lyric sheet, so the panel can list it and not just the current line.</summary>
 	public List<LyricLine> LyricRows = new List<LyricLine>();
+
+	/// <summary>The listening room, empty when not in one. Filled by the engine's own room
+	/// or mirrored from the helper's state file; the tab only reads it.</summary>
+	public RoomView Room = new RoomView();
 }

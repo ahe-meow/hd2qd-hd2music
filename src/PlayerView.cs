@@ -20,7 +20,7 @@ namespace Hd2Qd.HD2Music
     /// player's state, and four tables (library, queue, search, radio). Cards are grid-lined
     /// ground, labels are small caps, numbers are mono, and the only accent is the manager's
     /// yellow.</summary>
-    public sealed class PlayerView : UserControl
+    public sealed partial class PlayerView : UserControl
     {
         readonly Engine _engine;
         readonly DispatcherTimer _tick;
@@ -393,6 +393,7 @@ namespace Hd2Qd.HD2Music
             tabs.Children.Add(Tab("queue", "QUEUE", "播放队列"));
             tabs.Children.Add(Tab("search", "SEARCH", "搜索歌曲"));
             tabs.Children.Add(Tab("radio", "RADIO", "电台与播客"));
+            tabs.Children.Add(Tab("together", "TOGETHER", "一起听：房间与大厅"));
             Grid.SetColumn(tabs, 1);
             grid.Children.Add(tabs);
 
@@ -517,7 +518,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.0.7 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.1.0 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -577,6 +578,7 @@ namespace Hd2Qd.HD2Music
             pages.Children.Add(QueuePage());
             pages.Children.Add(SearchPage());
             pages.Children.Add(RadioPage());
+            pages.Children.Add(TogetherPage());
             return pages;
         }
 
@@ -2292,7 +2294,7 @@ namespace Hd2Qd.HD2Music
         void ShowPage(string page)
         {
             _page = page;
-            string[] pages = { "console", "library", "queue", "search", "radio" };
+            string[] pages = { "console", "library", "queue", "search", "radio", "together" };
             for (int i = 0; i < pages.Length && i < _pages.Children.Count; i++)
             {
                 _pages.Children[i].Visibility = pages[i] == page ? Visibility.Visible : Visibility.Collapsed;
@@ -2483,6 +2485,7 @@ namespace Hd2Qd.HD2Music
             RefreshQueue(state);
             RefreshSearch(state);
             RefreshRadio(state);
+            RefreshTogether(state);
             RefreshLyricSheet(state);
 
             _statusAccount.Text = I18n.Text("ACCOUNT ") + (string.IsNullOrEmpty(state.Account) ? "—" : state.Account);

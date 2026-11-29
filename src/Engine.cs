@@ -13,7 +13,7 @@ using System.Windows;
 
 namespace Hd2Qd.HD2Music;
 
-public sealed class Engine : IDisposable
+public sealed partial class Engine : IDisposable
 {
 	private sealed class PasswordCredentials
 	{
@@ -1079,6 +1079,7 @@ public sealed class Engine : IDisposable
 		obj.NextLyric = Value(state, "next_lyric");
 		obj.Translation = Value(state, "lyric_translation");
 		obj.Notice = string.IsNullOrEmpty(Value(state, "notice")) ? "在线助手已接管播放" : Value(state, "notice");
+		MirrorRoom(obj);
 	}
 
 	private void WorkerRun()
@@ -1615,7 +1616,8 @@ public sealed class Engine : IDisposable
 				Queue = new List<Track>(_queueTracks),
 				SearchResults = new List<Track>(_searchResults),
 				Radios = new List<RadioChannel>(_radios),
-				PodcastTracks = new List<Track>(_podcastTracks)
+				PodcastTracks = new List<Track>(_podcastTracks),
+				Room = SnapshotRoom()
 			};
 			LyricLines(num + _lyricOffset / 1000.0, out var previous, out var current, out var next, out var prefix, out var index, out var translation);
 			obj.PreviousLyric = previous;
