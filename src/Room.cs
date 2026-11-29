@@ -143,6 +143,7 @@ internal sealed class RoomSession : IDisposable
 	static Func<List<string>> _lobbyPollHook;
 	Task<List<string>> _lobbyJob;
 	string _lobbyJobKind;
+	int _lobbyRetries;
 
 	public RoomSession(IRoomHost host)
 	{
@@ -402,6 +403,7 @@ internal sealed class RoomSession : IDisposable
 			{
 				_lobbyRequested = true;
 				_lobbyState = "loading";
+				_lobbyRetries = 0; // an explicit refresh starts a fresh retry budget
 			}
 			EnsureWorker();
 			break;
@@ -1856,14 +1858,38 @@ internal sealed class RoomSession : IDisposable
 						_lobby.Clear();
 						_lobby.AddRange(found.Values.OrderByDescending(x => x.Time).Take(30));
 						_lobbyState = "ready";
+						_lobbyRetries = 0;
 					}
 				}
 			}
-			catch (Exception)
+			catch (Exception e)
 			{
-				lock (_gate)
+				if (kind == "poll")
 				{
-					if (kind == "poll") _lobbyState = "error";
+					// Task.Result wraps the transport failure in AggregateException; log the
+					// real cause so a timeout can be told from a 429 or a dead connection.
+					Exception cause = (e is AggregateException agg && agg.InnerExceptions.Count > 0)
+						? agg.InnerExceptions[0] : e;
+					Util.Log("lobby poll failed: " + cause.Message);
+					lock (_gate)
+					{
+						_lobbyState = "error";
+						// Retry once after a short backoff: a single long-poll timeout should
+						// not leave the lobby red until the user clicks refresh again. Keep the
+						// last successful list; the UI shows a "stale" hint instead of a hard
+						// failure when there is something to show.
+						if (_lobbyRetries < 1)
+						{
+							_lobbyRetries++;
+							_lobbyRequested = true;
+							_lobbyPollAt = mono + 2000L;
+						}
+						else
+						{
+							_lobbyRetries = 0;
+							_lobbyPollAt = mono + 10000L;
+						}
+					}
 				}
 			}
 			return;

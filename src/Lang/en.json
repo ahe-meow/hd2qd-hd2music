@@ -372,6 +372,7 @@
   "发送": "Send",
   "复制邀请码": "Copy invite",
   "大厅读取失败，请稍后重试。": "Could not read the lobby. Try again.",
+  "大厅暂不可用，显示上次结果。": "Lobby unavailable; showing the last result.",
   "好友点歌": "Friend requests",
   "好友码是一串 96 位十六进制字符": "A friend code is 96 hex characters",
   "已加入房间": "In a room",

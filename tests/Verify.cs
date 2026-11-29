@@ -145,6 +145,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckChatSendFailure(asm);
             CheckChatCommandPaths(asm);
             CheckLobbyNonBlocking(asm);
+            CheckLobbyFailureRecovery(asm);
             CheckTwoNodeRoom(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
@@ -2390,6 +2391,110 @@ namespace Hd2Qd.HD2Music.Verify
         {
             Thread.Sleep(2000);
             return new List<string>();
+        }
+
+        static int _lobbyPollCalls;
+        static List<string> FailingLobbyPoll()
+        {
+            Interlocked.Increment(ref _lobbyPollCalls);
+            throw new IOException("stub lobby timeout");
+        }
+
+        /// <summary>A transient lobby failure must be logged, must keep the last successful
+        /// room list on screen, and must schedule exactly one automatic retry.</summary>
+        static void CheckLobbyFailureRecovery(Assembly asm)
+        {
+            try { CheckLobbyFailureRecoveryBody(asm); }
+            catch (Exception e)
+            {
+                Fail("lobby failure recovery threw " + e.GetType().FullName + ": " + e.Message);
+            }
+        }
+
+        static void CheckLobbyFailureRecoveryBody(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo hookField = sessionType.GetField("_lobbyPollHook", BindingFlags.Static | BindingFlags.NonPublic);
+            if (hookField == null)
+            {
+                Fail("RoomSession has no lobby poll seam");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-lobby-fail-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            object session = engineType.GetField("_session", priv).GetValue(engine);
+            MethodInfo handle = sessionType.GetMethod("Handle", priv);
+            MethodInfo stepLobby = sessionType.GetMethod("StepLobby", priv);
+            FieldInfo requested = sessionType.GetField("_lobbyRequested", priv);
+            FieldInfo state = sessionType.GetField("_lobbyState", priv);
+            FieldInfo retries = sessionType.GetField("_lobbyRetries", priv);
+            FieldInfo lobby = sessionType.GetField("_lobby", priv);
+            // Util.Log always writes to the fixed root, not the engine's test Root.
+            string logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "HD2Phone", "ncm_plugin.log");
+            long logAt = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
+            try
+            {
+                _lobbyPollCalls = 0;
+                Type funcType = typeof(Func<>).MakeGenericType(typeof(List<string>));
+                hookField.SetValue(null, Delegate.CreateDelegate(funcType, typeof(Program)
+                    .GetMethod("FailingLobbyPoll", BindingFlags.Static | BindingFlags.NonPublic)));
+
+                // Seed a previous successful list so we can prove it survives a failure.
+                var rows = (System.Collections.IList)lobby.GetValue(session);
+                rows.Clear();
+                var listingBody = new Dictionary<string, object>
+                {
+                    { "invitation", new string('a', 96) }, { "visible", true }, { "host", "host" },
+                    { "members", 1 }, { "track", "12345" }, { "title", "room" },
+                    { "time_ms", (long)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                };
+                rows.Add(Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.RoomListing", true),
+                    new object[] { listingBody }));
+
+                handle.Invoke(session, new object[] { "lobby", "" });
+                stepLobby.Invoke(session, new object[] { null, 100000L }); // start the failing job
+                FieldInfo jobField = sessionType.GetField("_lobbyJob", priv);
+                for (int i = 0; i < 40; i++)
+                {
+                    object runningJob = jobField.GetValue(session);
+                    if (runningJob != null && (bool)runningJob.GetType().GetProperty("IsCompleted").GetValue(runningJob))
+                        break;
+                    Thread.Sleep(25);
+                }
+                stepLobby.Invoke(session, new object[] { null, 200000L }); // collect failure
+
+                string lobbyState = (string)state.GetValue(session);
+                int retryCount = (int)retries.GetValue(session);
+                var kept = (System.Collections.ICollection)lobby.GetValue(session);
+                string log = LogSince(logAt);
+                if (lobbyState != "error" || retryCount != 1 || (bool)requested.GetValue(session) != true)
+                {
+                    Fail("lobby failure did not schedule one retry: state=" + lobbyState
+                        + " retries=" + retryCount + " requested=" + requested.GetValue(session));
+                    return;
+                }
+                if (kept.Count != 1)
+                {
+                    Fail("lobby failure discarded the last successful list: rows=" + kept.Count);
+                    return;
+                }
+                if (!log.Contains("lobby poll failed:") || !log.Contains("stub lobby timeout"))
+                {
+                    Fail("lobby failure was not logged with its cause: " + log);
+                    return;
+                }
+                Pass("lobby failure keeps the last list, logs the cause, and retries once");
+            }
+            finally
+            {
+                hookField.SetValue(null, null);
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         /// <summary>End-to-end host/guest run over the in-memory relay: two independent engines
