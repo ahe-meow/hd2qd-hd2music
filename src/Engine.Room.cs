@@ -317,7 +317,17 @@ public sealed partial class Engine
 					Dictionary<string, Track> found;
 					try
 					{
-						found = Api.TrackNames(new[] { cue.Song });
+						Func<string, object> lookup = RoomTrackLookup;
+						if (lookup != null)
+						{
+							Track stub = lookup(cue.Song) as Track;
+							found = stub == null ? new Dictionary<string, Track>()
+								: new Dictionary<string, Track> { { stub.Id, stub } };
+						}
+						else
+						{
+							found = Api.TrackNames(new[] { cue.Song });
+						}
 					}
 					catch (Exception)
 					{

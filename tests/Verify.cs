@@ -2483,12 +2483,46 @@ namespace Hd2Qd.HD2Music.Verify
                         return;
                     }
 
+                    // Act() queues a command; the room worker normally drains it. Drive the
+                    // drain by hand. The guest must be in auto-follow mode for the host's
+                    // play packet to become a queue switch instead of an invitation.
+                    MethodInfo act = sessionType.GetMethod("Act", BindingFlags.Instance | BindingFlags.Public);
+                    MethodInfo drain = sessionType.GetMethod("DrainCommands", priv);
+                    act.Invoke(guest, new object[] { "auto", "1" });
+                    drain.Invoke(guest, null);
+
                     // Drive both sides by hand: publish -> post outbox -> poll. mono is a
                     // synthetic clock far ahead of every throttle; wall stays real so the
                     // packet validator accepts the signatures.
                     long mono = 100000L;
+                    // Room.Follow posts onto the engine's action queue. The test drives the
+                    // room worker by hand, so drain the engine queue the same way or the
+                    // guest's track arrives after the assertion reads it.
+                    FieldInfo actionsField = engineType.GetField("_queue", priv);
+                    Action<object> drainEngine = engine =>
+                    {
+                        var actions = (System.Collections.Concurrent.BlockingCollection<Action>)actionsField.GetValue(engine);
+                        Action action2;
+                        while (actions.TryTake(out action2))
+                        {
+                            try { action2(); }
+                            catch { }
+                        }
+                    };
                     Action pump = () =>
                     {
+                        // The engine's own state loop keeps running. Restore the host cue
+                        // before each publish so the room packet is always ready and stable.
+                        engineType.GetField("_state", priv).SetValue(hostEngine, "playing");
+                        engineType.GetField("_index", priv).SetValue(hostEngine, 0);
+                        engineType.GetField("_seeking", priv).SetValue(hostEngine, false);
+                        object livePlayer = engineType.GetField("Player").GetValue(hostEngine);
+                        if (livePlayer != null)
+                        {
+                            Type liveType = livePlayer.GetType();
+                            liveType.GetField("Active").SetValue(livePlayer, true);
+                            liveType.GetField("AwaitingPlay").SetValue(livePlayer, false);
+                        }
                         long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                         mono += 130000L;
                         publishRoom.Invoke(host, new object[] { mono, wall });
@@ -2499,6 +2533,8 @@ namespace Hd2Qd.HD2Music.Verify
                         sendOutbox.Invoke(guest, new object[] { mono, wall });
                         poll.Invoke(host, new object[] { hostId, mono });
                         poll.Invoke(guest, new object[] { guestId, mono });
+                        drainEngine(hostEngine);
+                        drainEngine(guestEngine);
                     };
                     for (int i = 0; i < 6; i++) pump();
 
@@ -2535,6 +2571,12 @@ namespace Hd2Qd.HD2Music.Verify
                     trackType.GetField("Id").SetValue(track2, "987654321");
                     trackType.GetField("Title").SetValue(track2, "第二首");
                     trackType.GetField("Artist").SetValue(track2, "歌手");
+                    // Keep the two-node test off the live NetEase API: the room follower would
+                    // otherwise resolve the fake song id over the network, making this flaky.
+                    FieldInfo lookupField = engineType.GetField("RoomTrackLookup",
+                        BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                    lookupField.SetValue(null, new Func<string, object>(id =>
+                        string.Equals(id, "123456789", StringComparison.Ordinal) ? track : track2));
                     var queue = (System.Collections.IList)engineType.GetField("_queueTracks", priv).GetValue(hostEngine);
                     queue.Clear();
                     queue.Add(track);
@@ -2553,14 +2595,27 @@ namespace Hd2Qd.HD2Music.Verify
                     string guestTrack = (string)viewType.GetField("TrackTitle").GetValue(viewOf(guest));
                     if (!string.Equals(guestTrack, "房主的歌", StringComparison.Ordinal))
                     {
-                        Fail("the guest did not follow the host's play packet: track=" + (guestTrack ?? "-"));
+                        var guestQueue = (System.Collections.IList)engineType.GetField("_queueTracks", priv).GetValue(guestEngine);
+                        string guestQueueTitle = guestQueue.Count > 0
+                            ? trackType.GetField("Title").GetValue(guestQueue[0]) as string : "-";
+                        string guestNotice = viewType.GetField("Notice").GetValue(viewOf(guest)) as string;
+                        bool auto = (bool)sessionType.GetField("_auto", priv).GetValue(guest);
+                        bool guestReconnecting = (bool)sessionType.GetField("_reconnecting", priv).GetValue(guest);
+                        object current = sessionType.GetField("_current", priv).GetValue(guest);
+                        string currentSong = current == null ? "-" : current.GetType()
+                            .GetField("Song", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                            .GetValue(current) as string;
+                        string revision = sessionType.GetField("_revision", priv).GetValue(guest) as string;
+                        string hostTitle = viewType.GetField("TrackTitle").GetValue(viewOf(host)) as string;
+                        Fail("the guest did not follow the host's play packet: track=" + (guestTrack ?? "-")
+                            + " queue=" + guestQueueTitle + " notice=" + (guestNotice ?? "-")
+                            + " auto=" + auto + " reconnecting=" + guestReconnecting
+                            + " current=" + (currentSong ?? "-") + " revision=" + (revision ?? "-")
+                            + " host=" + (hostTitle ?? "-"));
                         return;
                     }
 
-                    // Act() queues a command; the worker normally drains it. Drive the drain
-                    // by hand so suggest/vote use the same entry points as a real F7 click.
-                    MethodInfo act = sessionType.GetMethod("Act", BindingFlags.Instance | BindingFlags.Public);
-                    MethodInfo drain = sessionType.GetMethod("DrainCommands", priv);
+                    // Suggest/vote use the same command entry points as a real F7 click.
                     Action<object, string, string> command = (session, actionName, value) =>
                     {
                         act.Invoke(session, new object[] { actionName, value });
@@ -2721,6 +2776,8 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 finally
                 {
+                    engineType.GetField("RoomTrackLookup",
+                        BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).SetValue(null, null);
                     stopWorker(host);
                     stopWorker(guest);
                     try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { }

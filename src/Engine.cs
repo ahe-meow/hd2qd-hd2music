@@ -88,6 +88,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public StreamPlayer Player;
 
+	/// <summary>Test seam for room-follow track lookup; null uses the live NetEase API.</summary>
+	internal static Func<string, object> RoomTrackLookup;
+
 	private readonly object _lock = new object();
 
 	private readonly BlockingCollection<Action> _queue = new BlockingCollection<Action>();
