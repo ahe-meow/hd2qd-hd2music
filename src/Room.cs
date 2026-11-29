@@ -1230,6 +1230,21 @@ internal sealed class RoomSession : IDisposable
 				_voteSent = null;
 				_settingsSent = null;
 			}
+			else if (_reconnecting && !id.Host && mono >= _probeAt)
+			{
+				// A guest has no successful poll to confirm recovery: it must ping the host
+				// with sync_get and remember when it started, then wait for a fresh host play
+				// packet (Receive's recovered branch) to clear the flag. Matching the helper;
+				// without this _refreshAt stays 0 and the guest is stuck on 正在重连… forever.
+				if (Enqueue("sync_get", null) != null)
+				{
+					if (_refreshAt == 0L)
+					{
+						_refreshAt = Wall();
+					}
+					_probeAt = mono + 20000L;
+				}
+			}
 			bool chatFast = mono < _chatWatch + 15000L;
 			_pollAt = mono + (chatFast ? 6000L : 12000L);
 		}

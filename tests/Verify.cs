@@ -2351,6 +2351,7 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo join = sessionType.GetMethod("Join", priv);
             MethodInfo poll = sessionType.GetMethod("Poll", priv);
             MethodInfo publishRoom = sessionType.GetMethod("PublishRoom", priv);
+            MethodInfo stepPages = sessionType.GetMethod("StepPages", priv);
             MethodInfo sendOutbox = sessionType.GetMethod("SendOutbox", priv);
             MethodInfo sendChat = sessionType.GetMethod("SendChat", priv);
             MethodInfo leave = sessionType.GetMethod("Leave", priv);
@@ -2489,8 +2490,10 @@ namespace Hd2Qd.HD2Music.Verify
                         long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                         mono += 130000L;
                         publishRoom.Invoke(host, new object[] { mono, wall });
+                        stepPages.Invoke(host, new object[] { hostId, mono, wall });
                         sendOutbox.Invoke(host, new object[] { mono, wall });
                         publishRoom.Invoke(guest, new object[] { mono, wall });
+                        stepPages.Invoke(guest, new object[] { guestId, mono, wall });
                         sendOutbox.Invoke(guest, new object[] { mono, wall });
                         poll.Invoke(host, new object[] { hostId, mono });
                         poll.Invoke(guest, new object[] { guestId, mono });
@@ -2610,6 +2613,72 @@ namespace Hd2Qd.HD2Music.Verify
                         return;
                     }
                     Console.WriteLine("      [suggest/vote] host suggestions accepted, guest vote counted=" + voteCount);
+
+                    // 拒绝点歌: a second suggestion that the host denies must be consumed by
+                    // the guest with a "主持人未接受" notice, not silently dropped.
+                    clearOutbox(guest);
+                    command(guest, "suggest", "555666124 被拒的歌");
+                    for (int i = 0; i < 3; i++) pump();
+                    string denyNonce = null;
+                    var suggestions = (System.Collections.IEnumerable)viewType.GetField("Suggestions").GetValue(viewOf(host));
+                    var suggestionType = asm.GetType("Hd2Qd.HD2Music.RoomSuggestion", true);
+                    foreach (object row in suggestions)
+                    {
+                        if (string.Equals(suggestionType.GetField("Title").GetValue(row) as string, "被拒的歌", StringComparison.Ordinal))
+                            denyNonce = suggestionType.GetField("Nonce").GetValue(row) as string;
+                    }
+                    if (string.IsNullOrEmpty(denyNonce))
+                    {
+                        Fail("the host did not receive the song to deny");
+                        return;
+                    }
+                    clearOutbox(host);
+                    command(host, "suggest_deny", denyNonce);
+                    for (int i = 0; i < 3; i++) pump();
+                    var deniedSent = (System.Collections.IDictionary)sessionType.GetField("_sentSuggestions", priv).GetValue(guest);
+                    if (deniedSent.Contains(denyNonce))
+                    {
+                        Fail("the guest did not consume the host's suggest_deny result");
+                        return;
+                    }
+
+                    // 队列分页: the guest requests page 1 of the host's queue via queue_get;
+                    // the host answers with queue_page; the guest's view fills QueueRows.
+                    clearOutbox(guest);
+                    command(guest, "queue", "1");
+                    for (int i = 0; i < 4; i++) pump();
+                    var queueRows = (System.Collections.IEnumerable)viewType.GetField("QueueRows").GetValue(viewOf(guest));
+                    int rowCount = 0;
+                    foreach (object row in queueRows) rowCount++;
+                    if (rowCount < 1)
+                    {
+                        Fail("the guest did not receive the host's queue page: rows=" + rowCount);
+                        return;
+                    }
+                    Console.WriteLine("      [deny/page] song denied, guest queue rows=" + rowCount);
+
+                    // 重连恢复: put the guest into reconnecting, then let the host recover and
+                    // publish fresh play packets. The guest must probe with sync_get (setting
+                    // its refresh timestamp) and clear reconnecting on a fresh host packet.
+                    // Without the probe branch, _refreshAt stays 0 and recovery never fires.
+                    FieldInfo reconnecting = sessionType.GetField("_reconnecting", priv);
+                    FieldInfo refreshAt = sessionType.GetField("_refreshAt", priv);
+                    FieldInfo hostSenderField = sessionType.GetField("_hostSender", priv);
+                    hostSenderField.SetValue(guest, hostSender);
+                    reconnecting.SetValue(guest, true);
+                    refreshAt.SetValue(guest, 0L);
+                    clearOutbox(guest);
+                    clearOutbox(host);
+                    for (int i = 0; i < 5; i++) pump();
+                    bool stillReconnecting = (bool)reconnecting.GetValue(guest);
+                    long guestRefresh = (long)refreshAt.GetValue(guest);
+                    if (stillReconnecting || guestRefresh == 0L)
+                    {
+                        Fail("guest never recovered from reconnecting: still=" + stillReconnecting
+                            + " refreshAt=" + guestRefresh);
+                        return;
+                    }
+                    Console.WriteLine("      [reconnect] guest probed and recovered, refreshAt set");
 
                     // Chat both ways. Clear both outboxes so the line is at the head, and reset
                     // the send throttle exactly as a fresh join does.
