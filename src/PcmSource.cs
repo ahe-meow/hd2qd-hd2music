@@ -210,27 +210,17 @@ public sealed class PcmSource
 		{
 			try
 			{
-				// the player's own download, so that Kill aborts it at once: a stalled read
-				// inside Media Foundation's HTTP stream can be cancelled by nothing, and it
-				// retries for about 3 minutes
-				net = NetStream.Open(_url, _kill.Token);
-				if (net != null)
+				// HTTP streams always go through our own download: Media Foundation's own
+				// URL reader cannot be cancelled when a CDN stalls, and falling back to it
+				// would bring that leak back. Local files still use the URL reader.
+				if (_url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+					|| _url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
 				{
-					try
-					{
-						reader = Mf.OpenPcm(net, Rate, Channels);
-					}
-					catch (COMException) when (!_kill.IsCancellationRequested)
-					{
-						// the download worked but Media Foundation did not take it (an
-						// unexpected content type): let it open the URL itself
-						net.Close();
-						net = null;
-					}
+					net = NetStream.Open(_url, _kill.Token);
+					reader = Mf.OpenPcm(net, Rate, Channels);
 				}
-				if (reader == null)
+				else
 				{
-					_kill.Token.ThrowIfCancellationRequested();
 					reader = Mf.OpenPcm(_url, Rate, Channels);
 				}
 				if (_position > 0.0)
@@ -755,8 +745,9 @@ internal sealed class NetStream : IStream
 		_kill = kill;
 	}
 
-	/// <summary>Null when the URL is not HTTP(S) or the server gives no length; Media
-	/// Foundation then opens the URL itself.</summary>
+	/// <summary>Null only for non-HTTP URLs. An HTTP stream without a length is refused:
+	/// Media Foundation cannot seek it, and opening the URL instead would reintroduce the
+	/// uncancellable reader this class exists to avoid.</summary>
 	public static NetStream Open(string url, CancellationToken kill)
 	{
 		if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -769,11 +760,39 @@ internal sealed class NetStream : IStream
 		if (stream.Length <= 0)
 		{
 			stream.Close();
-			return null;
+			throw new NotSupportedException("the stream has no Content-Length");
 		}
 		string path = new Uri(url).AbsolutePath.ToLowerInvariant();
-		stream.ContentType = path.EndsWith(".flac") ? "audio/flac" : path.EndsWith(".mp3") ? "audio/mpeg" : stream.ContentType;
+		stream.ContentType = NormalizeContentType(path, stream.ContentType);
 		return stream;
+	}
+
+	static string NormalizeContentType(string path, string header)
+	{
+		if (path.EndsWith(".flac", StringComparison.Ordinal))
+		{
+			return "audio/flac";
+		}
+		if (path.EndsWith(".mp3", StringComparison.Ordinal))
+		{
+			return "audio/mpeg";
+		}
+		string value = (header ?? "").ToLowerInvariant();
+		if (value.Contains("flac"))
+		{
+			return "audio/flac";
+		}
+		if (value.Contains("mpeg") || value.Contains("mp3"))
+		{
+			return "audio/mpeg";
+		}
+		// A generic octet-stream tells Media Foundation nothing; let it sniff, and if it
+		// cannot, the caller can fall back to ffmpeg instead of reopening the URL.
+		if (value.Contains("octet-stream") || value.Contains("x-download"))
+		{
+			return null;
+		}
+		return header;
 	}
 
 	void Connect(long offset)
