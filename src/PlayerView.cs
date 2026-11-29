@@ -218,6 +218,13 @@ namespace Hd2Qd.HD2Music
             Panel.SetZIndex(_dock, 5);
             root.Children.Add(_dock);
 
+            // a sibling of the transport, above it in Z order: the room's pending-decision
+            // card slides in over the page area rather than being clipped inside one tab
+            _roomPendingCard = BuildRoomPendingCard();
+            Grid.SetRow(_roomPendingCard, 1);
+            Panel.SetZIndex(_roomPendingCard, 6);
+            root.Children.Add(_roomPendingCard);
+
             _overlay = BuildSettingsSheet();
             Grid.SetRowSpan(_overlay, 3);
             root.Children.Add(_overlay);
@@ -518,7 +525,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.1.3 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.1.4 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,

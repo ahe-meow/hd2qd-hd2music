@@ -688,14 +688,18 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo barField = playerType?.GetField("_roomReconnectBar", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo chatField = playerType?.GetField("_roomChatInput", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo dockField = playerType?.GetField("_dock", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo pendingField = playerType?.GetField("_roomPendingCard", BindingFlags.Instance | BindingFlags.NonPublic);
             if (playerType == null || stateType == null || roomType == null || memberType == null
                 || refresh == null || allowed == null || tabsField == null || idleField == null
-                || roomField == null || hostField == null || barField == null || chatField == null || dockField == null)
+                || roomField == null || hostField == null || barField == null || chatField == null
+                || dockField == null || pendingField == null)
             {
                 Fail("the TOGETHER tab is missing its page, its refresh or its room view");
                 return;
             }
             var view = (FrameworkElement)Activator.CreateInstance(playerType, engineOf(asm));
+            playerType.GetMethod("ShowPage", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(view, new object[] { "together" });
             Layout(view);
             var tabs = (System.Collections.IList)tabsField.GetValue(view);
             if (tabs == null || tabs.Count != 6)
@@ -759,6 +763,35 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("a guest still sees the host-only panel");
                 return;
             }
+            // the follow/decline card is a root-level floater: it must appear only on a
+            // pending request and sit above the transport, not under it
+            var pendingCard = (FrameworkElement)pendingField.GetValue(view);
+            if (pendingCard.Visibility != Visibility.Collapsed)
+            {
+                Fail("the room pending card shows without a pending request");
+                return;
+            }
+            roomType.GetField("PendingNonce").SetValue(room, "fake-pending-nonce");
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            if (pendingCard.Visibility != Visibility.Visible)
+            {
+                Fail("a pending request does not show the follow/decline card");
+                return;
+            }
+            double pendingBottom = pendingCard.TransformToAncestor(view)
+                .Transform(new Point(0, pendingCard.ActualHeight)).Y;
+            double transportTop = ((FrameworkElement)dockField.GetValue(view)).TransformToAncestor(view)
+                .Transform(new Point(0, 0)).Y;
+            if (pendingBottom >= transportTop)
+            {
+                Fail("the pending card sits under the transport: bottom "
+                    + pendingBottom.ToString("0.0") + " >= top " + transportTop.ToString("0.0"));
+                return;
+            }
+            roomType.GetField("PendingNonce").SetValue(room, "");
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
             // reconnecting: banner without a live room
             roomType.GetField("Reconnecting").SetValue(room, true);
             refresh.Invoke(view, new object[] { state });
@@ -810,7 +843,7 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
-            Pass("the TOGETHER tab: six pages, lobby when idle, host and guest rooms, reconnecting banner, 120-character chat cap, chat above the transport, bilingual labels");
+            Pass("the TOGETHER tab: six pages, lobby when idle, host and guest rooms, reconnecting banner, 120-character chat cap, chat and pending card above the transport, bilingual labels");
         }
 
         static double OffsetOf(DependencyObject node)        {

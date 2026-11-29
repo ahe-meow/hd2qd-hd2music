@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace Hd2Qd.HD2Music
@@ -21,10 +22,6 @@ namespace Hd2Qd.HD2Music
         Grid _togetherRoom;
 
         TextBlock _roomNotice;
-        TextBlock _roomTrack;
-        TextBlock _roomArtist;
-        TextBlock _roomState;
-        TextBlock _roomPos;
         TextBlock _roomInvite;
         TextBlock _roomChatCount;
         TextBlock _roomMemberHint;
@@ -58,6 +55,9 @@ namespace Hd2Qd.HD2Music
 
         Border _roomReconnectBar;
         FrameworkElement _hostOnly;
+        Border _roomPendingCard;
+        TranslateTransform _roomPendingSlide;
+        bool _roomPendingShown;
 
         string _roomSignature = "";
         string _roomQueueSignature = "";
@@ -323,7 +323,6 @@ namespace Hd2Qd.HD2Music
             left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(196.0) });
 
@@ -358,16 +357,11 @@ namespace Hd2Qd.HD2Music
             Grid.SetRow(_roomReconnectBar, 2);
             left.Children.Add(_roomReconnectBar);
 
-            Border strip = Theme.Card(BuildNowPlaying(), 12);
-            strip.Margin = new Thickness(0.0, 0.0, 0.0, 12.0);
-            Grid.SetRow(strip, 3);
-            left.Children.Add(strip);
-
             Grid queueHost = BuildQueueHost();
-            Grid.SetRow(queueHost, 4);
+            Grid.SetRow(queueHost, 3);
             left.Children.Add(queueHost);
             Grid chatHost = BuildChatHost();
-            Grid.SetRow(chatHost, 5);
+            Grid.SetRow(chatHost, 4);
             left.Children.Add(chatHost);
 
             Grid.SetColumn(left, 0);
@@ -384,38 +378,21 @@ namespace Hd2Qd.HD2Music
             return page;
         }
 
-        FrameworkElement BuildNowPlaying()
+        /// <summary>The room's only interaction that is not in a card of its own: it rides
+        /// above the shared transport, right-aligned, and slides in from the right edge when
+        /// the host sends a play request. The song and progress already live in the transport,
+        /// so this card carries the decision and nothing that duplicates it.</summary>
+        const double RoomPendingAboveDock = 100.0;
+        const double RoomPendingOffscreen = 360.0;
+
+        Border BuildRoomPendingCard()
         {
-            Grid grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            StackPanel words = new StackPanel();
-            _roomTrack = new TextBlock
+            _roomPendingSlide = new TranslateTransform(RoomPendingOffscreen, 0.0);
+            StackPanel actions = new StackPanel
             {
-                Text = "未在播放",
-                FontSize = 15.0,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.Ink,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
             };
-            words.Children.Add(_roomTrack);
-            _roomArtist = new TextBlock { Text = "", FontSize = 11.0, Foreground = Theme.Muted };
-            words.Children.Add(_roomArtist);
-            grid.Children.Add(words);
-
-            StackPanel side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _roomState = Mono("—", 9.0, Theme.Muted);
-            _roomState.Margin = new Thickness(0.0, 0.0, 12.0, 0.0);
-            side.Children.Add(_roomState);
-            _roomPos = Mono("00:00 / 00:00", 10.0, Theme.Muted);
-            side.Children.Add(_roomPos);
-            Grid.SetColumn(side, 1);
-            grid.Children.Add(side);
-
-            StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 10.0, 0.0, 0.0) };
             _roomFollow = GhostButton("跟随播放", delegate { _engine.RoomAct("accept", _lastPending); });
             actions.Children.Add(_roomFollow);
             _roomDeny = GhostButton("拒绝", delegate { _engine.RoomAct("deny", _lastPending); });
@@ -435,10 +412,48 @@ namespace Hd2Qd.HD2Music
                 }
             };
             actions.Children.Add(_roomAutoTick);
-            Grid.SetRow(actions, 1);
-            Grid.SetColumnSpan(actions, 2);
-            grid.Children.Add(actions);
-            return grid;
+            return new Border
+            {
+                Background = Theme.Ground700,
+                BorderBrush = Theme.Yellow,
+                BorderThickness = new Thickness(2.0, 0.0, 0.0, 0.0),
+                Padding = new Thickness(12.0, 8.0, 12.0, 8.0),
+                Margin = new Thickness(0.0, 0.0, 12.0, RoomPendingAboveDock),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                RenderTransform = _roomPendingSlide,
+                Visibility = Visibility.Collapsed,
+                Child = actions
+            };
+        }
+
+        /// <summary>Only on a state change: a 300 ms refresh that restarted the animation
+        /// every tick would leave the card permanently halfway off-screen.</summary>
+        void ShowRoomPending(bool show)
+        {
+            if (show == _roomPendingShown) return;
+            _roomPendingShown = show;
+            double from = _roomPendingSlide.X;
+            _roomPendingSlide.BeginAnimation(TranslateTransform.XProperty, null);
+            _roomPendingSlide.X = from;
+            double to = show ? 0.0 : RoomPendingOffscreen;
+            var slide = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(show ? 220.0 : 160.0))
+            {
+                EasingFunction = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn }
+            };
+            if (show)
+            {
+                _roomPendingCard.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                slide.Completed += delegate
+                {
+                    _roomPendingSlide.X = RoomPendingOffscreen;
+                    _roomPendingCard.Visibility = Visibility.Collapsed;
+                };
+            }
+            _roomPendingSlide.BeginAnimation(TranslateTransform.XProperty, slide);
         }
 
         Grid BuildQueueHost()
@@ -675,6 +690,10 @@ namespace Hd2Qd.HD2Music
         {
             RoomView room = state.Room ?? new RoomView();
             bool inRoom = room.InRoom;
+            // the card is a root-level sibling of the transport, not a child of this tab:
+            // hide it when another tab is showing, or it would float over the whole window
+            bool pending = inRoom && _page == "together" && !string.IsNullOrEmpty(room.PendingNonce);
+            ShowRoomPending(pending);
             _togetherIdle.Visibility = inRoom ? Visibility.Collapsed : Visibility.Visible;
             _togetherRoom.Visibility = inRoom ? Visibility.Visible : Visibility.Collapsed;
             if (!inRoom)
@@ -745,10 +764,6 @@ namespace Hd2Qd.HD2Music
             _roomReconnectBar.Visibility = room.Reconnecting ? Visibility.Visible : Visibility.Collapsed;
             _roomNotice.Text = room.Notice ?? "";
             _roomNotice.Visibility = string.IsNullOrEmpty(room.Notice) ? Visibility.Collapsed : Visibility.Visible;
-            _roomTrack.Text = string.IsNullOrEmpty(room.TrackTitle) ? "未在播放" : room.TrackTitle;
-            _roomArtist.Text = room.TrackArtist ?? "";
-            _roomState.Text = string.IsNullOrEmpty(room.TrackState) ? "—" : room.TrackState.ToUpperInvariant();
-            _roomPos.Text = FormatRoomTime(room.Position) + " / " + FormatRoomTime(room.Duration);
             _roomInvite.Text = room.IsHost
                 ? (string.IsNullOrEmpty(room.Title) ? "房间未命名" : room.Title)
                 : "已加入房间";
@@ -978,16 +993,6 @@ namespace Hd2Qd.HD2Music
             {
                 _roomChatList.ScrollIntoView(_roomChatList.Items[_roomChatList.Items.Count - 1]);
             }
-        }
-
-        static string FormatRoomTime(double seconds)
-        {
-            if (seconds < 0.0 || double.IsNaN(seconds))
-            {
-                seconds = 0.0;
-            }
-            int total = (int)seconds;
-            return (total / 60).ToString("00") + ":" + (total % 60).ToString("00");
         }
     }
 }
