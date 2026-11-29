@@ -67,6 +67,7 @@ namespace Hd2Qd.HD2Music
         string _qualityRequested;
         DateTime _qualityRequestedAt;
         string _qualityShown = "";
+        DateTime _uiHeartbeatAt;
         ListBox _lyricSheet;
         string _lyricSheetSignature = "";
         string _lyricSheetTitle = "";
@@ -532,7 +533,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.12 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.13 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -923,6 +924,7 @@ namespace Hd2Qd.HD2Music
             string current = _qualityRequested ?? state.Quality;
             int i = Array.IndexOf(Engine.Qualities, current);
             string next = Engine.Qualities[(i + 1) % Engine.Qualities.Length];
+            Util.Log("quality click -> " + next + " from=" + current);
             // SetQuality only forwards the command when locked out, so paint the request now.
             _qualityRequested = next;
             _qualityRequestedAt = DateTime.UtcNow;
@@ -1115,6 +1117,7 @@ namespace Hd2Qd.HD2Music
             _sysState = SysRow(body, "STATE");
             body.Children.Add(SysSegmentRow("QUALITY", SegmentRow(Engine.Qualities, QualityName, _qualitySegments, delegate(string value)
             {
+                Util.Log("quality sheet -> " + value);
                 _engine.SetQuality(value);
             }, compact: true)));
             body.Children.Add(SysSegmentRow("ORDER", SegmentRow(Engine.Orders, OrderName, _orderSegments, delegate(string value)
@@ -2365,8 +2368,9 @@ namespace Hd2Qd.HD2Music
                     I18n.SetHostLang(Words.Lang(_host));
                 }
             }
-            catch
+            catch (Exception e)
             {
+                Util.Log("ui lang error: " + e.Message);
             }
             UiState state = null;
             try
@@ -2374,8 +2378,9 @@ namespace Hd2Qd.HD2Music
                 state = _engine.Snapshot();
                 RefreshDock(state);
             }
-            catch
+            catch (Exception e)
             {
+                Util.Log("ui dock error: " + e.Message);
             }
             // a refresh timer must never take the manager down: a half-started engine, a
             // network reply already gone, an item list changed under it
@@ -2393,8 +2398,22 @@ namespace Hd2Qd.HD2Music
                     RefreshQualityLabel(state);
                 }
             }
-            catch
+            catch (Exception e)
             {
+                Util.Log("ui core error: " + e.Message);
+            }
+            // Diagnostic heartbeat: the quality label only logs on change, so a stopped timer
+            // and a stale Snapshot both looked like "no log after startup". This line proves
+            // which stage is alive without flooding the log.
+            DateTime now = DateTime.UtcNow;
+            if (now - _uiHeartbeatAt > TimeSpan.FromSeconds(5.0))
+            {
+                _uiHeartbeatAt = now;
+                Util.Log("ui tick q=" + ((state == null) ? "-" : state.Quality)
+                    + " shown=" + _qualityShown
+                    + " btn=" + Util.Clean((_qualityButton == null) ? null : _qualityButton.Content)
+                    + " loaded=" + IsLoaded + " visible=" + IsVisible
+                    + " thread=" + System.Threading.Thread.CurrentThread.ManagedThreadId);
             }
         }
 

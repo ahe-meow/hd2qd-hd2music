@@ -38,6 +38,27 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        static string LogSince(long offset)
+        {
+            try
+            {
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "HD2Phone", "ncm_plugin.log");
+                if (!File.Exists(path)) return "";
+                long length = new FileInfo(path).Length;
+                if (length < offset) return "";
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    stream.Position = offset;
+                    using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+                }
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -1520,6 +1541,10 @@ namespace Hd2Qd.HD2Music.Verify
                 engineType.GetField("Root").SetValue(engine, root);
                 string qualityFile = Path.Combine(root, "ncm_quality.txt");
                 File.WriteAllText(qualityFile, "standard");
+                long logAt = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "HD2Phone", "ncm_plugin.log"))
+                    ? new FileInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "HD2Phone", "ncm_plugin.log")).Length : 0;
                 var host = new Dictionary<string, object> { { "lang", lang } };
                 object view = Activator.CreateInstance(playerType, new object[] { engine, host });
                 var button = (System.Windows.Controls.Button)playerType
@@ -1530,6 +1555,11 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     refresh.Invoke(view, null);
                     string initial = button.Content as string;
+                    if (!LogSince(logAt).Contains("ui tick q="))
+                    {
+                        Fail("the manager-host refresh gave no heartbeat in " + lang);
+                        return;
+                    }
                     cycle.Invoke(view, null);
                     string clicked = button.Content as string;
                     string next = (string)text.Invoke(null, new object[] { "较高" });
@@ -1548,8 +1578,17 @@ namespace Hd2Qd.HD2Music.Verify
                             + " settled=" + settled);
                         return;
                     }
+                    long externalAt = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "HD2Phone", "ncm_plugin.log"))
+                        ? new FileInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            "HD2Phone", "ncm_plugin.log")).Length : 0;
                     File.WriteAllText(qualityFile, "hires");
                     refresh.Invoke(view, null);
+                    if (!LogSince(externalAt).Contains("quality external -> hires"))
+                    {
+                        Fail("Snapshot did not report the external quality change in " + lang);
+                        return;
+                    }
                     string shown = button.Content as string;
                     string want = (string)text.Invoke(null, new object[] { "Hi-Res" });
                     if (!string.Equals(shown, want, StringComparison.Ordinal))

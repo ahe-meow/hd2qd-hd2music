@@ -1600,9 +1600,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			string external = ReadSetting("ncm_quality.txt", null);
 			if (external != null && Qualities.Contains(external))
 			{
+				string cached;
 				lock (_lock)
 				{
+					cached = _quality;
 					_quality = external;
+				}
+				if (!string.Equals(cached, external, StringComparison.Ordinal))
+				{
+					Util.Log("quality external -> " + external + " cached=" + cached);
 				}
 			}
 		}
