@@ -236,8 +236,10 @@ namespace Hd2Qd.HD2Music
             // on the 300 ms tick made CJK rows grow from 9px to 12px right after loading.
             Refresh();
 
-            _tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300.0) };
-            _tick.Tick += delegate { Refresh(); };
+            // Background-priority ticks can be starved by a busy manager UI thread. Normal
+            // keeps the dock alive while the host is pumping its own work.
+            _tick = new DispatcherTimer(TimeSpan.FromMilliseconds(300.0), DispatcherPriority.Normal,
+                delegate { Refresh(); }, Dispatcher);
             _spectrumTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80.0) };
             _spectrumTick.Tick += delegate { PumpSpectrum(); };
             // The manager hosts this view as a tab and may never raise Loaded. Waiting for
@@ -529,7 +531,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.10 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.11 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2351,15 +2353,33 @@ namespace Hd2Qd.HD2Music
 
         void Refresh()
         {
-            // a refresh timer must never take the manager down: a half-started engine, a
-            // network reply already gone, an item list changed under it
+            // The dock owns the quality button. Paint it in its own guarded step: earlier
+            // rounds put it after language/host work or inside RefreshCore, and any throw
+            // there froze the label until the tab was closed and rebuilt.
             try
             {
                 if (_host != null)
                 {
                     I18n.SetHostLang(Words.Lang(_host));
                 }
-                RefreshCore();
+            }
+            catch
+            {
+            }
+            UiState state = null;
+            try
+            {
+                state = _engine.Snapshot();
+                RefreshDock(state);
+            }
+            catch
+            {
+            }
+            // a refresh timer must never take the manager down: a half-started engine, a
+            // network reply already gone, an item list changed under it
+            try
+            {
+                RefreshCore(state);
                 // page controls and dynamic labels are built/updated during RefreshCore;
                 // translate afterwards so newly added controls are covered too
                 I18n.Apply(this);
@@ -2450,9 +2470,9 @@ namespace Hd2Qd.HD2Music
             _orderButton.ToolTip = "播放顺序 · " + order;
         }
 
-        void RefreshCore()
+        void RefreshCore(UiState state = null)
         {
-            UiState state = _engine.Snapshot();
+            state = state ?? _engine.Snapshot();
             // set before the lib/search refreshes: one bad row must not leave the transport
             // showing yesterday's action
             UpdatePlayButton();

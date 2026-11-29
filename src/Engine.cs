@@ -1713,6 +1713,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		// The stream keeps reporting "playing" while the next song loads. Without this
+		// the final line stays pinned in the game overlay until the next song's first
+		// line arrives. Only the last line is cut short; a long gap before the next
+		// line of the same song still keeps the current line on screen.
+		if (num == _lyricsRows.Count - 1 && position - _lyricsRows[num].At > 4.0)
+		{
+			index = -1;
+			return;
+		}
 		LyricLine lyricLine = _lyricsRows[num];
 		current = lyricLine.Text;
 		translation = lyricLine.Translation;

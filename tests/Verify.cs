@@ -136,6 +136,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLobbyMemberCount(asm);
             CheckGuestVoteRows(asm);
             CheckLockedOutQualityLive(asm);
+            CheckQualityUnderBusyDispatcher(asm);
+            CheckLyricTail(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -1442,6 +1444,100 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>The manager keeps its UI thread busy with Normal-priority work. A refresh
+        /// clock left at the dispatcher's default Background priority is then starved, so the
+        /// dock keeps yesterday's quality until the tab is closed and rebuilt. This drives that
+        /// exact starvation without a game or a manager.</summary>
+        static void CheckQualityUnderBusyDispatcher(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-quality-busy-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            string qualityFile = Path.Combine(root, "ncm_quality.txt");
+            File.WriteAllText(qualityFile, "standard");
+            object view = Activator.CreateInstance(playerType, engine);
+            var button = (System.Windows.Controls.Button)playerType
+                .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            try
+            {
+                string initial = button.Content as string;
+                File.WriteAllText(qualityFile, "hires");
+                DateTime due = DateTime.UtcNow.AddMilliseconds(1000.0);
+                System.Action busy = null;
+                busy = () =>
+                {
+                    if (DateTime.UtcNow < due)
+                    {
+                        dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, busy);
+                    }
+                };
+                dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, busy);
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                using (var timer = new Timer(delegate { frame.Continue = false; }, null, 1200, Timeout.Infinite))
+                {
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                string shown = button.Content as string;
+                string want = (string)asm.GetType("Hd2Qd.HD2Music.I18n", true)
+                    .GetMethod("Text", BindingFlags.Public | BindingFlags.Static)
+                    .Invoke(null, new object[] { "Hi-Res" });
+                if (!string.Equals(shown, want, StringComparison.Ordinal))
+                {
+                    Fail("quality button starved under Normal-priority work: initial=" + initial
+                        + " shown=" + shown + " want=" + want);
+                    return;
+                }
+                Pass("quality refresh survives a busy manager UI thread");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>A stream that reaches its end still reports the song as playing while the
+        /// next one loads. The last timed lyric must stop being "current" after its own line
+        /// instead of staying pinned in the game overlay until the next song's first line.</summary>
+        static void CheckLyricTail(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            object engine = engineOf(asm);
+            var lines = (System.Collections.IList)engineType
+                .GetField("_lyricsRows", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            engineType.GetField("_lyricsEnabled", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, true);
+            engineType.GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, "playing");
+            object first = Activator.CreateInstance(lineType);
+            lineType.GetField("At").SetValue(first, 0.0);
+            lineType.GetField("Text").SetValue(first, "第一句");
+            object last = Activator.CreateInstance(lineType);
+            lineType.GetField("At").SetValue(last, 10.0);
+            lineType.GetField("Text").SetValue(last, "最后一句");
+            lines.Clear();
+            lines.Add(first);
+            lines.Add(last);
+            MethodInfo lyricLines = engineType.GetMethod("LyricLines", BindingFlags.Instance | BindingFlags.NonPublic);
+            object[] args = { 10.5, null, null, null, null, null, null };
+            lyricLines.Invoke(engine, args);
+            if (!string.Equals(args[2] as string, "最后一句", StringComparison.Ordinal))
+            {
+                Fail("the last lyric line was dropped while its own line was still current: " + (args[2] ?? ""));
+                return;
+            }
+            args = new object[] { 20.0, null, null, null, null, null, null };
+            lyricLines.Invoke(engine, args);
+            if (!string.IsNullOrEmpty(args[2] as string))
+            {
+                Fail("the last lyric line stayed on screen after the song ended: " + (args[2] ?? ""));
+                return;
+            }
+            Pass("a timed lyric line stops being current after the song's last line");
         }
 
         /// <summary>The game pushes its own name with "together name". F7 reads the name from
