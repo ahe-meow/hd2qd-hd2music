@@ -46,7 +46,9 @@ namespace Hd2Qd.HD2Music.Verify
                     "HD2Phone", "ncm_plugin.log");
                 if (!File.Exists(path)) return "";
                 long length = new FileInfo(path).Length;
-                if (length < offset) return "";
+                // Util.Log rotates by deleting the file. Everything in the shorter file is
+                // newer than the old offset, so read it from the start instead of failing.
+                if (length < offset) offset = 0;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
                     stream.Position = offset;
