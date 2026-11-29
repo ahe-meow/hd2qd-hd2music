@@ -13,7 +13,7 @@ using System.Windows;
 
 namespace Hd2Qd.HD2Music;
 
-public sealed class Engine : IDisposable
+public sealed partial class Engine : IDisposable, IRoomHost
 {
 	private sealed class PasswordCredentials
 	{
@@ -64,11 +64,21 @@ public sealed class Engine : IDisposable
 
 	private string _coverTextureKey = "";
 
+	private string _roomCoverKey = "";
+
 	private string _miniKey = "";
 
 	public static readonly string[] Qualities = new string[5] { "standard", "higher", "exhigh", "lossless", "hires" };
 
 	public static readonly string[] Orders = new string[4] { "order", "shuffle", "loop", "repeat" };
+
+	/// <summary>The mod sends every F7 click through the shared command files, including while
+	/// this listener is in someone else's room. Upstream drops these at the command boundary.</summary>
+	static readonly HashSet<string> GuestPlaybackCommands = new HashSet<string>(StringComparer.Ordinal)
+	{
+		"playlist", "track_play", "next", "prev", "toggle", "seek", "audition", "daily",
+		"fm", "radio_play", "podcast_play", "search_play", "search_enqueue", "queue_edit", "order", "pause"
+	};
 
 	public readonly string Root;
 
@@ -77,6 +87,9 @@ public sealed class Engine : IDisposable
 	public NeteaseClient Api;
 
 	public StreamPlayer Player;
+
+	/// <summary>Test seam for room-follow track lookup; null uses the live NetEase API.</summary>
+	internal static Func<string, object> RoomTrackLookup;
 
 	private readonly object _lock = new object();
 
@@ -493,6 +506,7 @@ public sealed class Engine : IDisposable
 				_coverPreviewKey = "";
 				_coverTextureKey = "";
 				_miniKey = "";
+				_roomCoverKey = "";
 			}
 		}
 		CoverArt art = GetArt(text, 160, thumbnail: false);
@@ -524,6 +538,32 @@ public sealed class Engine : IDisposable
 				_coverTextureKey = text2;
 				_coverPreviewKey = text2;
 				_miniKey = text3;
+			}
+		}
+		// F7 loads ncm_room_cover.dat for the room's track. Use the same thumbnail key the
+		// file itself carries, not the full-size cover texture key.
+		string roomRole;
+		lock (_lock)
+		{
+			roomRole = _room.Role;
+		}
+		if (!string.IsNullOrEmpty(roomRole) && !string.IsNullOrEmpty(text))
+		{
+			CoverArt roomArt = GetArt(text, 160, thumbnail: true);
+			if (roomArt != null && roomArt.Texture.Length >= 64)
+			{
+				string roomKey = TextureKey(roomArt.Texture);
+				if (!string.IsNullOrEmpty(roomKey) && roomKey != _roomCoverKey)
+				{
+					try
+					{
+						Util.AtomicWrite(Path.Combine(Root, "ncm_room_cover.dat"), roomArt.Texture);
+						_roomCoverKey = roomKey;
+					}
+					catch
+					{
+					}
+				}
 			}
 		}
 		foreach (Playlist item in list)
@@ -648,6 +688,8 @@ public sealed class Engine : IDisposable
 	{
 		Root = Util.Root;
 		FfmpegPath = ffmpegPath;
+		_roomName = RoomDisplayName(_roomNickname);
+		_session = new RoomSession(this);
 	}
 
 	private static readonly string OwnerPath = Path.Combine(Util.Root, "ncm_plugin_owner.txt");
@@ -865,6 +907,7 @@ public sealed class Engine : IDisposable
 			}
 			_lockFile = null;
 		}
+		_session?.Dispose();
 		// the files are the running helper's when this player never got the lock
 		if (!_lockedOut)
 		{
@@ -937,10 +980,10 @@ public sealed class Engine : IDisposable
 		}
 	}
 
-	static Dictionary<string, string> HelperState()
+	Dictionary<string, string> HelperState()
 	{
 		var values = new Dictionary<string, string>(StringComparer.Ordinal);
-		string text = Util.ReadText(Path.Combine(Util.Root, "ncm_state.txt"));
+		string text = Util.ReadText(Path.Combine(Root, "ncm_state.txt"));
 		if (string.IsNullOrEmpty(text))
 		{
 			return values;
@@ -1079,6 +1122,7 @@ public sealed class Engine : IDisposable
 		obj.NextLyric = Value(state, "next_lyric");
 		obj.Translation = Value(state, "lyric_translation");
 		obj.Notice = string.IsNullOrEmpty(Value(state, "notice")) ? "在线助手已接管播放" : Value(state, "notice");
+		MirrorRoom(obj);
 	}
 
 	private void WorkerRun()
@@ -1550,6 +1594,27 @@ public sealed class Engine : IDisposable
 
 	public UiState Snapshot()
 	{
+		// The game's F7 and the helper change ncm_quality.txt behind our back. While we own
+		// playback the cached _quality is otherwise only set by our own SetQuality, so the
+		// dock label goes stale. Mirror the file here, the same way MirrorHelper reads the
+		// state file when the helper owns playback.
+		if (!_lockedOut)
+		{
+			string external = ReadSetting("ncm_quality.txt", null);
+			if (external != null && Qualities.Contains(external))
+			{
+				string cached;
+				lock (_lock)
+				{
+					cached = _quality;
+					_quality = external;
+				}
+				if (!string.Equals(cached, external, StringComparison.Ordinal))
+				{
+					Util.Log("quality external -> " + external + " cached=" + cached);
+				}
+			}
+		}
 		lock (_lock)
 		{
 			double num = ((Player != null) ? Player.Status.Pos : 0.0);
@@ -1615,7 +1680,8 @@ public sealed class Engine : IDisposable
 				Queue = new List<Track>(_queueTracks),
 				SearchResults = new List<Track>(_searchResults),
 				Radios = new List<RadioChannel>(_radios),
-				PodcastTracks = new List<Track>(_podcastTracks)
+				PodcastTracks = new List<Track>(_podcastTracks),
+				Room = SnapshotRoom()
 			};
 			LyricLines(num + _lyricOffset / 1000.0, out var previous, out var current, out var next, out var prefix, out var index, out var translation);
 			obj.PreviousLyric = previous;
@@ -1654,6 +1720,15 @@ public sealed class Engine : IDisposable
 		index = num;
 		if (num < 0)
 		{
+			return;
+		}
+		// The stream keeps reporting "playing" while the next song loads. Without this
+		// the final line stays pinned in the game overlay until the next song's first
+		// line arrives. Only the last line is cut short; a long gap before the next
+		// line of the same song still keeps the current line on screen.
+		if (num == _lyricsRows.Count - 1 && position - _lyricsRows[num].At > 4.0)
+		{
+			index = -1;
 			return;
 		}
 		LyricLine lyricLine = _lyricsRows[num];
@@ -4687,6 +4762,7 @@ public sealed class Engine : IDisposable
 			}
 			list8.Add("track=" + (l + 1) + "\t" + text5 + "\t");
 		}
+		AppendRoomRows(list8, index2 + 1);
 		try
 		{
 			Util.AtomicWrite(Path.Combine(Root, "ncm_state.txt"), string.Join("\n", list8) + "\n");
@@ -4708,6 +4784,7 @@ public sealed class Engine : IDisposable
 			list.Add("time=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
 			list.Add("version=" + typeof(Engine).Assembly.GetName().Version);
 			list.Add("edition=" + (Ffmpeg.Embedded ? "full" : "lite"));
+			list.Add("decoder=" + (PcmSource.MfAvailable ? "media-foundation" : "ffmpeg-only") + " last=" + PcmSource.LastDecoder);
 			list.Add("ffmpeg=" + FfmpegPath + " exists=" + (File.Exists(FfmpegPath) ? "yes" : "no"));
 			list.Add("state_file=" + Path.Combine(Root, "ncm_state.txt"));
 			list.Add("account=" + Masked(_account));
@@ -4927,7 +5004,11 @@ public sealed class Engine : IDisposable
 			try
 			{
 				string text = File.ReadAllText(item, Encoding.ASCII);
-				if (text.Length > 512)
+				// Only a room chat line is hex-encoded (up to 240 bytes) plus its prefix.
+				// Giving every "together …" command the larger cap let malformed names and
+				// invitations reach the room machine; upstream relaxes chat alone.
+				int cap = text.StartsWith("together chat ", StringComparison.Ordinal) ? 1024 : 512;
+				if (text.Length > cap)
 				{
 					File.Delete(item);
 				}
@@ -4989,6 +5070,11 @@ public sealed class Engine : IDisposable
 		string value = ((num < 0) ? "" : text.Substring(num + 1));
 		if (text2 == null)
 		{
+			return;
+		}
+		if (GuestPlaybackCommands.Contains(text2) && string.Equals(RoomRole, "guest", StringComparison.Ordinal))
+		{
+			Notice("播放由主持人控制");
 			return;
 		}
 		switch (text2.Length)
@@ -5113,6 +5199,18 @@ public sealed class Engine : IDisposable
 					SetVisiblePlaylists(value.Split(new char[3] { ' ', '\t', ',' }, StringSplitOptions.RemoveEmptyEntries));
 				}
 				break;
+			case 't':
+				if (text2 == "together")
+				{
+					// The mod sends "together name <hex>", "together chat <hex>" etc. Split
+					// the subcommand from its argument: passing the whole string as the
+					// action made RoomSession's switch miss every command with a value.
+					int at = value.IndexOf(' ');
+					string sub = at < 0 ? value : value.Substring(0, at);
+					string arg = at < 0 ? null : value.Substring(at + 1);
+					RoomAct(sub, arg);
+				}
+				break;
 			case 'p':
 			{
 				if (!(text2 == "playlist"))
@@ -5178,7 +5276,11 @@ public sealed class Engine : IDisposable
 						break;
 					}
 					int num3 = value.IndexOf(' ');
-					if (num3 > 0 && value.Substring(0, num3) == _currentListId && int.TryParse(value.Substring(num3 + 1), out var number) && number >= 1 && number <= _queueTracks.Count)
+					// F7 numbers rows from the state file it last read. The list id can drift
+					// (room switch, playlist refresh) while the rows are still ours; treating
+					// that as a silent no-op made a middle-row click look broken in game.
+					if (num3 > 0 && int.TryParse(value.Substring(num3 + 1), NumberStyles.Integer,
+						CultureInfo.InvariantCulture, out var number) && number >= 1 && number <= _queueTracks.Count)
 					{
 						Post(delegate
 						{

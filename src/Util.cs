@@ -222,7 +222,8 @@ internal static class Util
 	/// <summary>
 	/// A line in ncm_plugin.log. Nothing here is allowed to throw or to be slow: this runs on
 	/// the state loop, and the log exists precisely for the runs where something else broke.
-	/// Kept to one file by dropping it at 256 KB rather than growing without a limit.
+	/// Kept to one file: at 256 KB the oldest half is dropped, so the recent lines that
+	/// explain a break survive instead of the whole log disappearing on rotation.
 	/// </summary>
 	public static void Log(string line)
 	{
@@ -232,7 +233,17 @@ internal static class Util
 			FileInfo info = new FileInfo(path);
 			if (info.Exists && info.Length > 262144)
 			{
-				File.Delete(path);
+				byte[] tail;
+				using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+				{
+					file.Position = Math.Max(0L, file.Length - 131072L);
+					using (var buffer = new MemoryStream())
+					{
+						file.CopyTo(buffer);
+						tail = buffer.ToArray();
+					}
+				}
+				File.WriteAllBytes(path, tail);
 			}
 			File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " " + line + "\n", Encoding.UTF8);
 		}

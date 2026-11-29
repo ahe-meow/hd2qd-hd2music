@@ -20,7 +20,7 @@ namespace Hd2Qd.HD2Music
     /// player's state, and four tables (library, queue, search, radio). Cards are grid-lined
     /// ground, labels are small caps, numbers are mono, and the only accent is the manager's
     /// yellow.</summary>
-    public sealed class PlayerView : UserControl
+    public sealed partial class PlayerView : UserControl
     {
         readonly Engine _engine;
         readonly DispatcherTimer _tick;
@@ -65,6 +65,9 @@ namespace Hd2Qd.HD2Music
         int _lastVolume = 65;
         bool _playingShown;
         string _qualityRequested;
+        DateTime _qualityRequestedAt;
+        string _qualityShown = "";
+        DateTime _uiHeartbeatAt;
         ListBox _lyricSheet;
         string _lyricSheetSignature = "";
         string _lyricSheetTitle = "";
@@ -156,6 +159,8 @@ namespace Hd2Qd.HD2Music
         bool _suppressRadio;
 
         TextBlock _ffmpeg;
+        TextBlock _ffmpegLabel;
+        TextBlock _decoderActive;
         readonly List<Segment> _qualitySegments = new List<Segment>();
         readonly List<Segment> _orderSegments = new List<Segment>();
         CheckBox _lyricsTick;
@@ -218,6 +223,13 @@ namespace Hd2Qd.HD2Music
             Panel.SetZIndex(_dock, 5);
             root.Children.Add(_dock);
 
+            // a sibling of the transport, above it in Z order: the room's pending-decision
+            // card slides in over the page area rather than being clipped inside one tab
+            _roomPendingCard = BuildRoomPendingCard();
+            Grid.SetRow(_roomPendingCard, 1);
+            Panel.SetZIndex(_roomPendingCard, 6);
+            root.Children.Add(_roomPendingCard);
+
             _overlay = BuildSettingsSheet();
             Grid.SetRowSpan(_overlay, 3);
             root.Children.Add(_overlay);
@@ -228,10 +240,17 @@ namespace Hd2Qd.HD2Music
             // on the 300 ms tick made CJK rows grow from 9px to 12px right after loading.
             Refresh();
 
-            _tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300.0) };
-            _tick.Tick += delegate { Refresh(); };
+            // Background-priority ticks can be starved by a busy manager UI thread. Normal
+            // keeps the dock alive while the host is pumping its own work.
+            _tick = new DispatcherTimer(TimeSpan.FromMilliseconds(300.0), DispatcherPriority.Normal,
+                delegate { Refresh(); }, Dispatcher);
             _spectrumTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80.0) };
             _spectrumTick.Tick += delegate { PumpSpectrum(); };
+            // The manager hosts this view as a tab and may never raise Loaded. Waiting for
+            // that event froze every dynamic label (quality, timer, room state) at the
+            // constructor's first Refresh while the engine kept publishing new state.
+            _tick.Start();
+            _spectrumTick.Start();
 
             Loaded += delegate
             {
@@ -240,8 +259,6 @@ namespace Hd2Qd.HD2Music
                     _initialized = true;
                     ShowPage("console");
                 }
-                _tick.Start();
-                _spectrumTick.Start();
                 Window host = Window.GetWindow(this);
                 if (host != null && host != _window)
                 {
@@ -393,6 +410,7 @@ namespace Hd2Qd.HD2Music
             tabs.Children.Add(Tab("queue", "QUEUE", "播放队列"));
             tabs.Children.Add(Tab("search", "SEARCH", "搜索歌曲"));
             tabs.Children.Add(Tab("radio", "RADIO", "电台与播客"));
+            tabs.Children.Add(Tab("together", "TOGETHER", "一起听：房间与大厅"));
             Grid.SetColumn(tabs, 1);
             grid.Children.Add(tabs);
 
@@ -517,7 +535,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.0.7 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.4 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -577,6 +595,7 @@ namespace Hd2Qd.HD2Music
             pages.Children.Add(QueuePage());
             pages.Children.Add(SearchPage());
             pages.Children.Add(RadioPage());
+            pages.Children.Add(TogetherPage());
             return pages;
         }
 
@@ -901,13 +920,18 @@ namespace Hd2Qd.HD2Music
 
         void CycleQuality()
         {
-            string current = _engine.Snapshot().Quality;
+            UiState state = _engine.Snapshot();
+            // while the helper owns playback its state file lags a click: cycle from the
+            // value we last asked for, otherwise repeated clicks keep showing the same level
+            string current = _qualityRequested ?? state.Quality;
             int i = Array.IndexOf(Engine.Qualities, current);
             string next = Engine.Qualities[(i + 1) % Engine.Qualities.Length];
-            // when the helper owns playback SetQuality only forwards the command, so the
-            // snapshot stays stale. Show the requested value on this click.
+            Util.Log("quality click -> " + next + " from=" + current);
+            // SetQuality only forwards the command when locked out, so paint the request now.
             _qualityRequested = next;
-            _qualityButton.Content = QualityName(next);
+            _qualityRequestedAt = DateTime.UtcNow;
+            _qualityShown = I18n.Text(QualityName(next));
+            _qualityButton.Content = _qualityShown;
             _engine.SetQuality(next);
             Refresh();
         }
@@ -1095,6 +1119,7 @@ namespace Hd2Qd.HD2Music
             _sysState = SysRow(body, "STATE");
             body.Children.Add(SysSegmentRow("QUALITY", SegmentRow(Engine.Qualities, QualityName, _qualitySegments, delegate(string value)
             {
+                Util.Log("quality sheet -> " + value);
                 _engine.SetQuality(value);
             }, compact: true)));
             body.Children.Add(SysSegmentRow("ORDER", SegmentRow(Engine.Orders, OrderName, _orderSegments, delegate(string value)
@@ -2026,7 +2051,7 @@ namespace Hd2Qd.HD2Music
 
             _sheet = new Border
             {
-                Width = 440.0,
+                Width = 480.0,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Background = Theme.Ground700,
                 BorderBrush = Theme.Grid,
@@ -2105,14 +2130,27 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(SettingRow("语言", _languageMode));
 
             body.Children.Add(SheetSection("DECODER"));
+            // Two rows with explicit meaning: the first says which decoder actually decodes,
+            // the second only configures the ffmpeg fallback. Previously one row was labelled
+            // "FFmpeg" while showing "系统 · Media Foundation" with a picker — unreadable.
+            _decoderActive = new TextBlock
+            {
+                FontSize = 12.0,
+                Foreground = Theme.Ink,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            body.Children.Add(SettingRow("当前解码器", _decoderActive));
             StackPanel ffmpegRow = new StackPanel { Orientation = Orientation.Horizontal };
             _ffmpeg = new TextBlock
             {
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 10.0,
                 Foreground = Theme.Muted,
-                MaxWidth = 300.0,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                // A fixed width keeps the picker button inside the sheet; long paths wrap
+                // and grow the row instead of pushing the button out of the container.
+                Width = 250.0,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.None,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0.0, 0.0, 10.0, 0.0)
             };
@@ -2132,8 +2170,11 @@ namespace Hd2Qd.HD2Music
             });
             pick.MinHeight = 30.0;
             pick.Height = 30.0;
+            pick.Width = 72.0;
             ffmpegRow.Children.Add(pick);
-            body.Children.Add(SettingRow("FFmpeg", ffmpegRow));
+            Grid ffmpegSetting = (Grid)SettingRow("FFmpeg 备用", ffmpegRow);
+            _ffmpegLabel = (TextBlock)ffmpegSetting.Children[0];
+            body.Children.Add(ffmpegSetting);
 
             body.Children.Add(SheetSection("ACCOUNT"));
             _sheetAccount = new TextBlock
@@ -2175,7 +2216,7 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(new TextBlock
             {
                 Text = "HD2QD.HD2Music " + typeof(Plugin).Assembly.GetName().Version.ToString(3) + " · "
-                    + I18n.Text(Ffmpeg.Embedded ? "内置解码器" : "外置解码器") + " · MIT",
+                    + I18n.Text(PcmSource.MfAvailable ? "系统解码器 Media Foundation" : (Ffmpeg.Embedded ? "内置解码器" : "外置解码器")) + " · MIT",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2292,7 +2333,7 @@ namespace Hd2Qd.HD2Music
         void ShowPage(string page)
         {
             _page = page;
-            string[] pages = { "console", "library", "queue", "search", "radio" };
+            string[] pages = { "console", "library", "queue", "search", "radio", "together" };
             for (int i = 0; i < pages.Length && i < _pages.Children.Count; i++)
             {
                 _pages.Children[i].Visibility = pages[i] == page ? Visibility.Visible : Visibility.Collapsed;
@@ -2335,23 +2376,110 @@ namespace Hd2Qd.HD2Music
 
         void Refresh()
         {
-            // a refresh timer must never take the manager down: a half-started engine, a
-            // network reply already gone, an item list changed under it
+            // The dock owns the quality button. Paint it in its own guarded step: earlier
+            // rounds put it after language/host work or inside RefreshCore, and any throw
+            // there froze the label until the tab was closed and rebuilt.
             try
             {
                 if (_host != null)
                 {
                     I18n.SetHostLang(Words.Lang(_host));
                 }
-                RefreshCore();
+            }
+            catch (Exception e)
+            {
+                Util.Log("ui lang error: " + e.Message);
+            }
+            UiState state = null;
+            try
+            {
+                state = _engine.Snapshot();
+                RefreshDock(state);
+            }
+            catch (Exception e)
+            {
+                Util.Log("ui dock error: " + e.Message);
+            }
+            // a refresh timer must never take the manager down: a half-started engine, a
+            // network reply already gone, an item list changed under it
+            try
+            {
+                RefreshCore(state);
                 // page controls and dynamic labels are built/updated during RefreshCore;
                 // translate afterwards so newly added controls are covered too
                 I18n.Apply(this);
                 _appliedLang = I18n.CurrentLang;
+                // I18n.Apply walks every Button.Content, including the quality label. Paint it
+                // one last time so no later pass can leave the old level on screen.
+                if (state != null)
+                {
+                    RefreshQualityLabel(state);
+                }
             }
-            catch
+            catch (Exception e)
             {
+                Util.Log("ui core error: " + e.Message);
             }
+            // Diagnostic heartbeat: the quality label only logs on change, so a stopped timer
+            // and a stale Snapshot both looked like "no log after startup". This line proves
+            // which stage is alive without flooding the log.
+            DateTime now = DateTime.UtcNow;
+            if (now - _uiHeartbeatAt > TimeSpan.FromSeconds(5.0))
+            {
+                _uiHeartbeatAt = now;
+                TextBlock visual = (_qualityButton == null) ? null : FindText(_qualityButton);
+                Util.Log("ui tick q=" + ((state == null) ? "-" : state.Quality)
+                    + " shown=" + _qualityShown
+                    + " btn=" + Util.Clean((_qualityButton == null) ? null : _qualityButton.Content)
+                    + " txt=" + ((visual == null) ? "-" : Util.Clean(visual.Text))
+                    + " loaded=" + IsLoaded + " visible=" + IsVisible
+                    + " thread=" + System.Threading.Thread.CurrentThread.ManagedThreadId);
+            }
+        }
+
+        /// <summary>The one place that decides what the dock quality button says. Called both
+        /// from RefreshDock and after the translation pass.</summary>
+        void RefreshQualityLabel(UiState state)
+        {
+            if (_qualityRequested != null && (_engine.IsLockedOut == false
+                || string.Equals(_qualityRequested, state.Quality, StringComparison.Ordinal)
+                || DateTime.UtcNow - _qualityRequestedAt > TimeSpan.FromSeconds(5.0)))
+            {
+                _qualityRequested = null;
+            }
+            string raw = QualityName(_qualityRequested ?? state.Quality);
+            string shown = I18n.Text(raw);
+            if (!string.Equals(shown, _qualityShown, StringComparison.Ordinal))
+            {
+                Util.Log("quality label -> " + shown + " raw=" + (state.Quality ?? "-")
+                    + " requested=" + (_qualityRequested ?? "-"));
+                _qualityShown = shown;
+            }
+            // Always assign: another pass may have replaced the label with an older value.
+            _qualityButton.Content = shown;
+            // The Ghost template renders a string through a cached ContentPresenter/TextBlock.
+            // I18n.Walk rewrites that TextBlock every pass, so the presenter no longer pushes
+            // a changed Content into it. Paint the visual text as well or the screen keeps
+            // showing the previous level even though Content is already correct.
+            TextBlock visual = FindText(_qualityButton);
+            if (visual != null && !string.Equals(visual.Text, shown, StringComparison.Ordinal))
+            {
+                visual.Text = shown;
+            }
+            _qualityButton.ToolTip = I18n.Text("音质 · " + raw + "（点击切换）");
+        }
+
+        static TextBlock FindText(DependencyObject node)
+        {
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(node, i);
+                if (child is TextBlock text) return text;
+                TextBlock nested = FindText(child);
+                if (nested != null) return nested;
+            }
+            return null;
         }
 
         /// <summary>
@@ -2407,13 +2535,7 @@ namespace Hd2Qd.HD2Music
             _volumeIcon.Data = state.Volume > 0 ? Icon.Volume : Icon.Mute;
             _volumeButton.ToolTip = state.Volume > 0 ? "静音" : "取消静音 (" + _lastVolume + "%)";
 
-            if (!_engine.IsLockedOut)
-            {
-                _qualityRequested = null;
-            }
-            string quality = QualityName(_qualityRequested ?? state.Quality);
-            _qualityButton.Content = quality;
-            _qualityButton.ToolTip = "音质 · " + quality + "（点击切换）";
+            RefreshQualityLabel(state);
             string order = OrderName(state.Order);
             _orderIcon.Data = state.Order switch
             {
@@ -2425,12 +2547,15 @@ namespace Hd2Qd.HD2Music
             _orderButton.ToolTip = "播放顺序 · " + order;
         }
 
-        void RefreshCore()
+        void RefreshCore(UiState state = null)
         {
-            UiState state = _engine.Snapshot();
+            state = state ?? _engine.Snapshot();
             // set before the lib/search refreshes: one bad row must not leave the transport
             // showing yesterday's action
             UpdatePlayButton();
+            // The dock owns the transport and the quality label. Paint it before any page
+            // specific work: one bad row or cover must not leave yesterday's quality visible.
+            RefreshDock(state);
             string stateName = (state.State ?? "idle").ToUpperInvariant();
             _stateText.Text = stateName;
             _stateText.Foreground = state.State == "playing" ? Theme.Yellow : (state.State == "paused" || state.State == "buffering" ? Theme.Blue : Theme.Muted);
@@ -2451,14 +2576,24 @@ namespace Hd2Qd.HD2Music
             _notice.Text = I18n.Text(state.Notice ?? "");
 
             SetImage(state.CoverUrl);
-            RefreshDock(state);
 
             MarkSegments(_qualitySegments, state.Quality);
             MarkSegments(_orderSegments, state.Order);
             _lyricsTick.IsChecked = state.LyricsEnabled;
             _automixTick.IsChecked = state.Automix;
-            _ffmpeg.Text = I18n.Text(Ffmpeg.Embedded ? "内置 · " : "外置 · ") + _engine.FfmpegPath;
-            _ffmpeg.Foreground = File.Exists(_engine.FfmpegPath) ? Theme.Muted : Theme.Yellow;
+            bool mf = PcmSource.MfAvailable;
+            bool ffmpegFile = File.Exists(_engine.FfmpegPath);
+            bool decoderReady = mf || ffmpegFile;
+            // MF is tried first; ffmpeg is only a fallback and only used when MF cannot open
+            // the stream. Say which one is actually active, then label the ffmpeg row by its
+            // real role instead of showing an MF value under a "FFmpeg" heading.
+            _decoderActive.Text = mf ? I18n.Text("系统 · Media Foundation")
+                : I18n.Text(Ffmpeg.Embedded ? "内置 FFmpeg" : "外置 FFmpeg");
+            _decoderActive.Foreground = decoderReady ? Theme.Ink : Theme.Yellow;
+            _ffmpegLabel.Text = I18n.Text(mf ? "FFmpeg 备用" : "FFmpeg 必需");
+            _ffmpeg.Text = string.IsNullOrEmpty(_engine.FfmpegPath)
+                ? I18n.Text("未设置") : _engine.FfmpegPath;
+            _ffmpeg.Foreground = mf ? Theme.Muted : (ffmpegFile ? Theme.Muted : Theme.Yellow);
             _sheetAccount.Text = string.IsNullOrEmpty(state.Account) ? I18n.Text("未登录") : state.Account;
             _sheetLock.Text = _engine.IsLockedOut ? I18n.Text("网易云在线助手已在运行：点击播放会转交助手；本插件不写状态文件。") : "";
 
@@ -2468,8 +2603,8 @@ namespace Hd2Qd.HD2Music
             _sysQueue.Text = state.Count + I18n.Text(" TRACKS");
             _sysPlaylist.Text = string.IsNullOrEmpty(state.PlaylistName) ? "—" : state.PlaylistName;
             _sysTrack.Text = Math.Max(0, state.Index + 1) + " / " + state.Count;
-            _sysFfmpeg.Text = File.Exists(_engine.FfmpegPath) ? "READY" : "MISSING";
-            _sysFfmpeg.Foreground = File.Exists(_engine.FfmpegPath) ? Theme.Ink : Theme.Yellow;
+            _sysFfmpeg.Text = PcmSource.MfAvailable ? "MF" : File.Exists(_engine.FfmpegPath) ? "READY" : "MISSING";
+            _sysFfmpeg.Foreground = decoderReady ? Theme.Ink : Theme.Yellow;
             _sysHelper.Text = _engine.IsLockedOut ? "LOCKED" : "READY";
             _sysHelper.Foreground = _engine.IsLockedOut ? Theme.Yellow : Theme.Ink;
 
@@ -2483,6 +2618,7 @@ namespace Hd2Qd.HD2Music
             RefreshQueue(state);
             RefreshSearch(state);
             RefreshRadio(state);
+            RefreshTogether(state);
             RefreshLyricSheet(state);
 
             _statusAccount.Text = I18n.Text("ACCOUNT ") + (string.IsNullOrEmpty(state.Account) ? "—" : state.Account);
@@ -2502,9 +2638,10 @@ namespace Hd2Qd.HD2Music
             _statusNotice.Foreground = (busy || blocked) ? Theme.Yellow : Theme.Muted;
             _statusQueue.Text = I18n.Text("QUEUE ") + state.Count;
             _statusQuality.Text = I18n.Text("QUALITY ") + I18n.Text(state.Quality.ToUpperInvariant());
-            bool ffmpegReady = File.Exists(_engine.FfmpegPath);
-            _statusFfmpeg.Text = I18n.Text("FFMPEG ") + I18n.Text(ffmpegReady ? "OK" : "MISSING");
-            _statusFfmpeg.Foreground = ffmpegReady ? Theme.Muted : Theme.Yellow;
+            _statusFfmpeg.Text = PcmSource.MfAvailable
+                ? I18n.Text("DECODER MF")
+                : I18n.Text("FFMPEG ") + I18n.Text(decoderReady ? "OK" : "MISSING");
+            _statusFfmpeg.Foreground = decoderReady ? Theme.Muted : Theme.Yellow;
         }
 
         void RefreshPeek(UiState state)

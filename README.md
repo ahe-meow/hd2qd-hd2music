@@ -37,7 +37,7 @@ spectrum keep working, because the plugin writes the same state files the mod's 
 
 ## The window
 
-One command bar, five views, no sidebar and no separate player strip:
+One command bar, six views, no sidebar and no separate player strip:
 
 - **CONSOLE** — the cover, the current line and its translation with the next line under it,
   the whole lyric sheet beside it (click a row to seek, **试听本句** to loop the line), the
@@ -50,6 +50,11 @@ One command bar, five views, no sidebar and no separate player strip:
   the four edit buttons and search rows a **⇢** that queues the hit next. **RADIO** —
   channels on the left, episodes on the right, one click plays an episode, **更多** pages either
   list.
+- **TOGETHER** — the listening room the game draws behind F7, on the same board: the public
+  lobby, create or join with a 96-character invite, the room queue with its pager, members,
+  friend requests, the skip vote, room settings and room chat. The room protocol (keys, ntfy,
+  the state machine) is the next milestone: until it lands every action answers with one honest
+  notice rather than pretending a room was created.
 - The gear opens a settings sheet over the same window (lyrics, decoder, account, about);
   quality and order live in the console's SYSTEM panel, where they are one click away. Esc
   closes the sheet. The status strip carries the current reason (reading a playlist, buffering,
@@ -67,18 +72,20 @@ mono, and yellow is the only accent — the manager's own board, not a stock WPF
    | File | Size | Decoder |
    |---|---:|---|
    | `HD2QD.HD2Music.dll` | ~21 MB | **Full**: FFmpeg 6.1.1 is inside the DLL (LZMA-packed) and written out once on first use; zero setup. |
-   | `HD2QD.HD2Music-Lite.dll` | ~340 KB | **Lite**: finds `ffmpeg.exe` through `HD2MUSIC_FFMPEG`, `ncm_ffmpeg.txt`, the plugin folder, `%LOCALAPPDATA%\HD2Phone`, the mod helper's `tools` folder, **`PATH`**, **App Paths in the registry**, or winget/scoop/chocolatey locations. |
+   | `HD2QD.HD2Music-Lite.dll` | ~450 KB | **Lite**: decodes audio with Windows Media Foundation and covers with WIC on Windows 10/11; no ffmpeg required. An external `ffmpeg.exe` is an optional fallback for older/N editions and unsupported formats. |
 
 3. **Plugins** page → **Add plugin…** → the chosen file (or drop it on the page).
 4. Deploy **HD2 Music** in Arsenal, start the game, then open **HD2 Music** on the Plugins page;
    it appears as a tab beside the manager, and a second Open shows that same tab.
 
 The Full build extracts FFmpeg (78.7 MB) next to the plugin, or into the settings folder if that
-is not writable, and checks its SHA-256. The Lite build never writes a decoder; besides the paths
-above it checks the `PATH` entries, the `App Paths\ffmpeg.exe` registration in HKCU/HKLM (both
-registry views), and the usual winget, scoop and chocolatey locations. If none is found, the
-status strip says `FFMPEG MISSING` and the **设置** page can point at one. `HD2MUSIC_FFMPEG`
-overrides both.
+is not writable, and checks its SHA-256. The Lite build writes no decoder: it downloads HTTP
+audio itself and lets Media Foundation decode it, with WIC handling covers, so the status strip
+reads `DECODER MF`. If MF is unavailable or a stream has no usable length/content type, an
+external `ffmpeg.exe` is optional via `HD2MUSIC_FFMPEG`, `ncm_ffmpeg.txt`, the plugin folder,
+`%LOCALAPPDATA%\HD2Phone`, the helper's `tools` folder, `PATH`, App Paths, or winget/scoop/
+chocolatey locations. Without one, that stream is skipped; the Lite build never falls back to
+Media Foundation's own URL reader, which cannot be cancelled on a stalled CDN.
 
 Playback needs the game: the player follows the mod's heartbeat, stops when the game exits, and
 writes the state the in-game player reads. Clicking a song while the game is not running does not
@@ -207,7 +214,7 @@ OK: all checks passed
 The Lite build reports the other side of the same checks:
 
 ```
-  ok   lite build: decoder is external
+  ok   lite build: system decoder or external ffmpeg
   ok   lite build: no embedded ffmpeg to extract
   ok   opens as a manager tab: "HD2 音乐 Lite"
 OK: all checks passed
@@ -216,7 +223,8 @@ OK: all checks passed
 Runtime dependencies: .NET Framework 4.8 (part of Windows 10/11), `System.Web.Extensions`
 (part of the framework) and WPF. The QR encoder (QRCoder 1.4.3, MIT) is in both builds.
 The Full build also carries FFmpeg 6.1.1 essentials (GPLv3) and extracts it on first use; the
-Lite build needs an existing `ffmpeg.exe` as above. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Lite build uses the operating system's decoders on Windows 10/11 and treats `ffmpeg.exe` as an
+optional fallback. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Licence and credits
 
@@ -245,7 +253,8 @@ MIT — see [LICENSE](LICENSE).
 
 - 安装：管理器 0.25.0 以上 → 插件页 → 添加**其中一个**文件；以标签页打开，再次“打开”会回到同一页签。旧版 0.15.0–0.24.x 回退为独立窗口。
   - `HD2QD.HD2Music.dll`：完整版，约 21 MB，内置 FFmpeg（LZMA 压缩），首次启动自动释放。
-  - `HD2QD.HD2Music-Lite.dll`：精简版，约 340 KB，自动查找 `ffmpeg.exe`：环境变量、设置页、助手 tools、插件目录、**PATH**、注册表 **App Paths**，以及 winget/scoop/chocolatey 常见位置。两个版本不要同时安装。
+  - `HD2QD.HD2Music-Lite.dll`：精简版，约 450 KB，Windows 10/11 使用系统 Media Foundation/WIC 解码，无需 FFmpeg；旧版/N 版及特殊格式可选用外置 `ffmpeg.exe`。两个版本不要同时安装。
+- 精简版不会回退到不可取消的 MF URL reader；流没有 Content-Length 或内容类型不可用时，有外置 FFmpeg 则走 FFmpeg，否则跳过该曲。
 - 播放需要游戏运行：播放器跟随 MOD 心跳，游戏退出即停止。未启动游戏时点击歌曲不会出声，底部状态栏会变黄并提示“未启动游戏 · 启动游戏后即可播放”（点击后显示引擎的“请先进入游戏并启用新版播放器”）。
 - 播放列表在管理器重启后保留在 `ncm_queue.json`：只保存队列与选中行，不保存播放进度。账号切换、登录失效、退出登录或重新选择歌单会清除/替换它。
 - 插件与 Python 助手共用 `ncm_helper.lock`，同一时间只有一个解码。助手已在运行（F7 播放）时，
