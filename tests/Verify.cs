@@ -110,6 +110,13 @@ namespace Hd2Qd.HD2Music.Verify
             CheckQualityLive(asm);
             CheckQualityWithoutLoaded(asm);
             CheckRoomNameUpdate(asm);
+            CheckF7TogetherArgs(asm);
+            CheckGuestPlaybackGuard(asm);
+            CheckTogetherCommandCap(asm);
+            CheckFollowSeekThreshold(asm);
+            CheckRoomNameKnownRow(asm);
+            CheckLobbyMemberCount(asm);
+            CheckGuestVoteRows(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -1048,9 +1055,13 @@ namespace Hd2Qd.HD2Music.Verify
             Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
             Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
             object engine = engineOf(asm);
-            string root = (string)engineType.GetField("Root").GetValue(engine);
+            // Other engine-based checks and the manager can rewrite the shared state file
+            // while this one is running. Give this check its own root so the assertion reads
+            // the rows this engine actually published.
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-f7-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
             string stateFile = Path.Combine(root, "ncm_state.txt");
-            byte[] saved = File.Exists(stateFile) ? File.ReadAllBytes(stateFile) : null;
             var command = engineType.GetMethod("Command", BindingFlags.Public | BindingFlags.Instance);
             var publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
             var snapshot = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
@@ -1141,11 +1152,9 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
-                // Like the other engine-based checks, leave the background room worker alone:
-                // disposing a CNG identity while its ntfy thread still uses it can tear down
-                // the process at exit, which hides the assertion result.
-                if (saved == null) { if (File.Exists(stateFile)) File.Delete(stateFile); }
-                else File.WriteAllBytes(stateFile, saved);
+                // Leave the room worker alone: disposing a CNG identity while its ntfy
+                // thread still uses it can tear down the process and hide the result.
+                try { Directory.Delete(root, true); } catch { }
             }
         }
 
@@ -1156,7 +1165,11 @@ namespace Hd2Qd.HD2Music.Verify
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
             Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
             object engine = engineOf(asm);
-            string root = (string)engineType.GetField("Root").GetValue(engine);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-quality-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            string qualityFile = Path.Combine(root, "ncm_quality.txt");
+            File.WriteAllText(qualityFile, "standard");
             object view = Activator.CreateInstance(playerType, engine);
             var refresh = playerType.GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic);
             var button = (System.Windows.Controls.Button)playerType
@@ -1200,8 +1213,6 @@ namespace Hd2Qd.HD2Music.Verify
             // The real-world case: the game's F7 or the helper changes ncm_quality.txt behind
             // the plugin's back. When the plugin owns playback (locked_out=no) the label must
             // still follow that external state on the next refresh.
-            string qualityFile = Path.Combine(root, "ncm_quality.txt");
-            byte[] savedQuality = File.Exists(qualityFile) ? File.ReadAllBytes(qualityFile) : null;
             try
             {
                 File.WriteAllText(qualityFile, "hires");
@@ -1216,8 +1227,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
-                if (savedQuality == null) { if (File.Exists(qualityFile)) File.Delete(qualityFile); }
-                else File.WriteAllBytes(qualityFile, savedQuality);
+                try { Directory.Delete(root, true); } catch { }
             }
             Pass("quality label follows engine state, clicks and external ncm_quality.txt changes");
         }
@@ -1250,6 +1260,11 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
             Func<string, string> translated = key => (string)text.Invoke(null, new object[] { key });
             object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-quality-live-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            string qualityFile = Path.Combine(root, "ncm_quality.txt");
+            File.WriteAllText(qualityFile, "standard");
             object view = Activator.CreateInstance(playerType, engine);
             var window = new Window
             {
@@ -1265,9 +1280,6 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo setQuality = engineType.GetMethod("SetQuality", BindingFlags.Public | BindingFlags.Instance);
             var button = (System.Windows.Controls.Button)playerType
                 .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
-            string root = (string)engineType.GetField("Root").GetValue(engine);
-            string qualityFile = Path.Combine(root, "ncm_quality.txt");
-            byte[] saved = File.Exists(qualityFile) ? File.ReadAllBytes(qualityFile) : null;
             try
             {
                 window.Show();
@@ -1305,8 +1317,7 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 window.Close();
-                if (saved == null) { if (File.Exists(qualityFile)) File.Delete(qualityFile); }
-                else File.WriteAllBytes(qualityFile, saved);
+                try { Directory.Delete(root, true); } catch { }
             }
         }
 
@@ -1325,12 +1336,14 @@ namespace Hd2Qd.HD2Music.Verify
             Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
             MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
             object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-quality-notloaded-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            string qualityFile = Path.Combine(root, "ncm_quality.txt");
+            File.WriteAllText(qualityFile, "standard");
             object view = Activator.CreateInstance(playerType, engine);
             var button = (System.Windows.Controls.Button)playerType
                 .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
-            string root = (string)engineType.GetField("Root").GetValue(engine);
-            string qualityFile = Path.Combine(root, "ncm_quality.txt");
-            byte[] saved = File.Exists(qualityFile) ? File.ReadAllBytes(qualityFile) : null;
             try
             {
                 string initial = button.Content as string;
@@ -1356,8 +1369,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
-                if (saved == null) { if (File.Exists(qualityFile)) File.Delete(qualityFile); }
-                else File.WriteAllBytes(qualityFile, saved);
+                try { Directory.Delete(root, true); } catch { }
             }
         }
 
@@ -1382,6 +1394,12 @@ namespace Hd2Qd.HD2Music.Verify
             drain.Invoke(session, null);
             publish.Invoke(session, new object[] { view });
             var members = (System.Collections.IList)viewType.GetField("Members").GetValue(view);
+            for (int i = 0; i < 80 && members.Count == 0; i++)
+            {
+                Thread.Sleep(25);
+                drain.Invoke(session, null);
+                publish.Invoke(session, new object[] { view });
+            }
             if (members.Count == 0)
             {
                 Fail("the room was never created, so the name has nowhere to go");
@@ -1397,6 +1415,213 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("game-pushed name replaces the default in the room member row");
+        }
+
+        /// <summary>The mod sends "together name &lt;hex&gt;" through the shared command file.
+        /// Engine.Command must split the subcommand from its argument; passing the whole
+        /// string as an action makes RoomSession's switch miss every command with a value.</summary>
+        static void CheckF7TogetherArgs(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type viewType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            object engine = engineOf(asm);
+            object session = engineType
+                .GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            MethodInfo command = engineType.GetMethod("Command", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo drain = sessionType.GetMethod("DrainCommands", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo publish = sessionType.GetMethod("Publish");
+            object view = Activator.CreateInstance(viewType);
+            command.Invoke(engine, new object[] { "together create", 0.0 });
+            drain.Invoke(session, null);
+            publish.Invoke(session, new object[] { view });
+            var members = (System.Collections.IList)viewType.GetField("Members").GetValue(view);
+            for (int i = 0; i < 80 && members.Count == 0; i++)
+            {
+                Thread.Sleep(25);
+                drain.Invoke(session, null);
+                publish.Invoke(session, new object[] { view });
+            }
+            if (members.Count == 0)
+            {
+                Fail("F7 create through Engine.Command did not create a room");
+                return;
+            }
+            command.Invoke(engine, new object[] { "together name 6d6d6d7a71", 0.0 });
+            drain.Invoke(session, null);
+            publish.Invoke(session, new object[] { view });
+            string shown = (string)members[0].GetType().GetField("Name").GetValue(members[0]);
+            if (!string.Equals(shown, "mmmzq", StringComparison.Ordinal))
+            {
+                Fail("F7 together name was treated as one action: shown=" + shown);
+                return;
+            }
+            Pass("F7 together subcommands carry their arguments");
+        }
+
+        /// <summary>The mod sends local playback commands through the same files even while the
+        /// listener is a guest. Upstream drops those commands and says the host controls playback;
+        /// without that gate a single F7 click desynchronises every listener.</summary>
+        static void CheckGuestPlaybackGuard(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type viewType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            object engine = engineOf(asm);
+            object view = engineType.GetField("_room", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            viewType.GetField("Role").SetValue(view, "guest");
+            engineType.GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, "paused");
+            MethodInfo command = engineType.GetMethod("Command", BindingFlags.Public | BindingFlags.Instance);
+            command.Invoke(engine, new object[] { "toggle", 0.0 });
+            string state = (string)engineType.GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            if (state != "paused")
+            {
+                Fail("a guest's local toggle changed playback: state=" + state);
+                return;
+            }
+            Pass("guest F7 playback commands are ignored");
+        }
+
+        /// <summary>Only a chat command may exceed 512 bytes. Letting every "together …"
+        /// command through lets a malformed name/nonce packet reach the room machine.</summary>
+        static void CheckTogetherCommandCap(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            object engine = engineOf(asm);
+            string dir = Path.Combine(Path.GetTempPath(), "hd2qd-cap-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            engineType.GetField("Root").SetValue(engine, dir);
+            object session = engineType.GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            MethodInfo drain = sessionType.GetMethod("DrainCommands", BindingFlags.Instance | BindingFlags.NonPublic);
+            drain.Invoke(session, null);
+            FieldInfo nameField = sessionType.GetField("_name", BindingFlags.Instance | BindingFlags.NonPublic);
+            string before = (string)nameField.GetValue(session);
+            string text = "together name " + new string('a', 600);
+            File.WriteAllText(Path.Combine(dir, "ncm_cmd_cap.txt"), text + "\n", Encoding.ASCII);
+            engineType.GetMethod("ProcessCommands", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(engine, null);
+            drain.Invoke(session, null);
+            string after = (string)nameField.GetValue(session);
+            if (after != before)
+            {
+                Fail("an oversized together name command was processed instead of dropped");
+            }
+            else
+            {
+                Pass("only together chat gets the 1024-byte command allowance");
+            }
+            try { Directory.Delete(dir, true); } catch { }
+        }
+
+        /// <summary>ntfy latency makes every play packet carry a slightly different position.
+        /// Seeking on each one fights the decoder; upstream seeks only past a 2.5 s drift and
+        /// never in the last quarter-second of a song.</summary>
+        static void CheckFollowSeekThreshold(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo needed = engineType.GetMethod("RoomSeekNeeded", BindingFlags.Public | BindingFlags.Static);
+            if (needed == null)
+            {
+                Fail("no drift threshold before following the host's position");
+                return;
+            }
+            object[] args = new object[3];
+            Func<double, double, double, bool> ask = (position, local, duration) =>
+            {
+                args[0] = position; args[1] = local; args[2] = duration;
+                return (bool)needed.Invoke(null, args);
+            };
+            if (ask(100.0, 101.2, 200.0) || ask(199.9, 190.0, 200.0))
+            {
+                Fail("small drift or the end of a song still triggers a seek");
+                return;
+            }
+            if (!ask(100.0, 104.0, 200.0) || !ask(30.0, 0.0, 0.0))
+            {
+                Fail("a real drift no longer triggers a seek");
+                return;
+            }
+            Pass("follow ignores sub-2.5s drift and the song's tail");
+        }
+
+        /// <summary>F7 reads the room name through room_name_known as well as the member row.
+        /// Without the row the game can keep showing its default title even after a rename.</summary>
+        static void CheckRoomNameKnownRow(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            object engine = engineOf(asm);
+            object session = engineType.GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            MethodInfo command = engineType.GetMethod("Command", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo drain = sessionType.GetMethod("DrainCommands", BindingFlags.Instance | BindingFlags.NonPublic);
+            command.Invoke(engine, new object[] { "together create", 0.0 });
+            drain.Invoke(session, null);
+            var rows = new List<string>();
+            MethodInfo append = engineType.GetMethod("AppendRoomRows", BindingFlags.Instance | BindingFlags.NonPublic);
+            object[] args = new object[] { rows, 1 };
+            for (int i = 0; i < 80 && !rows.Contains("room_name_known=1"); i++)
+            {
+                rows.Clear();
+                append.Invoke(engine, args);
+                if (rows.Contains("room_name_known=1")) break;
+                Thread.Sleep(25);
+                drain.Invoke(session, null);
+            }
+            if (!rows.Contains("room_name_known=1"))
+            {
+                Fail("the F7 room rows do not announce a known host name");
+                return;
+            }
+            Pass("F7 room rows announce a known host name");
+        }
+
+        /// <summary>The room's own member rows already contain the host; publishing 1 + count
+        /// shows a two-person room as three in the public lobby.</summary>
+        static void CheckLobbyMemberCount(Assembly asm)
+        {
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            MethodInfo count = sessionType.GetMethod("LobbyMembers", BindingFlags.Static | BindingFlags.NonPublic);
+            if (count == null)
+            {
+                Fail("the lobby can double-count the host");
+                return;
+            }
+            object[] args = new object[1];
+            Func<int, int> ask = n => { args[0] = n; return (int)count.Invoke(null, args); };
+            if (ask(1) != 1 || ask(2) != 2 || ask(40) != 32)
+            {
+                Fail("lobby member count is not clamped to the member rows");
+                return;
+            }
+            Pass("lobby count includes the host exactly once");
+        }
+
+        /// <summary>F7 must show vote progress for a guest too; those numbers come from the
+        /// host's vote_status packet rather than the guest's own (empty) ballot.</summary>
+        static void CheckGuestVoteRows(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type viewType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            MethodInfo append = engineType.GetMethod("AppendVoteRows", BindingFlags.Static | BindingFlags.NonPublic);
+            if (append == null)
+            {
+                Fail("guest vote rows are never published");
+                return;
+            }
+            object view = Activator.CreateInstance(viewType);
+            viewType.GetField("Role").SetValue(view, "guest");
+            viewType.GetField("VoteEnabled").SetValue(view, true);
+            viewType.GetField("VoteCount").SetValue(view, 2);
+            viewType.GetField("VoteNeeded").SetValue(view, 3);
+            viewType.GetField("Voted").SetValue(view, true);
+            var rows = new List<string>();
+            append.Invoke(null, new object[] { rows, view });
+            if (!rows.Contains("room_vote_count=2") || !rows.Contains("room_vote_needed=3")
+                || !rows.Contains("room_voted=1"))
+            {
+                Fail("guest vote rows are incomplete: " + string.Join(",", rows));
+                return;
+            }
+            Pass("guest F7 rows carry the host's vote status");
         }
 
         /// <summary>Chat is persisted for reconnects, but one room's history must never show up

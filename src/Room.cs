@@ -853,6 +853,13 @@ internal sealed class RoomSession : IDisposable
 		}
 	}
 
+	/// <summary>The member rows already include ourselves; listing adds 1 would count the host
+	/// twice. Upstream counts its peers (which exclude self), hence the different expression.</summary>
+	static int LobbyMembers(int memberRows)
+	{
+		return Math.Max(1, Math.Min(32, memberRows));
+	}
+
 	void SetPublic(bool visible)
 	{
 		RoomIdentity id;
@@ -867,7 +874,7 @@ internal sealed class RoomSession : IDisposable
 			_listed = visible;
 			if (!visible)
 			{
-				payload = RoomListing.Build(id, false, _name, 1 + _members.Count, CurrentSong(), _title);
+				payload = RoomListing.Build(id, false, _name, LobbyMembers(_members.Count), CurrentSong(), _title);
 			}
 			else
 			{
@@ -1796,7 +1803,7 @@ internal sealed class RoomSession : IDisposable
 		}
 		RoomQueuePage page = _host.Queue(1, 1);
 		string track = page == null ? "" : page.Rows.FirstOrDefault() ?? "";
-		LobbySend(RoomListing.Build(id, true, _name, 1 + _members.Count, track, _title));
+		LobbySend(RoomListing.Build(id, true, _name, LobbyMembers(_members.Count), track, _title));
 		lock (_gate)
 		{
 			_lobbyPublishAt = mono + 48000L;

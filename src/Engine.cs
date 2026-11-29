@@ -64,11 +64,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _coverTextureKey = "";
 
+	private string _roomCoverKey = "";
+
 	private string _miniKey = "";
 
 	public static readonly string[] Qualities = new string[5] { "standard", "higher", "exhigh", "lossless", "hires" };
 
 	public static readonly string[] Orders = new string[4] { "order", "shuffle", "loop", "repeat" };
+
+	/// <summary>The mod sends every F7 click through the shared command files, including while
+	/// this listener is in someone else's room. Upstream drops these at the command boundary.</summary>
+	static readonly HashSet<string> GuestPlaybackCommands = new HashSet<string>(StringComparer.Ordinal)
+	{
+		"playlist", "track_play", "next", "prev", "toggle", "seek", "audition", "daily",
+		"fm", "radio_play", "podcast_play", "search_play", "search_enqueue", "queue_edit", "order", "pause"
+	};
 
 	public readonly string Root;
 
@@ -493,6 +503,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverPreviewKey = "";
 				_coverTextureKey = "";
 				_miniKey = "";
+				_roomCoverKey = "";
 			}
 		}
 		CoverArt art = GetArt(text, 160, thumbnail: false);
@@ -524,6 +535,32 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverTextureKey = text2;
 				_coverPreviewKey = text2;
 				_miniKey = text3;
+			}
+		}
+		// F7 loads ncm_room_cover.dat for the room's track. Use the same thumbnail key the
+		// file itself carries, not the full-size cover texture key.
+		string roomRole;
+		lock (_lock)
+		{
+			roomRole = _room.Role;
+		}
+		if (!string.IsNullOrEmpty(roomRole) && !string.IsNullOrEmpty(text))
+		{
+			CoverArt roomArt = GetArt(text, 160, thumbnail: true);
+			if (roomArt != null && roomArt.Texture.Length >= 64)
+			{
+				string roomKey = TextureKey(roomArt.Texture);
+				if (!string.IsNullOrEmpty(roomKey) && roomKey != _roomCoverKey)
+				{
+					try
+					{
+						Util.AtomicWrite(Path.Combine(Root, "ncm_room_cover.dat"), roomArt.Texture);
+						_roomCoverKey = roomKey;
+					}
+					catch
+					{
+					}
+				}
 			}
 		}
 		foreach (Playlist item in list)
@@ -4948,9 +4985,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			try
 			{
 				string text = File.ReadAllText(item, Encoding.ASCII);
-				// A room chat line is hex-encoded (up to 240 bytes) plus its command prefix;
-				// the ordinary 512-byte command cap would silently drop it.
-				int cap = text.StartsWith("together ", StringComparison.Ordinal) ? 1024 : 512;
+				// Only a room chat line is hex-encoded (up to 240 bytes) plus its prefix.
+				// Giving every "together …" command the larger cap let malformed names and
+				// invitations reach the room machine; upstream relaxes chat alone.
+				int cap = text.StartsWith("together chat ", StringComparison.Ordinal) ? 1024 : 512;
 				if (text.Length > cap)
 				{
 					File.Delete(item);
@@ -5013,6 +5051,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string value = ((num < 0) ? "" : text.Substring(num + 1));
 		if (text2 == null)
 		{
+			return;
+		}
+		if (GuestPlaybackCommands.Contains(text2) && string.Equals(RoomRole, "guest", StringComparison.Ordinal))
+		{
+			Notice("播放由主持人控制");
 			return;
 		}
 		switch (text2.Length)
@@ -5140,7 +5183,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			case 't':
 				if (text2 == "together")
 				{
-					RoomAct(value);
+					// The mod sends "together name <hex>", "together chat <hex>" etc. Split
+					// the subcommand from its argument: passing the whole string as the
+					// action made RoomSession's switch miss every command with a value.
+					int at = value.IndexOf(' ');
+					string sub = at < 0 ? value : value.Substring(0, at);
+					string arg = at < 0 ? null : value.Substring(at + 1);
+					RoomAct(sub, arg);
 				}
 				break;
 			case 'p':

@@ -52,6 +52,24 @@ public sealed partial class Engine
 		get { lock (_lock) { return _roomName; } }
 	}
 
+	/// <summary>The tab and the F7 command path share the same role snapshot.</summary>
+	public string RoomRole
+	{
+		get { lock (_lock) { return _room.Role; } }
+	}
+
+	/// <summary>ntfy positions drift by a few seconds between play packets. Chasing every
+	/// packet fights the decoder, so only a real drift moves the playhead; the tail of a
+	/// song is left to finish naturally.</summary>
+	public static bool RoomSeekNeeded(double position, double local, double duration)
+	{
+		if (duration > 0.0 && position >= duration - 0.25)
+		{
+			return false;
+		}
+		return Math.Abs(position - local) > 2.5;
+	}
+
 	/// <summary>Only the plugin's own nickname carries the offline suffix; a name pushed by
 	/// the game mod is left alone. Saving also updates a live room without recreating it.</summary>
 	public void SetRoomNickname(string raw)
@@ -84,6 +102,19 @@ public sealed partial class Engine
 		return _room.Copy();
 	}
 
+	/// <summary>A guest sees the same vote progress as the host; on that side it comes from
+	/// vote_status, not the local ballot box.</summary>
+	static void AppendVoteRows(List<string> rows, RoomView room)
+	{
+		if (!room.VoteEnabled)
+		{
+			return;
+		}
+		rows.Add("room_vote_count=" + room.VoteCount.ToString(CultureInfo.InvariantCulture));
+		rows.Add("room_vote_needed=" + room.VoteNeeded.ToString(CultureInfo.InvariantCulture));
+		rows.Add("room_voted=" + (room.Voted ? 1 : 0));
+	}
+
 	/// <summary>While the plugin owns the play lock it also owns ncm_state.txt. The game's F7
 	/// renders the room from room_* rows, so a room created from either UI has to be written
 	/// here too — the manager tab is otherwise the only place that knows it exists.</summary>
@@ -100,6 +131,16 @@ public sealed partial class Engine
 			return;
 		}
 		rows.Add("room_role=" + room.Role);
+		string selfName = "";
+		foreach (RoomMember member in room.Members)
+		{
+			if (member.Self)
+			{
+				selfName = member.Name;
+				break;
+			}
+		}
+		rows.Add("room_name_known=" + (string.IsNullOrEmpty(selfName) ? 0 : 1));
 		rows.Add("room_auto=" + (room.Auto ? 1 : 0));
 		rows.Add("room_notice=" + Util.Clean(room.Notice));
 		rows.Add("room_public=" + (room.Public ? 1 : 0));
@@ -116,6 +157,11 @@ public sealed partial class Engine
 			rows.Add("room_artist=" + Util.Clean(room.TrackArtist));
 			rows.Add("room_track_state=" + room.TrackState);
 			rows.Add("room_position=" + room.Position.ToString("0.000", CultureInfo.InvariantCulture));
+			string cover = _roomCoverKey;
+			if (!string.IsNullOrEmpty(cover))
+			{
+				rows.Add("room_cover_key=" + cover);
+			}
 		}
 		if (room.QueueTotal > 0)
 		{
@@ -143,6 +189,7 @@ public sealed partial class Engine
 			rows.Add("room_requests=" + (room.RequestsOn ? 1 : 0));
 			rows.Add("room_review=" + (room.ReviewOn ? 1 : 0));
 		}
+		AppendVoteRows(rows, room);
 		foreach (RoomSuggestion suggestion in room.Suggestions)
 		{
 			rows.Add("room_suggestion=" + suggestion.Nonce + "\t" + Util.Clean(suggestion.Name)
@@ -259,37 +306,44 @@ public sealed partial class Engine
 			{
 				current = (_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index].Id : "";
 			}
-			if (current != cue.Song)
+			bool switching = current != cue.Song;
+			// A new song always starts at the host's position. For the same song, ignore the
+			// small jitter every new play packet carries; otherwise the decoder is seeked
+			// several times a minute while the listener hears no difference.
+			if (switching || RoomSeekNeeded(position, Player == null ? 0.0 : Player.Status.Pos, TrackDuration()))
 			{
-				Dictionary<string, Track> found;
-				try
+				if (switching)
 				{
-					found = Api.TrackNames(new[] { cue.Song });
+					Dictionary<string, Track> found;
+					try
+					{
+						found = Api.TrackNames(new[] { cue.Song });
+					}
+					catch (Exception)
+					{
+						Notice("点歌音源不可用，请稍后重试");
+						return;
+					}
+					if (found == null || !found.TryGetValue(cue.Song, out Track track) || track == null)
+					{
+						Notice("点歌音源不可用，请稍后重试");
+						return;
+					}
+					lock (_lock)
+					{
+						_currentListId = "together";
+						_currentList = "一起听";
+						_queueTracks.Clear();
+						_queueTracks.Add(track);
+						_index = 0;
+						_queueRevision++;
+					}
+					StartPlayAt(0, position);
 				}
-				catch (Exception)
+				else
 				{
-					Notice("点歌音源不可用，请稍后重试");
-					return;
+					Seek(position);
 				}
-				if (found == null || !found.TryGetValue(cue.Song, out Track track) || track == null)
-				{
-					Notice("点歌音源不可用，请稍后重试");
-					return;
-				}
-				lock (_lock)
-				{
-					_currentListId = "together";
-					_currentList = "一起听";
-					_queueTracks.Clear();
-					_queueTracks.Add(track);
-					_index = 0;
-					_queueRevision++;
-				}
-				StartPlayAt(0, position);
-			}
-			else
-			{
-				Seek(position);
 			}
 			if (!cue.Playing)
 			{
