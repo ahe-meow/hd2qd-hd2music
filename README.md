@@ -7,6 +7,11 @@ a cookie or an SMS code; browse playlists, search, the daily recommendation, pri
 and podcasts; play, seek and follow the lyrics — and the mod's in-game player, 2D/3D lyrics and
 spectrum keep working, because the plugin writes the same state files the mod's helper does.
 
+The original **HD2 Music** mod and its helper are by [127_MU@BiliBili](https://space.bilibili.com/283469182).
+This project is only a port and improvement of that work, not an official companion: no mod files
+are bundled. **Lyrics inside the game require the same author's HD2 Music Mod**, available from
+[127_MU's Bilibili page](https://space.bilibili.com/283469182).
+
 ![The player as a tab: tab strip above, now playing, lyrics, spectrum, next up, and the player's state](docs/window.png)
 
 ## What it does
@@ -236,8 +241,13 @@ optional fallback. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 MIT — see [LICENSE](LICENSE).
 
-- **HD2 Music** and its `网易云在线助手` are the work of [@127_MU](https://space.bilibili.com/283469182);
-  this plugin is an unofficial companion that brings the helper's features into the manager.
+- **HD2 Music** and its `网易云在线助手` are the original work of
+  [127_MU@BiliBili](https://space.bilibili.com/283469182). This project is only a port and
+  improvement of that work; it is unofficial, not affiliated with the author, and bundles no mod
+  files.
+- **In-game lyrics need the same author's HD2 Music Mod.** Get it from
+  [127_MU's Bilibili page](https://space.bilibili.com/283469182). The plugin writes the state
+  files that mod reads; the manager player works without it, but the game will not show lyrics.
 - The manager, its plugin contract and its theme are [pat-pat-patrick](https://github.com/pat-pat-patrick/hd2-mod-cli)'s.
 - The NetEase Web API request shape (`weapi`) follows the public reverse-engineered protocol used
   by the helper and other open clients. NetEase Cloud Music is a service of NetEase, Inc.; this
@@ -256,6 +266,9 @@ MIT — see [LICENSE](LICENSE).
 模组的网易云在线助手搬进管理器窗口。扫码、Cookie 或短信登录；歌单、搜索、每日推荐、私人 FM、
 电台播客；播放、拖动进度、歌词同步。插件写入与助手相同的状态文件，因此游戏内播放器、2D/3D
 歌词和频谱照常工作。
+
+- 原版作者：**127_MU@BiliBili**（[个人主页](https://space.bilibili.com/283469182)）。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，属非官方项目，不包含模组文件。
+- **游戏内显示歌词需要同作者的 HD2 Music Mod**，请到 [127_MU@BiliBili 个人主页](https://space.bilibili.com/283469182)获取；插件只写入该 Mod 读取的状态文件，没有 Mod 时管理器里仍能播放，但游戏内不会显示歌词。
 
 - 安装：管理器 0.25.0 以上 → 插件页 → 添加**其中一个**文件；以标签页打开，再次“打开”会回到同一页签。旧版 0.15.0–0.24.x 回退为独立窗口。
   - `HD2QD.HD2Music.dll`：默认版，约 450 KB，Windows 10/11 使用系统 Media Foundation/WIC 解码；手动选择并载入外置 `ffmpeg.exe` 是**可选项**，用于旧版/N 版或特殊格式。

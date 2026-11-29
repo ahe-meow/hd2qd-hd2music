@@ -2203,7 +2203,7 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(SheetSection("ABOUT"));
             body.Children.Add(new TextBlock
             {
-                Text = "HD2 Music 模组与网易云在线助手由 @127_MU 制作；本插件把助手的播放功能搬进管理器，不包含模组文件。",
+                Text = "原版作者：127_MU@BiliBili。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，不包含模组文件。游戏内显示歌词需要同作者的 HD2 Music Mod，请到 127_MU@BiliBili 个人主页获取。",
                 FontSize = 11.5,
                 Foreground = Theme.Muted,
                 TextWrapping = TextWrapping.Wrap,
