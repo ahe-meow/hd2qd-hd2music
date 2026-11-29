@@ -533,7 +533,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.13 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.14 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2409,9 +2409,11 @@ namespace Hd2Qd.HD2Music
             if (now - _uiHeartbeatAt > TimeSpan.FromSeconds(5.0))
             {
                 _uiHeartbeatAt = now;
+                TextBlock visual = (_qualityButton == null) ? null : FindText(_qualityButton);
                 Util.Log("ui tick q=" + ((state == null) ? "-" : state.Quality)
                     + " shown=" + _qualityShown
                     + " btn=" + Util.Clean((_qualityButton == null) ? null : _qualityButton.Content)
+                    + " txt=" + ((visual == null) ? "-" : Util.Clean(visual.Text))
                     + " loaded=" + IsLoaded + " visible=" + IsVisible
                     + " thread=" + System.Threading.Thread.CurrentThread.ManagedThreadId);
             }
@@ -2437,7 +2439,29 @@ namespace Hd2Qd.HD2Music
             }
             // Always assign: another pass may have replaced the label with an older value.
             _qualityButton.Content = shown;
+            // The Ghost template renders a string through a cached ContentPresenter/TextBlock.
+            // I18n.Walk rewrites that TextBlock every pass, so the presenter no longer pushes
+            // a changed Content into it. Paint the visual text as well or the screen keeps
+            // showing the previous level even though Content is already correct.
+            TextBlock visual = FindText(_qualityButton);
+            if (visual != null && !string.Equals(visual.Text, shown, StringComparison.Ordinal))
+            {
+                visual.Text = shown;
+            }
             _qualityButton.ToolTip = I18n.Text("音质 · " + raw + "（点击切换）");
+        }
+
+        static TextBlock FindText(DependencyObject node)
+        {
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(node, i);
+                if (child is TextBlock text) return text;
+                TextBlock nested = FindText(child);
+                if (nested != null) return nested;
+            }
+            return null;
         }
 
         /// <summary>

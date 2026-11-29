@@ -159,6 +159,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLockedOutQualityLive(asm);
             CheckQualityUnderBusyDispatcher(asm);
             CheckQualityManagerHost(asm);
+            CheckQualityVisualText(asm);
             CheckLyricTail(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
@@ -1604,6 +1605,68 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("manager-host quality button follows the real quality in both languages");
+        }
+
+        static TextBlock FindQualityText(DependencyObject node)
+        {
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(node, i);
+                if (child is TextBlock text) return text;
+                TextBlock nested = FindQualityText(child);
+                if (nested != null) return nested;
+            }
+            return null;
+        }
+
+        /// <summary>The reported symptom: Content already says the new level, yet the screen
+        /// still shows the old one. The Ghost template renders a string through a cached
+        /// ContentPresenter TextBlock; I18n.Apply rewrites that TextBlock every pass, so a
+        /// changed Content alone no longer repaints it. Pollute the visual text first, then
+        /// assert a refresh drives the on-screen TextBlock to the new level.</summary>
+        static void CheckQualityVisualText(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-quality-visual-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            string qualityFile = Path.Combine(root, "ncm_quality.txt");
+            File.WriteAllText(qualityFile, "standard");
+            var host = new Dictionary<string, object> { { "lang", "zh-CN" } };
+            object view = Activator.CreateInstance(playerType, new object[] { engine, host });
+            var button = (System.Windows.Controls.Button)playerType
+                .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            MethodInfo refresh = playerType.GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic);
+            try
+            {
+                var window = new Window { Width = 1100.0, Height = 720.0, Content = (UserControl)view };
+                window.Show();
+                window.Hide();
+                TextBlock visual = FindQualityText(button);
+                if (visual == null)
+                {
+                    Fail("the quality button has no visual TextBlock after the template is applied");
+                    return;
+                }
+                // Simulate I18n.Apply leaving a stale level on the rendered text.
+                visual.Text = "无损";
+                File.WriteAllText(qualityFile, "exhigh");
+                refresh.Invoke(view, null);
+                if (!string.Equals(visual.Text, "极高", StringComparison.Ordinal))
+                {
+                    Fail("the on-screen quality text stayed stale after refresh: " + visual.Text
+                        + " (Content=" + button.Content + ")");
+                    return;
+                }
+                Pass("on-screen quality text repaints even when the presenter cached the old level");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         /// <summary>A stream that reaches its end still reports the song as playing while the
