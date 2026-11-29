@@ -159,6 +159,8 @@ namespace Hd2Qd.HD2Music
         bool _suppressRadio;
 
         TextBlock _ffmpeg;
+        TextBlock _ffmpegLabel;
+        TextBlock _decoderActive;
         readonly List<Segment> _qualitySegments = new List<Segment>();
         readonly List<Segment> _orderSegments = new List<Segment>();
         CheckBox _lyricsTick;
@@ -533,7 +535,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.2 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.3 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2128,6 +2130,16 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(SettingRow("语言", _languageMode));
 
             body.Children.Add(SheetSection("DECODER"));
+            // Two rows with explicit meaning: the first says which decoder actually decodes,
+            // the second only configures the ffmpeg fallback. Previously one row was labelled
+            // "FFmpeg" while showing "系统 · Media Foundation" with a picker — unreadable.
+            _decoderActive = new TextBlock
+            {
+                FontSize = 12.0,
+                Foreground = Theme.Ink,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            body.Children.Add(SettingRow("当前解码器", _decoderActive));
             StackPanel ffmpegRow = new StackPanel { Orientation = Orientation.Horizontal };
             _ffmpeg = new TextBlock
             {
@@ -2156,7 +2168,9 @@ namespace Hd2Qd.HD2Music
             pick.MinHeight = 30.0;
             pick.Height = 30.0;
             ffmpegRow.Children.Add(pick);
-            body.Children.Add(SettingRow("FFmpeg", ffmpegRow));
+            Grid ffmpegSetting = (Grid)SettingRow("FFmpeg 备用", ffmpegRow);
+            _ffmpegLabel = (TextBlock)ffmpegSetting.Children[0];
+            body.Children.Add(ffmpegSetting);
 
             body.Children.Add(SheetSection("ACCOUNT"));
             _sheetAccount = new TextBlock
@@ -2563,11 +2577,19 @@ namespace Hd2Qd.HD2Music
             MarkSegments(_orderSegments, state.Order);
             _lyricsTick.IsChecked = state.LyricsEnabled;
             _automixTick.IsChecked = state.Automix;
-            _ffmpeg.Text = PcmSource.MfAvailable
-                ? I18n.Text("系统 · Media Foundation")
-                : I18n.Text(Ffmpeg.Embedded ? "内置 · " : "外置 · ") + _engine.FfmpegPath;
-            bool decoderReady = PcmSource.MfAvailable || File.Exists(_engine.FfmpegPath);
-            _ffmpeg.Foreground = decoderReady ? Theme.Muted : Theme.Yellow;
+            bool mf = PcmSource.MfAvailable;
+            bool ffmpegFile = File.Exists(_engine.FfmpegPath);
+            bool decoderReady = mf || ffmpegFile;
+            // MF is tried first; ffmpeg is only a fallback and only used when MF cannot open
+            // the stream. Say which one is actually active, then label the ffmpeg row by its
+            // real role instead of showing an MF value under a "FFmpeg" heading.
+            _decoderActive.Text = mf ? I18n.Text("系统 · Media Foundation")
+                : I18n.Text(Ffmpeg.Embedded ? "内置 FFmpeg" : "外置 FFmpeg");
+            _decoderActive.Foreground = decoderReady ? Theme.Ink : Theme.Yellow;
+            _ffmpegLabel.Text = I18n.Text(mf ? "FFmpeg 备用" : "FFmpeg 必需");
+            _ffmpeg.Text = string.IsNullOrEmpty(_engine.FfmpegPath)
+                ? I18n.Text("未设置") : _engine.FfmpegPath;
+            _ffmpeg.Foreground = mf ? Theme.Muted : (ffmpegFile ? Theme.Muted : Theme.Yellow);
             _sheetAccount.Text = string.IsNullOrEmpty(state.Account) ? I18n.Text("未登录") : state.Account;
             _sheetLock.Text = _engine.IsLockedOut ? I18n.Text("网易云在线助手已在运行：点击播放会转交助手；本插件不写状态文件。") : "";
 

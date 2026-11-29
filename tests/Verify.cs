@@ -146,6 +146,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckChatCommandPaths(asm);
             CheckLobbyNonBlocking(asm);
             CheckLobbyFailureRecovery(asm);
+            CheckDecoderSettingsUi(asm);
             CheckTwoNodeRoom(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
@@ -2393,6 +2394,11 @@ namespace Hd2Qd.HD2Music.Verify
             return new List<string>();
         }
 
+        static List<string> EmptyLobbyPoll()
+        {
+            return new List<string>();
+        }
+
         static int _lobbyPollCalls;
         static List<string> FailingLobbyPoll()
         {
@@ -2495,6 +2501,45 @@ namespace Hd2Qd.HD2Music.Verify
                 hookField.SetValue(null, null);
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>The decoder settings must read as two distinct facts: which decoder is
+        /// active, and where the ffmpeg fallback lives. A single row labelled "FFmpeg" that
+        /// displayed "系统 · Media Foundation" was unreadable.</summary>
+        static void CheckDecoderSettingsUi(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type pcmType = asm.GetType("Hd2Qd.HD2Music.PcmSource", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo activeField = playerType.GetField("_decoderActive", priv);
+            FieldInfo labelField = playerType.GetField("_ffmpegLabel", priv);
+            if (activeField == null || labelField == null)
+            {
+                Fail("decoder settings UI has no active / fallback rows");
+                return;
+            }
+            object view = Activator.CreateInstance(playerType, new object[] { engineOf(asm), new Dictionary<string, object> { { "lang", "zh-CN" } } });
+            try { playerType.GetMethod("Stop", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(view, null); } catch { }
+            var active = (TextBlock)activeField.GetValue(view);
+            var label = (TextBlock)labelField.GetValue(view);
+            bool mf = (bool)pcmType.GetProperty("MfAvailable", BindingFlags.Static | BindingFlags.Public).GetValue(null);
+            string activeText = active.Text ?? "";
+            string labelText = label.Text ?? "";
+            if (mf)
+            {
+                if (!activeText.Contains("Media Foundation") || !labelText.Contains("备用"))
+                {
+                    Fail("MF build decoder rows are unclear: active=" + activeText + " fallback=" + labelText);
+                    return;
+                }
+            }
+            else if (!activeText.Contains("FFmpeg") || !labelText.Contains("必需"))
+            {
+                Fail("ffmpeg build decoder rows are unclear: active=" + activeText + " required=" + labelText);
+                return;
+            }
+            Pass("decoder settings separate active decoder from the ffmpeg fallback");
         }
 
         /// <summary>End-to-end host/guest run over the in-memory relay: two independent engines
@@ -2624,6 +2669,15 @@ namespace Hd2Qd.HD2Music.Verify
                     + " chat=" + chatCount + " notice=" + (notice ?? "-");
             };
 
+            // RoomSession persists "last room" under the fixed Util.Root, not the engine's
+            // test Root. Back it up so a Full run cannot poison the Lite run in build.bat.
+            string lastRoomPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "HD2Phone", "ncm_room_last.json");
+            byte[] savedLastRoom = File.Exists(lastRoomPath) ? File.ReadAllBytes(lastRoomPath) : null;
+            FieldInfo lobbyHook = sessionType.GetField("_lobbyPollHook", BindingFlags.Static | BindingFlags.NonPublic);
+            Type funcType = typeof(Func<>).MakeGenericType(typeof(List<string>));
+            lobbyHook.SetValue(null, Delegate.CreateDelegate(funcType, typeof(Program)
+                .GetMethod("EmptyLobbyPoll", BindingFlags.Static | BindingFlags.NonPublic)));
             using (var relay = new RoomRelay())
             {
                 object hostId = null;
@@ -2731,6 +2785,11 @@ namespace Hd2Qd.HD2Music.Verify
 
                     // Playback sync: give the host a playing track, then the guest must see it.
                     // Cue()/Follow() need a Player and a queue; build both off-screen.
+                    // The guest may have entered reconnecting during the join pumps when a poll
+                    // timed out; Receive drops play packets while reconnecting, so normalise it
+                    // here — this test is about play propagation, not reconnection.
+                    sessionType.GetField("_reconnecting", priv).SetValue(guest, false);
+                    sessionType.GetField("_hostSender", priv).SetValue(guest, hostSender);
                     Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
                     Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
                     object track = Activator.CreateInstance(trackType);
@@ -2948,12 +3007,19 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     engineType.GetField("RoomTrackLookup",
                         BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).SetValue(null, null);
+                    lobbyHook.SetValue(null, null);
                     stopWorker(host);
                     stopWorker(guest);
                     try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { }
                     try { idType.GetMethod("Dispose").Invoke(guestId, null); } catch { }
                     try { Directory.Delete(hostRoot, true); } catch { }
                     try { Directory.Delete(guestRoot, true); } catch { }
+                    try
+                    {
+                        if (savedLastRoom != null) File.WriteAllBytes(lastRoomPath, savedLastRoom);
+                        else if (File.Exists(lastRoomPath)) File.Delete(lastRoomPath);
+                    }
+                    catch { }
                 }
             }
         }
