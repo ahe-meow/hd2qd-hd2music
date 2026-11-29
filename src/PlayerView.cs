@@ -66,6 +66,7 @@ namespace Hd2Qd.HD2Music
         bool _playingShown;
         string _qualityRequested;
         DateTime _qualityRequestedAt;
+        string _qualityShown = "";
         ListBox _lyricSheet;
         string _lyricSheetSignature = "";
         string _lyricSheetTitle = "";
@@ -531,7 +532,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.11 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.2.12 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -925,7 +926,8 @@ namespace Hd2Qd.HD2Music
             // SetQuality only forwards the command when locked out, so paint the request now.
             _qualityRequested = next;
             _qualityRequestedAt = DateTime.UtcNow;
-            _qualityButton.Content = I18n.Text(QualityName(next));
+            _qualityShown = I18n.Text(QualityName(next));
+            _qualityButton.Content = _qualityShown;
             _engine.SetQuality(next);
             Refresh();
         }
@@ -2384,10 +2386,39 @@ namespace Hd2Qd.HD2Music
                 // translate afterwards so newly added controls are covered too
                 I18n.Apply(this);
                 _appliedLang = I18n.CurrentLang;
+                // I18n.Apply walks every Button.Content, including the quality label. Paint it
+                // one last time so no later pass can leave the old level on screen.
+                if (state != null)
+                {
+                    RefreshQualityLabel(state);
+                }
             }
             catch
             {
             }
+        }
+
+        /// <summary>The one place that decides what the dock quality button says. Called both
+        /// from RefreshDock and after the translation pass.</summary>
+        void RefreshQualityLabel(UiState state)
+        {
+            if (_qualityRequested != null && (_engine.IsLockedOut == false
+                || string.Equals(_qualityRequested, state.Quality, StringComparison.Ordinal)
+                || DateTime.UtcNow - _qualityRequestedAt > TimeSpan.FromSeconds(5.0)))
+            {
+                _qualityRequested = null;
+            }
+            string raw = QualityName(_qualityRequested ?? state.Quality);
+            string shown = I18n.Text(raw);
+            if (!string.Equals(shown, _qualityShown, StringComparison.Ordinal))
+            {
+                Util.Log("quality label -> " + shown + " raw=" + (state.Quality ?? "-")
+                    + " requested=" + (_qualityRequested ?? "-"));
+                _qualityShown = shown;
+            }
+            // Always assign: another pass may have replaced the label with an older value.
+            _qualityButton.Content = shown;
+            _qualityButton.ToolTip = I18n.Text("音质 · " + raw + "（点击切换）");
         }
 
         /// <summary>
@@ -2443,22 +2474,7 @@ namespace Hd2Qd.HD2Music
             _volumeIcon.Data = state.Volume > 0 ? Icon.Volume : Icon.Mute;
             _volumeButton.ToolTip = state.Volume > 0 ? "静音" : "取消静音 (" + _lastVolume + "%)";
 
-            // The click override is only a bridge until the helper reports the new level.
-            // Keep it forever and the label stops following the real quality; drop it as
-            // soon as the helper agrees, and after a short grace period if it never does.
-            if (!_engine.IsLockedOut || _qualityRequested == null
-                || string.Equals(_qualityRequested, state.Quality, StringComparison.Ordinal)
-                || DateTime.UtcNow - _qualityRequestedAt > TimeSpan.FromSeconds(5.0))
-            {
-                _qualityRequested = null;
-            }
-            string quality = QualityName(_qualityRequested ?? state.Quality);
-            // The manager can leave this tab out of the visual tree while another tab is
-            // active; I18n.Apply then cannot reach the dock. Translate the label here so the
-            // click/quality state is visible without waiting for a visual-tree pass.
-            string shown = I18n.Text(quality);
-            _qualityButton.Content = shown;
-            _qualityButton.ToolTip = I18n.Text("音质 · " + quality + "（点击切换）");
+            RefreshQualityLabel(state);
             string order = OrderName(state.Order);
             _orderIcon.Data = state.Order switch
             {

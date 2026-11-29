@@ -137,6 +137,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckGuestVoteRows(asm);
             CheckLockedOutQualityLive(asm);
             CheckQualityUnderBusyDispatcher(asm);
+            CheckQualityManagerHost(asm);
             CheckLyricTail(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
@@ -1499,6 +1500,71 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>The manager constructs the view with a host dictionary and therefore runs
+        /// I18n.Apply on every refresh. Exercise that exact path: the volume and order buttons
+        /// hold Path geometry so the translator skips them, while the quality button holds a
+        /// string and can be rewritten after RefreshDock painted it.</summary>
+        static void CheckQualityManagerHost(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            MethodInfo text = asm.GetType("Hd2Qd.HD2Music.I18n", true)
+                .GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
+            foreach (string lang in new[] { "zh-CN", "en" })
+            {
+                object engine = engineOf(asm);
+                string root = Path.Combine(Path.GetTempPath(), "hd2qd-quality-host-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(root);
+                engineType.GetField("Root").SetValue(engine, root);
+                string qualityFile = Path.Combine(root, "ncm_quality.txt");
+                File.WriteAllText(qualityFile, "standard");
+                var host = new Dictionary<string, object> { { "lang", lang } };
+                object view = Activator.CreateInstance(playerType, new object[] { engine, host });
+                var button = (System.Windows.Controls.Button)playerType
+                    .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                MethodInfo refresh = playerType.GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic);
+                MethodInfo cycle = playerType.GetMethod("CycleQuality", BindingFlags.Instance | BindingFlags.NonPublic);
+                try
+                {
+                    refresh.Invoke(view, null);
+                    string initial = button.Content as string;
+                    cycle.Invoke(view, null);
+                    string clicked = button.Content as string;
+                    string next = (string)text.Invoke(null, new object[] { "较高" });
+                    if (string.Equals(clicked, initial, StringComparison.Ordinal)
+                        || !string.Equals(clicked, next, StringComparison.Ordinal))
+                    {
+                        Fail("a quality button click did not repaint in " + lang + ": initial=" + initial
+                            + " clicked=" + clicked + " want=" + next);
+                        return;
+                    }
+                    refresh.Invoke(view, null);
+                    string settled = button.Content as string;
+                    if (!string.Equals(settled, next, StringComparison.Ordinal))
+                    {
+                        Fail("the next refresh reverted a quality click in " + lang + ": clicked=" + clicked
+                            + " settled=" + settled);
+                        return;
+                    }
+                    File.WriteAllText(qualityFile, "hires");
+                    refresh.Invoke(view, null);
+                    string shown = button.Content as string;
+                    string want = (string)text.Invoke(null, new object[] { "Hi-Res" });
+                    if (!string.Equals(shown, want, StringComparison.Ordinal))
+                    {
+                        Fail("manager-host quality button froze in " + lang + ": initial=" + initial
+                            + " shown=" + shown + " want=" + want);
+                        return;
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(root, true); } catch { }
+                }
+            }
+            Pass("manager-host quality button follows the real quality in both languages");
         }
 
         /// <summary>A stream that reaches its end still reports the song as playing while the
