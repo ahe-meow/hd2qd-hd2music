@@ -6,17 +6,23 @@ using System.IO;
 namespace Hd2Qd.HD2Music;
 
 /// <summary>
-/// The listening room as the plugin knows it. The protocol (crypto, ntfy transport, the room
-/// state machine) is a separate milestone: until it lands this type carries the state the tab
-/// draws, mirrors the helper's rows when the helper owns the lock, and answers every action
-/// with one honest notice instead of pretending a room was created.
+/// The listening room as the plugin knows it. The tab draws the snapshot published by
+/// <see cref="RoomSession"/>; playback stays with the engine, and the helper's rows are only
+/// mirrored while the helper owns the lock.
 /// </summary>
 public sealed partial class Engine
 {
 	readonly RoomView _room = new RoomView();
+	readonly RoomSession _session;
+	string _roomName = "HD2 Music";
 
 	RoomView SnapshotRoom()
 	{
+		if (_lockedOut)
+		{
+			return _room.Copy();
+		}
+		_session.Publish(_room);
 		return _room.Copy();
 	}
 
@@ -28,11 +34,219 @@ public sealed partial class Engine
 		{
 			return;
 		}
+		_session.Act(action, value);
+		Util.Log("room action " + action + (string.IsNullOrEmpty(value) ? "" : " " + value));
+	}
+
+	// --- IRoomHost: the protocol side calls these, never the decoder directly ----------
+
+	string IRoomHost.Name
+	{
+		get { return _roomName; }
+		set { _roomName = value ?? "HD2 Music"; }
+	}
+
+	RoomCue IRoomHost.Cue()
+	{
 		lock (_lock)
 		{
-			_room.Notice = "一起听协议尚未接入（下一步 M1–M4）";
+			if (!(_state == "playing" || _state == "paused") || _index < 0 || _index >= _queueTracks.Count)
+			{
+				return null;
+			}
+			Track track = _queueTracks[_index];
+			double pos = Player != null ? Player.Status.Pos : 0.0;
+			return new RoomCue
+			{
+				Song = track.Id ?? "",
+				Title = track.Title ?? "",
+				Artist = track.Artist ?? "",
+				Epoch = _seekSerial,
+				PositionMs = (long)Math.Max(0.0, Math.Min(86400000.0, pos * 1000.0)),
+				Playing = _state == "playing",
+				Ready = Player != null && Player.Active && !Player.AwaitingPlay && !_seeking,
+				Sender = _session.SelfSender
+			};
 		}
-		Util.Log("room action " + action + (string.IsNullOrEmpty(value) ? "" : " " + value));
+	}
+
+	RoomQueuePage IRoomHost.Queue(int first, int limit)
+	{
+		lock (_lock)
+		{
+			if (_queueTracks.Count == 0 || _index < 0 || _index >= _queueTracks.Count)
+			{
+				return null;
+			}
+			string song = _queueTracks[_index].Id;
+			if (song == null || !RoomHex.Hex(song, 1, 18, "[1-9][0-9]{0,17}"))
+			{
+				return null;
+			}
+			int from = first > 0 ? first : Math.Max(1, _index + 1);
+			if (from < 1 || from > _queueTracks.Count)
+			{
+				return null;
+			}
+			var rows = new List<string>();
+			for (int i = from - 1; i < _queueTracks.Count && rows.Count < limit; i++)
+			{
+				rows.Add(RoomHex.Text(_queueTracks[i].Title, 56));
+			}
+			string order = _order == "shuffle" ? "shuffle" : (_order == "repeat" || _order == "loop" ? "repeat" : "order");
+			return new RoomQueuePage
+			{
+				Song = song, First = from, Total = _queueTracks.Count, Order = order, Rows = rows
+			};
+		}
+	}
+
+	void IRoomHost.Follow(RoomCue cue)
+	{
+		if (cue == null || string.IsNullOrEmpty(cue.Song))
+		{
+			return;
+		}
+		double position = RoomSession.RoomPosition(cue);
+		Post(delegate
+		{
+			string current;
+			lock (_lock)
+			{
+				current = (_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index].Id : "";
+			}
+			if (current != cue.Song)
+			{
+				Dictionary<string, Track> found;
+				try
+				{
+					found = Api.TrackNames(new[] { cue.Song });
+				}
+				catch (Exception)
+				{
+					Notice("点歌音源不可用，请稍后重试");
+					return;
+				}
+				if (found == null || !found.TryGetValue(cue.Song, out Track track) || track == null)
+				{
+					Notice("点歌音源不可用，请稍后重试");
+					return;
+				}
+				lock (_lock)
+				{
+					_currentListId = "together";
+					_currentList = "一起听";
+					_queueTracks.Clear();
+					_queueTracks.Add(track);
+					_index = 0;
+					_queueRevision++;
+				}
+				StartPlayAt(0, position);
+			}
+			else
+			{
+				Seek(position);
+			}
+			if (!cue.Playing)
+			{
+				lock (_lock)
+				{
+					if (_state == "playing" && Player != null && Player.Pause(true))
+					{
+						_state = "paused";
+					}
+				}
+			}
+			else
+			{
+				lock (_lock)
+				{
+					if (_state == "paused" && Player != null && Player.Active && Player.Pause(false))
+					{
+						_state = "playing";
+					}
+				}
+			}
+		});
+	}
+
+	void IRoomHost.Pause(bool paused)
+	{
+		Post(delegate
+		{
+			lock (_lock)
+			{
+				if (Player != null && Player.Pause(paused))
+				{
+					_state = paused ? "paused" : "playing";
+				}
+			}
+		});
+	}
+
+	void IRoomHost.Skip()
+	{
+		Next();
+	}
+
+	void IRoomHost.Enqueue(string song, string title, bool next)
+	{
+		if (string.IsNullOrEmpty(song))
+		{
+			return;
+		}
+		Post(delegate
+		{
+			Dictionary<string, Track> found;
+			try
+			{
+				found = Api.TrackNames(new[] { song });
+			}
+			catch (Exception)
+			{
+				Notice("点歌音源不可用，请稍后重试");
+				return;
+			}
+			if (found == null || !found.TryGetValue(song, out Track track) || track == null)
+			{
+				if (!string.IsNullOrEmpty(title))
+				{
+					track = new Track { Id = song, Title = title };
+				}
+				else
+				{
+					Notice("点歌音源不可用，请稍后重试");
+					return;
+				}
+			}
+			lock (_lock)
+			{
+				if (_queueTracks.Count == 0)
+				{
+					_currentListId = "together";
+					_currentList = "一起听";
+					_queueTracks.Add(track);
+				}
+				else if (next)
+				{
+					int at = Math.Min(_queueTracks.Count, Math.Max(0, _index + 1));
+					_queueTracks.Insert(at, track);
+				}
+				else
+				{
+					_queueTracks.Add(track);
+				}
+				_queueRevision++;
+			}
+		});
+	}
+
+	public void Notice(string text)
+	{
+		lock (_lock)
+		{
+			_notice = I18n.Text(text);
+		}
 	}
 
 	/// <summary>Rows of the helper's state file, in order, so repeated keys

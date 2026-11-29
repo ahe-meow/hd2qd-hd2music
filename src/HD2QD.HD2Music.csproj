@@ -15,7 +15,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>HD2QD.HD2Music</AssemblyName>
     <RootNamespace>Hd2Qd.HD2Music</RootNamespace>
-    <Version>2.1.4</Version>
+    <Version>2.2.0</Version>
     <Product>HD2QD HD2 Music</Product>
     <Company>ahe-meow</Company>
     <Copyright>MIT License</Copyright>
@@ -68,7 +68,11 @@
     <Compile Include="QueueSnapshot.cs" />
     <Compile Include="RadioChannel.cs" />
     <Compile Include="RadioEpisode.cs" />
+    <Compile Include="Room.cs" />
     <Compile Include="RoomView.cs" />
+    <Compile Include="RoomCrypto.cs" />
+    <Compile Include="RoomProtocol.cs" />
+    <Compile Include="RoomTransport.cs" />
     <Compile Include="Session.cs" />
     <Compile Include="SmsLoginError.cs" />
     <Compile Include="StreamPlayer.cs" />
@@ -96,6 +100,7 @@
     <EmbeddedResource Include="$(PkgQRCoder)\lib\net40\QRCoder.dll" LogicalName="QRCoder.dll" />
     <EmbeddedResource Include="$(PkgLZMA-SDK)\lib\net20\SevenZip.dll" LogicalName="SevenZip.dll" Condition="'$(EmbeddedFfmpeg)' == 'true'" />
     <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Security" />
   </ItemGroup>
 
 </Project>

@@ -28,6 +28,7 @@ namespace Hd2Qd.HD2Music
         TextBlock _roomSuggestHint;
         TextBlock _roomLobbyHint;
         StackPanel _roomLobbyEmpty;
+        Button _roomRejoin;
 
         TextBox _roomInviteInput;
         TextBox _roomChatInput;
@@ -182,8 +183,7 @@ namespace Hd2Qd.HD2Music
             {
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                MaxWidth = 420.0,
-                IsHitTestVisible = false
+                MaxWidth = 420.0
             };
             _roomLobbyHint = new TextBlock
             {
@@ -212,6 +212,10 @@ namespace Hd2Qd.HD2Music
                     Margin = new Thickness(0.0, 6.0, 0.0, 0.0)
                 });
             }
+            _roomRejoin = RoomBarButton("重新加入上次房间", delegate { _engine.RoomAct("rejoin"); });
+            _roomRejoin.Margin = new Thickness(0.0, 14.0, 0.0, 0.0);
+            _roomRejoin.Visibility = Visibility.Collapsed;
+            _roomLobbyEmpty.Children.Add(_roomRejoin);
             listHost.Children.Add(_roomLobbyEmpty);
             Grid.SetRow(listHost, 1);
             body.Children.Add(listHost);
@@ -724,6 +728,8 @@ namespace Hd2Qd.HD2Music
             _roomLobbyHint.Text = room.LobbyState == "loading" ? "正在读取大厅…"
                 : room.LobbyState == "error" ? "大厅读取失败，请稍后重试。"
                 : "还没有公开房间。也可以让好友把邀请码发给你。";
+            _roomRejoin.Visibility = string.IsNullOrEmpty(room.LastInvitation)
+                ? Visibility.Collapsed : Visibility.Visible;
         }
 
         FrameworkElement LobbyRow(LobbyRoom entry)

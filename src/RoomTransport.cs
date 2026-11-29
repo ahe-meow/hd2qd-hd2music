@@ -1,0 +1,83 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Text;
+
+namespace Hd2Qd.HD2Music;
+
+/// <summary>The ntfy.sh side of 一起听: one POST to publish, one long-poll to read. Both are
+/// deliberately synchronous and called from the room's own worker, never from the UI thread.
+/// The limits and headers mirror the helper so a packet accepted there is accepted here.</summary>
+internal static class RoomTransport
+{
+	public const string LobbyUrl = "https://ntfy.sh/hd2music-public-lobby-v1";
+
+	static HttpWebRequest Request(string url, string method, int timeout)
+	{
+		var request = (HttpWebRequest)WebRequest.Create(url);
+		request.Method = method;
+		request.AllowAutoRedirect = false;
+		request.Timeout = timeout;
+		request.ReadWriteTimeout = timeout;
+		request.KeepAlive = false;
+		request.Headers["Firebase"] = "no";
+		return request;
+	}
+
+	public static void Send(string url, string payload, int timeout = 5000)
+	{
+		HttpWebRequest request = Request(url, "POST", timeout);
+		request.ContentType = "text/plain; charset=utf-8";
+		byte[] bytes = new UTF8Encoding(false).GetBytes(payload ?? "");
+		request.ContentLength = bytes.Length;
+		using (Stream stream = request.GetRequestStream())
+		{
+			stream.Write(bytes, 0, bytes.Length);
+		}
+		using (WebResponse response = request.GetResponse())
+		{
+			response.Close();
+		}
+	}
+
+	/// <summary>Read one batch of ntfy events. Returns only the message bodies, already size
+	/// checked; a response over 256 KiB is rejected the same way the helper rejects it.</summary>
+	public static List<string> Poll(string url, string since, int timeout = 5000)
+	{
+		var messages = new List<string>();
+		HttpWebRequest request = Request(url + "/json?poll=1&since=" + since, "GET", timeout);
+		using (WebResponse response = request.GetResponse())
+		using (var stream = new MemoryStream())
+		{
+			byte[] chunk = new byte[8192];
+			int read;
+			while ((read = response.GetResponseStream().Read(chunk, 0, chunk.Length)) > 0)
+			{
+				stream.Write(chunk, 0, read);
+				if (stream.Length > 262144)
+				{
+					throw new IOException("ntfy response too large");
+				}
+			}
+			string body = new UTF8Encoding(false, false).GetString(stream.ToArray());
+			foreach (string line in body.Split('\n'))
+			{
+				if (line.Length == 0)
+				{
+					continue;
+				}
+				Dictionary<string, object> envelope = RoomJson.Parse(line.TrimEnd('\r'));
+				if (envelope == null || !string.Equals(RoomJson.Str(envelope["event"]), "message", StringComparison.Ordinal))
+				{
+					continue;
+				}
+				if (envelope.TryGetValue("message", out object message) && message is string text)
+				{
+					messages.Add(text);
+				}
+			}
+		}
+		return messages;
+	}
+}

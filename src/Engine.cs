@@ -13,7 +13,7 @@ using System.Windows;
 
 namespace Hd2Qd.HD2Music;
 
-public sealed partial class Engine : IDisposable
+public sealed partial class Engine : IDisposable, IRoomHost
 {
 	private sealed class PasswordCredentials
 	{
@@ -648,6 +648,7 @@ public sealed partial class Engine : IDisposable
 	{
 		Root = Util.Root;
 		FfmpegPath = ffmpegPath;
+		_session = new RoomSession(this);
 	}
 
 	private static readonly string OwnerPath = Path.Combine(Util.Root, "ncm_plugin_owner.txt");
@@ -865,6 +866,7 @@ public sealed partial class Engine : IDisposable
 			}
 			_lockFile = null;
 		}
+		_session?.Dispose();
 		// the files are the running helper's when this player never got the lock
 		if (!_lockedOut)
 		{
@@ -4929,7 +4931,10 @@ public sealed partial class Engine : IDisposable
 			try
 			{
 				string text = File.ReadAllText(item, Encoding.ASCII);
-				if (text.Length > 512)
+				// A room chat line is hex-encoded (up to 240 bytes) plus its command prefix;
+				// the ordinary 512-byte command cap would silently drop it.
+				int cap = text.StartsWith("together ", StringComparison.Ordinal) ? 1024 : 512;
+				if (text.Length > cap)
 				{
 					File.Delete(item);
 				}
@@ -5113,6 +5118,12 @@ public sealed partial class Engine : IDisposable
 				if (text2 == "list_art")
 				{
 					SetVisiblePlaylists(value.Split(new char[3] { ' ', '\t', ',' }, StringSplitOptions.RemoveEmptyEntries));
+				}
+				break;
+			case 't':
+				if (text2 == "together")
+				{
+					RoomAct(value);
 				}
 				break;
 			case 'p':

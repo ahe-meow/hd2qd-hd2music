@@ -121,3 +121,10 @@
 1. **Data Hub 每版必跟**：1.2.9 → 1.3.0 已各改一次整包正文（2.0.4 / 2.0.7 就是这两次），每次都只差一行常量，但漏了就等于插件完全不可用。可在 `docs/` 留一条「新版本上线 checklist」。
 2. 一起听单开 `feature/together` 分支，M1→M4 先对齐 1.2.9 的范围，M5/M6（大厅、聊天）按需再加，不阻塞 2.0.x 维护。
 3. 若只想「页面别空白」：实现 `together` 的最小应答 + 空 `room_*` 字段（约 0.5 天），让 mod 读到明确的空值（具体呈现需真机确认）。
+
+## 十、实施状态（2.2.0 / feature/together）
+
+- **已完成**：`RoomCrypto`（CNG P-256、canonical JSON）、`RoomTransport`（ntfy 收发）、`RoomProtocol`（v=2 严格校验、v=1 大厅 listing）、`RoomSession`（成员/跟随/队列页/点歌审核/投票/设置/标题/聊天/重连/大厅）以及 Engine 的 `IRoomHost` 适配。聊天、上次房间和房主私钥均已落盘。
+- **互操作验证**：`tests/Verify.cs` 内嵌由真实 1.3.0 Python 代码生成的固定向量，验证 CNG identity、canonical JSON、签名、MAC、nonce 去重、presence 与大厅 listing；另有 2.5 s 位置外推和全部房间提示的双语断言。Full + Lite 构建与 Verify 全绿。
+- **未做真机联调**：ntfy.sh 实际往返、两个网易云账号的 VIP 行为、mod F7 页对 `room_*` 的渲染仍需按第七节所述方式确认；本次只做到协议与状态机的离线互操作。
+- **注意**：CNG 的 `ECDsaCng` 会释放传入的 `CngKey`，`RoomKey.Dispose()` 不能再释放一次，否则原生句柄双free 会让进程崩溃。
