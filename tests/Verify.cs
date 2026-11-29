@@ -686,9 +686,11 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo roomField = playerType?.GetField("_togetherRoom", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo hostField = playerType?.GetField("_hostOnly", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo barField = playerType?.GetField("_roomReconnectBar", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo chatField = playerType?.GetField("_roomChatInput", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo dockField = playerType?.GetField("_dock", BindingFlags.Instance | BindingFlags.NonPublic);
             if (playerType == null || stateType == null || roomType == null || memberType == null
                 || refresh == null || allowed == null || tabsField == null || idleField == null
-                || roomField == null || hostField == null || barField == null)
+                || roomField == null || hostField == null || barField == null || chatField == null || dockField == null)
             {
                 Fail("the TOGETHER tab is missing its page, its refresh or its room view");
                 return;
@@ -733,6 +735,19 @@ namespace Hd2Qd.HD2Music.Verify
                 || ((FrameworkElement)hostField.GetValue(view)).Visibility != Visibility.Visible)
             {
                 Fail("a host room does not show the room body and its host-only panel");
+                return;
+            }
+            // the transport floats over every page: reserving nothing puts the chat entry
+            // underneath it, where it is laid out but cannot be clicked
+            var chatInput = (FrameworkElement)chatField.GetValue(view);
+            var dock = (FrameworkElement)dockField.GetValue(view);
+            double chatBottom = chatInput.TransformToAncestor(view)
+                .Transform(new Point(0, chatInput.ActualHeight)).Y;
+            double dockTop = dock.TransformToAncestor(view).Transform(new Point(0, 0)).Y;
+            if (chatBottom >= dockTop)
+            {
+                Fail("the room chat entry is covered by the transport: chat bottom "
+                    + chatBottom.ToString("0.0") + " >= dock top " + dockTop.ToString("0.0"));
                 return;
             }
             // guest: the host-only rail must go away
@@ -795,7 +810,7 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
-            Pass("the TOGETHER tab: six pages, lobby when idle, host and guest rooms, reconnecting banner, 120-character chat cap, bilingual labels");
+            Pass("the TOGETHER tab: six pages, lobby when idle, host and guest rooms, reconnecting banner, 120-character chat cap, chat above the transport, bilingual labels");
         }
 
         static double OffsetOf(DependencyObject node)        {

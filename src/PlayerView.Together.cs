@@ -91,6 +91,11 @@ namespace Hd2Qd.HD2Music
         /// split button, create and refresh sit on one baseline.</summary>
         const double RoomBarHeight = 28.0;
 
+        /// <summary>The transport is a floating card in the same grid row as every page, so a
+        /// page has to reserve its own bottom space. Without this the chat entry lands under
+        /// the dock: it is laid out, but the player can never click it.</summary>
+        const double RoomDockReserve = 88.0;
+
         Grid BuildRoomIdle()
         {
             Grid page = new Grid();
@@ -114,9 +119,9 @@ namespace Hd2Qd.HD2Music
                 Style = Theme.S("Input"),
                 Tag = "粘贴 96 位邀请码",
                 ToolTip = "好友码是一串 96 位十六进制字符",
-                MaxWidth = 360.0,
+                Width = 360.0,
                 Margin = new Thickness(16.0, 0.0, 8.0, 0.0),
-                HorizontalAlignment = HorizontalAlignment.Left,
+                HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -138,11 +143,14 @@ namespace Hd2Qd.HD2Music
             Button create = new Button
             {
                 Content = "创建房间",
-                Style = Theme.S("Primary"),
+                Style = Theme.S("Ghost"),
+                Foreground = Theme.Yellow,
+                BorderBrush = Theme.Yellow,
                 Height = RoomBarHeight,
                 MinHeight = RoomBarHeight,
                 Padding = new Thickness(16.0, 0.0, 16.0, 0.0),
                 FontSize = 11.0,
+                FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0.0, 0.0, 8.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -306,7 +314,7 @@ namespace Hd2Qd.HD2Music
 
         Grid BuildRoomBody()
         {
-            Grid page = new Grid();
+            Grid page = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, RoomDockReserve) };
             page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14.0) });
             page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320.0) });
@@ -436,11 +444,13 @@ namespace Hd2Qd.HD2Music
         Grid BuildQueueHost()
         {
             Grid host = new Grid();
+            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 8.0), LastChildFill = false };
             head.Children.Add(SectionLabel("ROOM QUEUE"));
             StackPanel pager = new StackPanel { Orientation = Orientation.Horizontal };
-            pager.Children.Add(GhostButton("上一页", delegate { _engine.RoomAct("queue_page", "-24"); }));
-            pager.Children.Add(GhostButton("下一页", delegate { _engine.RoomAct("queue_page", "24"); }));
+            pager.Children.Add(RoomBarButton("上一页", delegate { _engine.RoomAct("queue_page", "-24"); }));
+            pager.Children.Add(RoomBarButton("下一页", delegate { _engine.RoomAct("queue_page", "24"); }));
             DockPanel.SetDock(pager, Dock.Right);
             head.Children.Add(pager);
             host.Children.Add(head);
@@ -449,9 +459,9 @@ namespace Hd2Qd.HD2Music
             {
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0.0),
-                ItemContainerStyle = Theme.S("Row"),
-                Margin = new Thickness(0.0, 22.0, 0.0, 0.0)
+                ItemContainerStyle = Theme.S("Row")
             };
+            Grid.SetRow(_roomQueueList, 1);
             host.Children.Add(_roomQueueList);
             return host;
         }
@@ -459,6 +469,9 @@ namespace Hd2Qd.HD2Music
         Grid BuildChatHost()
         {
             Grid host = new Grid();
+            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             DockPanel head = new DockPanel { LastChildFill = false };
             head.Children.Add(SectionLabel("房间聊天"));
             _roomChatCount = Mono("0/" + RoomChatLimit, 9.0, Theme.Muted);
@@ -471,17 +484,19 @@ namespace Hd2Qd.HD2Music
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0.0),
                 ItemContainerStyle = Theme.S("Row"),
-                Margin = new Thickness(0.0, 26.0, 0.0, 34.0)
+                Margin = new Thickness(0.0, 6.0, 0.0, 6.0)
             };
+            Grid.SetRow(_roomChatList, 1);
             host.Children.Add(_roomChatList);
 
-            Grid entry = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0.0, 4.0, 0.0, 0.0) };
+            Grid entry = new Grid();
             entry.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             entry.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             entry.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             _roomChatInput = new TextBox
             {
-                Height = 30.0,
+                Height = RoomBarHeight,
+                MinHeight = RoomBarHeight,
                 Style = Theme.S("Input"),
                 Tag = "说点什么，回车发送",
                 Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
@@ -495,13 +510,16 @@ namespace Hd2Qd.HD2Music
                 }
             };
             entry.Children.Add(_roomChatInput);
-            Button paste = GhostButton("粘贴", delegate { _engine.RoomAct("chat_clipboard"); });
+            Button paste = RoomBarButton("粘贴", delegate { _engine.RoomAct("chat_clipboard"); });
+            paste.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
             Grid.SetColumn(paste, 1);
             entry.Children.Add(paste);
-            _roomSend = GhostButton("发送", SendRoomChat);
-            _roomSend.Style = Theme.S("Primary");
+            _roomSend = RoomBarButton("发送", SendRoomChat);
+            _roomSend.Foreground = Theme.Yellow;
+            _roomSend.BorderBrush = Theme.Yellow;
             Grid.SetColumn(_roomSend, 2);
             entry.Children.Add(_roomSend);
+            Grid.SetRow(entry, 2);
             host.Children.Add(entry);
             UpdateRoomChatCount();
             return host;
@@ -598,9 +616,9 @@ namespace Hd2Qd.HD2Music
 
             StackPanel settings = new StackPanel();
             settings.Children.Add(SectionLabel("SETTINGS"));
-            _roomVoteTick = RoomToggle(settings, "投票跳歌", "vote_setting");
-            _roomRequestTick = RoomToggle(settings, "好友点歌", "request_setting");
-            _roomReviewTick = RoomToggle(settings, "点歌审核", "review_setting");
+            _roomVoteTick = RoomToggle(settings, "允许投票跳歌", "vote_setting");
+            _roomRequestTick = RoomToggle(settings, "允许好友点歌", "request_setting");
+            _roomReviewTick = RoomToggle(settings, "点歌需要审核", "review_setting");
             _roomPublicTick = RoomToggle(settings, "公开房间", "public");
             _roomPublicTick.ToolTip = "公开后其他玩家可以在大厅看到这个房间";
 

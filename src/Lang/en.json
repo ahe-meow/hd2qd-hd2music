@@ -411,5 +411,8 @@
   "TOGETHER / ROOM": "TOGETHER / ROOM",
   "ROOM QUEUE": "ROOM QUEUE",
   "ROOM": "ROOM",
-  "SUGGESTIONS": "SUGGESTIONS"
+  "SUGGESTIONS": "SUGGESTIONS",
+  "允许投票跳歌": "Allow skip votes",
+  "允许好友点歌": "Allow friend requests",
+  "点歌需要审核": "Requests need review"
 }
