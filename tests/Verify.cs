@@ -257,7 +257,7 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("embedded resource " + wanted + " is missing");
                 }
             }
-            Pass(names.Contains("ffmpeg.exe.lzma") ? "embedded ffmpeg.exe.lzma (full build)" : "lite build: system decoder or external ffmpeg");
+            Pass(names.Contains("ffmpeg.exe.lzma") ? "embedded ffmpeg.exe.lzma (Full build)" : "standard build: system decoder or external ffmpeg");
             using (Stream icon = asm.GetManifestResourceStream("app.ico"))
             {
                 if (icon == null || icon.Length < 6)
@@ -2682,7 +2682,7 @@ namespace Hd2Qd.HD2Music.Verify
             };
 
             // RoomSession persists "last room" under the fixed Util.Root, not the engine's
-            // test Root. Back it up so a Full run cannot poison the Lite run in build.bat.
+            // test Root. Back it up so a Full run cannot poison the standard run in build.bat.
             string lastRoomPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "HD2Phone", "ncm_room_last.json");
             byte[] savedLastRoom = File.Exists(lastRoomPath) ? File.ReadAllBytes(lastRoomPath) : null;
@@ -3698,7 +3698,7 @@ namespace Hd2Qd.HD2Music.Verify
         static void CheckFfmpeg(Assembly asm)        {
             if (!asm.GetManifestResourceNames().Contains("ffmpeg.exe.lzma"))
             {
-                Pass("lite build: no embedded ffmpeg to extract");
+                Pass("standard build: no embedded ffmpeg to extract");
                 return;
             }
             Type ffmpeg = asm.GetType("Hd2Qd.HD2Music.Ffmpeg");

@@ -15,7 +15,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>HD2QD.HD2Music</AssemblyName>
     <RootNamespace>Hd2Qd.HD2Music</RootNamespace>
-    <Version>2.3.5</Version>
+    <Version>2.3.6</Version>
     <Product>HD2QD HD2 Music</Product>
     <Company>ahe-meow</Company>
     <Copyright>MIT License</Copyright>
@@ -23,7 +23,7 @@
     <DebugType>none</DebugType>
     <PathMap>$(MSBuildProjectDirectory)\..=src</PathMap>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <!-- two flavours from one source: full carries FFmpeg, lite looks for the mod helper's copy -->
+    <!-- two flavours from one source: the default uses the system decoders, Full carries FFmpeg -->
     <EmbeddedFfmpeg Condition="'$(EmbeddedFfmpeg)' == ''">true</EmbeddedFfmpeg>
     <DefineConstants Condition="'$(EmbeddedFfmpeg)' == 'true'">$(DefineConstants);EMBEDDED_FFMPEG</DefineConstants>
   </PropertyGroup>

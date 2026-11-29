@@ -28,17 +28,23 @@ namespace Hd2Qd.HD2Music
         public static string Title(string lang)
         {
             string title = Words.Get(lang, "title");
-            return Ffmpeg.Embedded ? title : title + " Lite";
+            if (!Ffmpeg.Embedded)
+            {
+                return title;
+            }
+            return Words.IsChinese(lang) ? title + "（内置 FFmpeg）" : title + " (FFmpeg inside)";
         }
 
         public static string Summary(string lang)
         {
             string summary = Words.Get(lang, "summary");
-            if (Ffmpeg.Embedded)
+            if (!Ffmpeg.Embedded)
             {
                 return summary;
             }
-            return summary + (Words.IsChinese(lang) ? " 外置解码器版。" : " External decoder edition.");
+            return summary + (Words.IsChinese(lang)
+                ? " 内置 FFmpeg 6.1.1，首次使用时释放，无需系统解码器。"
+                : " FFmpeg 6.1.1 is embedded and written out on first use, so no system decoder is needed.");
         }
 
         /// <summary>Kind "window": the card's Open. In Quick Deploy 0.25.0 and later the player

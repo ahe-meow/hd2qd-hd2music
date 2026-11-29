@@ -1,9 +1,8 @@
-# Release workflow for HD2QD.HD2Music. Pushing a tag such as v2.3.5:
-#   1. builds both flavours on a runner GitHub hosts, with assembly version 2.3.5;
-#   2. builds both flavours with that version;
-#   3. has GitHub attest that the DLLs were built from that tag's commit (build provenance);
-#   4. publishes the release with both DLLs attached.
-# The community list's check requires step 3 for every version added after 2026-11-29 (see
+# Release workflow for HD2QD.HD2Music. Pushing a tag such as v2.3.6:
+#   1. builds both flavours on a runner GitHub hosts with that assembly version;
+#   2. has GitHub attest that the DLLs were built from that tag's commit (build provenance);
+#   3. publishes the release with both DLLs attached.
+# The community list's check requires step 2 for every version added after 2026-11-29 (see
 # pat-pat-patrick/hd2qd-plugins, README, Community plugins, Requirements 2). Do not upload a DLL
 # by hand afterwards: a file built anywhere else has no attestation.
 name: Release
@@ -32,26 +31,25 @@ jobs:
         shell: pwsh
         run: |
           $version = "$env:GITHUB_REF_NAME".TrimStart("v")
+          dotnet build src/HD2QD.HD2Music.csproj -c Release -p:EmbeddedFfmpeg=false `
+            -p:BaseIntermediateOutputPath=obj/default/ -p:Version=$version -o out/default
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           dotnet build src/HD2QD.HD2Music.csproj -c Release -p:EmbeddedFfmpeg=true `
             -p:BaseIntermediateOutputPath=obj/full/ -p:Version=$version -o out/full
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          dotnet build src/HD2QD.HD2Music.csproj -c Release -p:EmbeddedFfmpeg=false `
-            -p:BaseIntermediateOutputPath=obj/lite/ -p:Version=$version -o out/lite
-          if ($LASTEXITCODE -ne 0) { exit 1 }
           New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item out/full/HD2QD.HD2Music.dll out/HD2QD.HD2Music.dll
-          Copy-Item out/lite/HD2QD.HD2Music.dll out/HD2QD.HD2Music-Lite.dll
+          Copy-Item out/default/HD2QD.HD2Music.dll out/HD2QD.HD2Music.dll
+          Copy-Item out/full/HD2QD.HD2Music.dll out/HD2QD.HD2Music-Full.dll
 
       # build.bat runs tests/Verify.exe locally. Its off-screen WPF repaint checks are
-      # timing-sensitive on hosted runners (the quality-label check fails there twice),
-      # so they do not gate a release here.
+      # timing-sensitive on hosted runners, so they do not gate a release here.
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             out/HD2QD.HD2Music.dll
-            out/HD2QD.HD2Music-Lite.dll
+            out/HD2QD.HD2Music-Full.dll
 
       - name: Publish the release
         shell: pwsh
@@ -60,5 +58,5 @@ jobs:
         run: |
           $version = "$env:GITHUB_REF_NAME".TrimStart("v")
           gh release create "$env:GITHUB_REF_NAME" `
-            "out/HD2QD.HD2Music.dll" "out/HD2QD.HD2Music-Lite.dll" `
-            --verify-tag --title "HD2 音乐 $version — Full / Lite" --generate-notes
+            "out/HD2QD.HD2Music.dll" "out/HD2QD.HD2Music-Full.dll" `
+            --verify-tag --title "HD2 音乐 $version" --generate-notes
