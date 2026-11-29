@@ -109,6 +109,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckF7Bridge(asm);
             CheckQualityLive(asm);
             CheckQualityWithoutLoaded(asm);
+            CheckRoomNameUpdate(asm);
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
@@ -1358,6 +1359,44 @@ namespace Hd2Qd.HD2Music.Verify
                 if (saved == null) { if (File.Exists(qualityFile)) File.Delete(qualityFile); }
                 else File.WriteAllBytes(qualityFile, saved);
             }
+        }
+
+        /// <summary>The game pushes its own name with "together name". F7 reads the name from
+        /// room_member rows, so the already-published self row has to change with it; keeping
+        /// the default "HD2 Music" there makes the host look nameless in game.</summary>
+        static void CheckRoomNameUpdate(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type viewType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            object engine = engineOf(asm);
+            object session = engineType
+                .GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+            MethodInfo act = sessionType.GetMethod("Act", new[] { typeof(string), typeof(string) });
+            MethodInfo publish = sessionType.GetMethod("Publish");
+            // Drain the queued commands on this thread: the background worker can be stuck in
+            // an ntfy call, which would make a timing-based assertion flaky rather than tight.
+            MethodInfo drain = sessionType.GetMethod("DrainCommands", BindingFlags.Instance | BindingFlags.NonPublic);
+            object view = Activator.CreateInstance(viewType);
+            act.Invoke(session, new object[] { "create", null });
+            drain.Invoke(session, null);
+            publish.Invoke(session, new object[] { view });
+            var members = (System.Collections.IList)viewType.GetField("Members").GetValue(view);
+            if (members.Count == 0)
+            {
+                Fail("the room was never created, so the name has nowhere to go");
+                return;
+            }
+            act.Invoke(session, new object[] { "name", "6d6d6d7a71" }); // mmmzq
+            drain.Invoke(session, null);
+            publish.Invoke(session, new object[] { view });
+            string shown = (string)members[0].GetType().GetField("Name").GetValue(members[0]);
+            if (!string.Equals(shown, "mmmzq", StringComparison.Ordinal))
+            {
+                Fail("the game's name did not reach the room member row: shown=" + shown);
+                return;
+            }
+            Pass("game-pushed name replaces the default in the room member row");
         }
 
         /// <summary>Chat is persisted for reconnects, but one room's history must never show up

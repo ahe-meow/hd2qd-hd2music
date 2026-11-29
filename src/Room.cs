@@ -418,6 +418,14 @@ internal sealed class RoomSession : IDisposable
 			_host.Name = _name;
 			lock (_gate)
 			{
+				// F7 reads our name from room_member, not from the presence packet. The self
+				// row was built at Join with the default name, so rename it here too or the
+				// host still shows "HD2 Music" in game after the mod pushed its own name.
+				string self = _id == null ? "" : _id.Sender;
+				if (_members.TryGetValue(self, out RoomCue own))
+				{
+					own.Name = _name;
+				}
 				_sendAt = 0L;
 			}
 			break;
