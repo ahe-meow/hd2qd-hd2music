@@ -101,6 +101,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRoomStateMachine(asm);
             CheckRoomNickname(asm);
             CheckRoomChatIsolation(asm);
+            CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
             CheckStreamWatchdog(asm);
@@ -1030,6 +1031,91 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("quality label follows the real level after a click");
+        }
+
+        /// <summary>Drive the real 300 ms refresh path, not CycleQuality in isolation: the label
+        /// is rewritten by RefreshDock and again by I18n.Apply. This is the path the user sees.</summary>
+        static void CheckQualityRefresh(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            object engine = engineOf(asm);
+            string root = (string)engineType.GetField("Root").GetValue(engine);
+            object view = Activator.CreateInstance(playerType, engine);
+            var refresh = playerType.GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic);
+            var button = (System.Windows.Controls.Button)playerType
+                .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            var setQuality = engineType.GetMethod("SetQuality", BindingFlags.Public | BindingFlags.Instance);
+            var snapshot = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
+
+            // baseline: whatever the engine says, a plain refresh must show it
+            string baseline = (string)snapshot.Invoke(engine, null).GetType().GetField("Quality")
+                .GetValue(snapshot.Invoke(engine, null));
+                refresh.Invoke(view, null);
+                if (!string.Equals(button.Content as string, QualityLabel(baseline), StringComparison.Ordinal))
+                {
+                    Fail("the initial quality label does not match engine state: " + button.Content);
+                    return;
+                }
+
+            // change the real engine state, then refresh like the tick does
+            setQuality.Invoke(engine, new object[] { "lossless" });
+            string after = (string)snapshot.Invoke(engine, null).GetType().GetField("Quality")
+                .GetValue(snapshot.Invoke(engine, null));
+            refresh.Invoke(view, null);
+            if (!string.Equals(button.Content as string, QualityLabel(after), StringComparison.Ordinal))
+            {
+                Fail("refresh did not repaint the quality label from engine state: " + button.Content);
+                return;
+            }
+
+            // two real clicks through the full refresh path must advance then wrap
+            var cycle = playerType.GetMethod("CycleQuality", BindingFlags.Instance | BindingFlags.NonPublic);
+            cycle.Invoke(view, null);
+            string click1 = button.Content as string;
+            cycle.Invoke(view, null);
+            string click2 = button.Content as string;
+            if (click1 == click2 || string.IsNullOrEmpty(click1))
+            {
+                Fail("two real quality clicks did not advance the label: " + click1 + " -> " + click2);
+                return;
+            }
+
+            // The real-world case: the game's F7 or the helper changes ncm_quality.txt behind
+            // the plugin's back. When the plugin owns playback (locked_out=no) the label must
+            // still follow that external state on the next refresh.
+            string qualityFile = Path.Combine(root, "ncm_quality.txt");
+            byte[] savedQuality = File.Exists(qualityFile) ? File.ReadAllBytes(qualityFile) : null;
+            try
+            {
+                File.WriteAllText(qualityFile, "hires");
+                object stateObj = snapshot.Invoke(engine, null);
+                string seen = (string)stateObj.GetType().GetField("Quality").GetValue(stateObj);
+                refresh.Invoke(view, null);
+                if (seen != "hires" || !string.Equals(button.Content as string, "Hi-Res", StringComparison.Ordinal))
+                {
+                    Fail("the quality label did not follow an external state change: seen="
+                        + seen + " shown=" + button.Content);
+                }
+            }
+            finally
+            {
+                if (savedQuality == null) { if (File.Exists(qualityFile)) File.Delete(qualityFile); }
+                else File.WriteAllBytes(qualityFile, savedQuality);
+            }
+            Pass("quality label follows engine state, clicks and external ncm_quality.txt changes");
+        }
+
+        static string QualityLabel(string id)
+        {
+            switch (id)
+            {
+                case "higher": return "较高";
+                case "exhigh": return "极高";
+                case "lossless": return "无损";
+                case "hires": return "Hi-Res";
+                default: return "标准";
+            }
         }
 
         /// <summary>Chat is persisted for reconnects, but one room's history must never show up

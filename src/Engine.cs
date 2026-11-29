@@ -1554,6 +1554,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public UiState Snapshot()
 	{
+		// The game's F7 and the helper change ncm_quality.txt behind our back. While we own
+		// playback the cached _quality is otherwise only set by our own SetQuality, so the
+		// dock label goes stale. Mirror the file here, the same way MirrorHelper reads the
+		// state file when the helper owns playback.
+		if (!_lockedOut)
+		{
+			string external = ReadSetting("ncm_quality.txt", null);
+			if (external != null && Qualities.Contains(external))
+			{
+				lock (_lock)
+				{
+					_quality = external;
+				}
+			}
+		}
 		lock (_lock)
 		{
 			double num = ((Player != null) ? Player.Status.Pos : 0.0);
