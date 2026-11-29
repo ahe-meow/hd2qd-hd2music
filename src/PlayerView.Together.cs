@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace Hd2Qd.HD2Music
 {
@@ -85,34 +87,38 @@ namespace Hd2Qd.HD2Music
 
         // ------------------------------------------------------------------ idle
 
+        /// <summary>Every control on the lobby's single row is this tall, so the input, the
+        /// split button, create and refresh sit on one baseline.</summary>
+        const double RoomBarHeight = 28.0;
+
         Grid BuildRoomIdle()
         {
             Grid page = new Grid();
 
             Grid body = new Grid();
             body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
 
-            DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 12.0), LastChildFill = false };
+            Grid head = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 12.0) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             head.Children.Add(SectionLabel("TOGETHER / LOBBY"));
-            Button refresh = GhostButton("刷新", delegate { _engine.RoomAct("lobby"); });
-            DockPanel.SetDock(refresh, Dock.Right);
-            head.Children.Add(refresh);
-            body.Children.Add(head);
 
-            Grid joinBar = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 14.0) };
-            joinBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            joinBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            joinBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            joinBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             _roomInviteInput = new TextBox
             {
-                Height = 30.0,
+                Height = RoomBarHeight,
+                MinHeight = RoomBarHeight,
                 Style = Theme.S("Input"),
                 Tag = "粘贴 96 位邀请码",
                 ToolTip = "好友码是一串 96 位十六进制字符",
-                Margin = new Thickness(0.0, 0.0, 10.0, 0.0)
+                MaxWidth = 360.0,
+                Margin = new Thickness(16.0, 0.0, 8.0, 0.0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
             };
             _roomInviteInput.KeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -121,28 +127,33 @@ namespace Hd2Qd.HD2Music
                     _engine.RoomAct("join", _roomInviteInput.Text);
                 }
             };
-            joinBar.Children.Add(_roomInviteInput);
-            Button enter = GhostButton("加入房间", delegate { _engine.RoomAct("join", _roomInviteInput.Text); });
-            Grid.SetColumn(enter, 1);
-            joinBar.Children.Add(enter);
-            Button paste = GhostButton("粘贴并加入", delegate { _engine.RoomAct("join_clipboard"); });
-            Grid.SetColumn(paste, 2);
-            joinBar.Children.Add(paste);
+            Grid.SetColumn(_roomInviteInput, 1);
+            head.Children.Add(_roomInviteInput);
+
+            FrameworkElement join = BuildJoinButton();
+            join.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
+            Grid.SetColumn(join, 2);
+            head.Children.Add(join);
+
             Button create = new Button
             {
                 Content = "创建房间",
                 Style = Theme.S("Primary"),
-                Height = 30.0,
-                MinHeight = 30.0,
-                Padding = new Thickness(18.0, 0.0, 18.0, 0.0),
+                Height = RoomBarHeight,
+                MinHeight = RoomBarHeight,
+                Padding = new Thickness(16.0, 0.0, 16.0, 0.0),
                 FontSize = 11.0,
-                Margin = new Thickness(10.0, 0.0, 0.0, 0.0)
+                Margin = new Thickness(0.0, 0.0, 8.0, 0.0),
+                VerticalAlignment = VerticalAlignment.Center
             };
             create.Click += delegate { _engine.RoomAct("create"); };
             Grid.SetColumn(create, 3);
-            joinBar.Children.Add(create);
-            Grid.SetRow(joinBar, 1);
-            body.Children.Add(joinBar);
+            head.Children.Add(create);
+
+            Button refresh = RoomBarButton("刷新", delegate { _engine.RoomAct("lobby"); });
+            Grid.SetColumn(refresh, 4);
+            head.Children.Add(refresh);
+            body.Children.Add(head);
 
             _roomLobbyList = new ListBox
             {
@@ -194,12 +205,101 @@ namespace Hd2Qd.HD2Music
                 });
             }
             listHost.Children.Add(_roomLobbyEmpty);
-            Grid.SetRow(listHost, 2);
+            Grid.SetRow(listHost, 1);
             body.Children.Add(listHost);
 
             Border card = Theme.Card(body, 14);
             page.Children.Add(card);
             return page;
+        }
+
+        Button RoomBarButton(string text, Action action)
+        {
+            Button button = new Button
+            {
+                Content = text,
+                Style = Theme.S("Ghost"),
+                Height = RoomBarHeight,
+                MinHeight = RoomBarHeight,
+                Padding = new Thickness(12.0, 0.0, 12.0, 0.0),
+                FontSize = 11.0,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            button.Click += delegate
+            {
+                try
+                {
+                    action();
+                }
+                catch
+                {
+                }
+            };
+            return button;
+        }
+
+        /// <summary>One button, two ways in: the face joins with the pasted code, hovering
+        /// folds out the clipboard shortcut instead of spending a second button on the row.</summary>
+        FrameworkElement BuildJoinButton()
+        {
+            Grid group = new Grid { VerticalAlignment = VerticalAlignment.Center };
+            Button face = RoomBarButton("加入房间", delegate { _engine.RoomAct("join", _roomInviteInput.Text); });
+            StackPanel content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            content.Children.Add(new TextBlock
+            {
+                Text = "加入房间",
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            content.Children.Add(new TextBlock
+            {
+                Text = "▾",
+                FontSize = 9.0,
+                Margin = new Thickness(6.0, 1.0, 0.0, 0.0),
+                Foreground = Theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            face.Content = content;
+            group.Children.Add(face);
+
+            Button paste = RoomBarButton("粘贴并加入", delegate { _engine.RoomAct("join_clipboard"); });
+            paste.MinWidth = 128.0;
+            Border menu = Theme.Card(paste, 6);
+            Popup popup = new Popup
+            {
+                PlacementTarget = face,
+                Placement = PlacementMode.Bottom,
+                VerticalOffset = 4.0,
+                StaysOpen = true,
+                AllowsTransparency = true,
+                PopupAnimation = PopupAnimation.Fade,
+                Child = menu
+            };
+            // hover opens it; it closes only once the pointer has left both the face and the
+            // menu, so moving down into the menu does not dismiss it on the way
+            var closer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+            closer.Tick += delegate
+            {
+                if (!face.IsMouseOver && !menu.IsMouseOver)
+                {
+                    popup.IsOpen = false;
+                    closer.Stop();
+                }
+            };
+            face.MouseEnter += delegate
+            {
+                closer.Stop();
+                popup.IsOpen = true;
+            };
+            face.MouseLeave += delegate { closer.Start(); };
+            menu.MouseEnter += delegate { closer.Stop(); };
+            menu.MouseLeave += delegate { closer.Start(); };
+            face.Click += delegate { popup.IsOpen = false; };
+            paste.Click += delegate { popup.IsOpen = false; };
+            return group;
         }
 
         // ------------------------------------------------------------------ in a room
