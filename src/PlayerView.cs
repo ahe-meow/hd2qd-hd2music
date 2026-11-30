@@ -535,7 +535,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.4 · " + I18n.Text(Ffmpeg.Embedded ? "FULL" : "LITE"),
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.8",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2216,7 +2216,7 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(new TextBlock
             {
                 Text = "HD2QD.HD2Music " + typeof(Plugin).Assembly.GetName().Version.ToString(3) + " · "
-                    + I18n.Text(PcmSource.MfAvailable ? "系统解码器 Media Foundation" : (Ffmpeg.Embedded ? "内置解码器" : "外置解码器")) + " · MIT",
+                    + I18n.Text(PcmSource.MfAvailable ? "系统解码器 Media Foundation" : "外置解码器") + " · MIT",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -2587,8 +2587,7 @@ namespace Hd2Qd.HD2Music
             // MF is tried first; ffmpeg is only a fallback and only used when MF cannot open
             // the stream. Say which one is actually active, then label the ffmpeg row by its
             // real role instead of showing an MF value under a "FFmpeg" heading.
-            _decoderActive.Text = mf ? I18n.Text("系统 · Media Foundation")
-                : I18n.Text(Ffmpeg.Embedded ? "内置 FFmpeg" : "外置 FFmpeg");
+            _decoderActive.Text = mf ? I18n.Text("系统 · Media Foundation") : I18n.Text("外置 FFmpeg");
             _decoderActive.Foreground = decoderReady ? Theme.Ink : Theme.Yellow;
             _ffmpegLabel.Text = I18n.Text(mf ? "FFmpeg 备用" : "FFmpeg 必需");
             _ffmpeg.Text = string.IsNullOrEmpty(_engine.FfmpegPath)

@@ -257,7 +257,12 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("embedded resource " + wanted + " is missing");
                 }
             }
-            Pass(names.Contains("ffmpeg.exe.lzma") ? "embedded ffmpeg.exe.lzma (Full build)" : "standard build: system decoder or external ffmpeg");
+            if (names.Contains("ffmpeg.exe.lzma"))
+            {
+                Fail("an embedded ffmpeg.exe.lzma must not be shipped");
+                return;
+            }
+            Pass("no embedded ffmpeg resource: system decoder or external ffmpeg");
             using (Stream icon = asm.GetManifestResourceStream("app.ico"))
             {
                 if (icon == null || icon.Length < 6)
@@ -3695,10 +3700,11 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("queue edits renumber rows, and refuse to touch the playing one");
         }
 
-        static void CheckFfmpeg(Assembly asm)        {
-            if (!asm.GetManifestResourceNames().Contains("ffmpeg.exe.lzma"))
+        static void CheckFfmpeg(Assembly asm)
+        {
+            if (asm.GetManifestResourceNames().Contains("ffmpeg.exe.lzma"))
             {
-                Pass("standard build: no embedded ffmpeg to extract");
+                Fail("the plugin must not carry an embedded ffmpeg.exe");
                 return;
             }
             Type ffmpeg = asm.GetType("Hd2Qd.HD2Music.Ffmpeg");
@@ -3707,59 +3713,15 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Ffmpeg is missing");
                 return;
             }
-            MethodInfo extract = ffmpeg.GetMethod("ExtractTo", BindingFlags.NonPublic | BindingFlags.Static);
-            string sha = ffmpeg.GetField("Sha256", BindingFlags.NonPublic | BindingFlags.Static)?.GetRawConstantValue() as string;
-            if (extract == null || string.IsNullOrEmpty(sha))
+            foreach (string method in new[] { "ExtractTo", "Unpack", "DecoderType", "HashMatches" })
             {
-                Fail("Ffmpeg.ExtractTo or its SHA-256 is missing");
-                return;
-            }
-            string folder = Path.Combine(Path.GetTempPath(), "hd2qd-ffmpeg-verify-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            string target = Path.Combine(folder, "ffmpeg.exe");
-            try
-            {
-                extract.Invoke(null, new object[] { target });
-                var info = new FileInfo(target);
-                if (!info.Exists || info.Length < 50L * 1024 * 1024)
+                if (ffmpeg.GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static) != null)
                 {
-                    Fail("the embedded ffmpeg did not extract");
-                }
-                else
-                {
-                    string actual;
-                    using (var algorithm = System.Security.Cryptography.SHA256.Create())
-                    using (var stream = File.OpenRead(target))
-                    {
-                        actual = BitConverter.ToString(algorithm.ComputeHash(stream)).Replace("-", "");
-                    }
-                    if (!string.Equals(actual, sha, StringComparison.OrdinalIgnoreCase))
-                    {
-                        Fail("the extracted ffmpeg does not match the packed SHA-256");
-                    }
-                    else
-                    {
-                        Pass("embedded ffmpeg extracted to a temp folder: " + (info.Length / 1024 / 1024) + " MB, SHA-256 matches");
-                    }
+                    Fail("Ffmpeg still has extraction code: " + method);
+                    return;
                 }
             }
-            catch (Exception e)
-            {
-                Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
-                Fail("the embedded ffmpeg does not extract: " + inner.Message);
-            }
-            finally
-            {
-                try
-                {
-                    if (Directory.Exists(folder))
-                    {
-                        Directory.Delete(folder, true);
-                    }
-                }
-                catch
-                {
-                }
-            }
+            Pass("no embedded ffmpeg: system decoder with optional external ffmpeg");
         }
 
         static void BuildWindows(Assembly asm)

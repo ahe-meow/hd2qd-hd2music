@@ -72,26 +72,23 @@ mono, and yellow is the only accent — the manager's own board, not a stock WPF
 
 1. HD2 Mod Quick Deploy **0.25.0 or later** for the tab (plugin Api 2); 0.15.0–0.24.x still
    works, as a window of its own.
-2. Pick **one** of the two builds — never install both, they share the same state files and lock:
+2. One build: `HD2QD.HD2Music.dll` (~450 KB). Windows Media Foundation and WIC decode audio
+   and covers on Windows 10/11; no setup, and no decoder is written to disk. An external
+   `ffmpeg.exe` is optional, for older/N editions or formats MF cannot handle. There is no
+   bundled-FFmpeg build.
 
-   | File | Size | Decoder |
-   |---|---:|---|
-   | `HD2QD.HD2Music.dll` | ~450 KB | **Default**: Windows Media Foundation and WIC decode audio and covers on Windows 10/11; no setup. Choosing and loading an external `ffmpeg.exe` is optional, for older/N editions or formats MF cannot handle. |
-   | `HD2QD.HD2Music-Full.dll` | ~21 MB | **Full**: FFmpeg 6.1.1 is inside the DLL (LZMA-packed) and written out once on first use; works without system decoders. |
-
-3. **Plugins** page → **Add plugin…** → the chosen file (or drop it on the page).
+3. **Plugins** page → **Add plugin…** → that file (or drop it on the page).
 4. Deploy **HD2 Music** in Arsenal, start the game, then open **HD2 Music** on the Plugins page;
    it appears as a tab beside the manager, and a second Open shows that same tab.
 
-The default build writes no decoder: it downloads HTTP audio itself and lets Media Foundation
+The plugin writes no decoder: it downloads HTTP audio itself and lets Media Foundation
 decode it, with WIC handling covers, so the status strip reads `DECODER MF`. Choosing and loading
 an external `ffmpeg.exe` is optional — for older/N editions or formats MF cannot handle — via
 `HD2MUSIC_FFMPEG`, `ncm_ffmpeg.txt`, the plugin folder,
 `%LOCALAPPDATA%\HD2Phone`, the helper's `tools` folder, `PATH`, App Paths, or winget/scoop/
-chocolatey locations. Without one, that stream is skipped; the default build never falls back to
-Media Foundation's own URL reader, which cannot be cancelled on a stalled CDN. The secondary
-**Full** build carries FFmpeg 6.1.1: it extracts the 78.7 MB decoder next to the plugin, or into
-the settings folder if that is not writable, and checks its SHA-256. It needs no system decoder.
+chocolatey locations. Without one, that stream is skipped; the plugin never falls back to
+Media Foundation's own URL reader, which cannot be cancelled on a stalled CDN. No decoder is
+bundled or written out by the plugin.
 
 Playback needs the game: the player follows the mod's heartbeat, stops when the game exits, and
 writes the state the in-game player reads. Clicking a song while the game is not running does not
@@ -204,16 +201,16 @@ publishes the release. The community plugin list needs that attestation, so a DL
 Current output:
 
 ```
-  ok   assembly name HD2QD.HD2Music, version 2.3.6
+  ok   assembly name HD2QD.HD2Music, version 2.3.8
   ok   target framework .NETFramework,Version=v4.8
   ok   Api = 2 (a const the manager reads before running any code)
   ok   Kind = window
   ok   embedded Lang.en.json, Lang.zh-CN.json, Ui.xaml, app.ico, QRCoder.dll
-  ok   embedded ffmpeg.exe.lzma (Full build)
+  ok   no embedded ffmpeg resource: system decoder or external ffmpeg
   ok   references only .NET Framework assemblies (8)
   ok   QR encoder embedded (QRCoder, MIT): 29x29 matrix, no QRCoder.dll on disk
-  ok   embedded ffmpeg extracted to a temp folder: 78 MB, SHA-256 matches
-  ok   opens as a manager tab: "HD2 音乐（内置 FFmpeg）"
+  ok   no embedded ffmpeg: system decoder with optional external ffmpeg
+  ok   opens as a manager tab: "HD2 音乐"
   ok   a second Open shows the same tab, no second view
   ok   closing the tab runs the plugin's cleanup
   ok   player view built off-screen and laid out on #0C0E11
@@ -232,10 +229,9 @@ OK: all checks passed
 ```
 
 Runtime dependencies: .NET Framework 4.8 (part of Windows 10/11), `System.Web.Extensions`
-(part of the framework) and WPF. The QR encoder (QRCoder 1.4.3, MIT) is in both builds.
-The Full build also carries FFmpeg 6.1.1 essentials (GPLv3) and extracts it on first use; the
-default build uses the operating system's decoders on Windows 10/11 and treats `ffmpeg.exe` as an
-optional fallback. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+(part of the framework) and WPF. The QR encoder (QRCoder 1.4.3, MIT) is embedded. The plugin
+uses the operating system's decoders on Windows 10/11 and treats `ffmpeg.exe` as an optional
+external fallback; no decoder is bundled. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Licence and credits
 
@@ -270,10 +266,9 @@ MIT — see [LICENSE](LICENSE).
 - 原版作者：**127_MU@BiliBili**（[个人主页](https://space.bilibili.com/283469182)）。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，属非官方项目，不包含模组文件。
 - **游戏内显示歌词需要同作者的 HD2 Music Mod**，请到 [127_MU@BiliBili 个人主页](https://space.bilibili.com/283469182)获取；插件只写入该 Mod 读取的状态文件，没有 Mod 时管理器里仍能播放，但游戏内不会显示歌词。
 
-- 安装：管理器 0.25.0 以上 → 插件页 → 添加**其中一个**文件；以标签页打开，再次“打开”会回到同一页签。旧版 0.15.0–0.24.x 回退为独立窗口。
-  - `HD2QD.HD2Music.dll`：默认版，约 450 KB，Windows 10/11 使用系统 Media Foundation/WIC 解码；手动选择并载入外置 `ffmpeg.exe` 是**可选项**，用于旧版/N 版或特殊格式。
-  - `HD2QD.HD2Music-Full.dll`：副版本，约 21 MB，**内置 FFmpeg**（LZMA 压缩），首次使用自动释放，不依赖系统解码器。两个版本不要同时安装。
-- 默认版不会回退到不可取消的 MF URL reader；流没有 Content-Length 或内容类型不可用时，有外置 FFmpeg 则走 FFmpeg，否则跳过该曲。
+- 安装：管理器 0.25.0 以上 → 插件页 → 添加 `HD2QD.HD2Music.dll`（约 450 KB）；以标签页打开，再次“打开”会回到同一页签。旧版 0.15.0–0.24.x 回退为独立窗口。
+  - Windows 10/11 使用系统 Media Foundation/WIC 解码，**不释放任何执行文件**；手动选择并载入外置 `ffmpeg.exe` 是**可选项**，用于旧版/N 版或特殊格式。不再提供内置 FFmpeg 的版本。
+- 插件不会回退到不可取消的 MF URL reader；流没有 Content-Length 或内容类型不可用时，有外置 FFmpeg 则走 FFmpeg，否则跳过该曲。
 - 播放需要游戏运行：播放器跟随 MOD 心跳，游戏退出即停止。未启动游戏时点击歌曲不会出声，底部状态栏会变黄并提示“未启动游戏 · 启动游戏后即可播放”（点击后显示引擎的“请先进入游戏并启用新版播放器”）。
 - 播放列表在管理器重启后保留在 `ncm_queue.json`：只保存队列与选中行，不保存播放进度。账号切换、登录失效、退出登录或重新选择歌单会清除/替换它。
 - 插件与 Python 助手共用 `ncm_helper.lock`，同一时间只有一个解码。助手已在运行（F7 播放）时，
@@ -287,5 +282,6 @@ MIT — see [LICENSE](LICENSE).
 - 界面中英双语；设置页“语言”可选“跟随 HD2QD / 强制中文 / 强制 English”，选择保存在 `ncm_language.txt`；默认跟随管理器语言。
 - 插件页新增每日推荐、私人 FM、STOP、电台搜索、播客筛选；扫码需要安全验证时显示“打开官网”；歌词面板显示逐字高亮预览。
 
-构建：`build.bat`，先产出默认版 `release\HD2QD.HD2Music.dll`，再产出内置 FFmpeg 的副版本 `release\HD2QD.HD2Music-Full.dll`，并分别运行 `tests\Verify.exe` 检查契约、
-资源、依赖与窗口构造。
+构建：`build.bat` 产出 `release\HD2QD.HD2Music.dll`，并运行 `tests\Verify.exe` 检查契约、
+资源、依赖与窗口构造。发版由 `.github/workflows/release.yml` 完成：推 `v*` 标签后 GitHub
+Actions 构建、做 build provenance attestation 并发布单个 DLL。

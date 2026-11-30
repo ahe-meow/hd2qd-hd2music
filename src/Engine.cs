@@ -4783,7 +4783,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			list.Add("time=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
 			list.Add("version=" + typeof(Engine).Assembly.GetName().Version);
-			list.Add("edition=" + (Ffmpeg.Embedded ? "full" : "standard"));
+			list.Add("edition=standard");
 			list.Add("decoder=" + (PcmSource.MfAvailable ? "media-foundation" : "ffmpeg-only") + " last=" + PcmSource.LastDecoder);
 			list.Add("ffmpeg=" + FfmpegPath + " exists=" + (File.Exists(FfmpegPath) ? "yes" : "no"));
 			list.Add("state_file=" + Path.Combine(Root, "ncm_state.txt"));
