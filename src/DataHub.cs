@@ -30,8 +30,9 @@ sealed partial class DataHub
 
 		public string Digest;
 
-		// The signed manifest's unlock_digest: sha256(Unlock) must equal it. Imported rows
-		// pin it so a tampered pyd cannot install a header of its choosing.
+		// The helper manifest's unlock_digest: sha256(Unlock) must equal it. Imported rows
+		// pin it from the release ZIP the user explicitly chose; that selection is the trust
+		// anchor here — the manifest's own signature is not authenticated by this plugin.
 		public string UnlockDigest;
 
 		// Every build since 1.2.7 takes bytes 8..39 of data.dat as key material. The helper
@@ -42,7 +43,7 @@ sealed partial class DataHub
 		public string UnlockedDigest;
 	}
 
-	// stream_size and stream_digest, read out of each version's signed manifest
+	// stream_size and stream_digest, read from the helper manifest in each version's release ZIP
 	static readonly Payload[] Known =
 	{
 		new Payload
@@ -426,7 +427,7 @@ sealed partial class DataHub
 		}
 		foreach (string library in Libraries())
 		{
-			foreach (string folder in Sorted(library, "*HD2 Music*"))
+			foreach (string folder in Directories(library, "*HD2 Music*"))
 			{
 				string data = Path.Combine(folder, "data");
 				foreach (string path in Sorted(data, "*.patch_*.stream"))
@@ -536,6 +537,31 @@ sealed partial class DataHub
 		return files;
 	}
 
+	/// <summary>Same contract as Sorted, but for a folder pattern. Library mods are
+	/// directories named *HD2 Music*, so GetFiles can never find them.</summary>
+	static IEnumerable<string> Directories(string folder, string pattern)
+	{
+		string[] folders;
+		try
+		{
+			if (!Directory.Exists(folder))
+			{
+				return new string[0];
+			}
+			folders = Directory.GetDirectories(folder, pattern);
+		}
+		catch (IOException)
+		{
+			return new string[0];
+		}
+		catch (UnauthorizedAccessException)
+		{
+			return new string[0];
+		}
+		Array.Sort(folders, StringComparer.OrdinalIgnoreCase);
+		return folders;
+	}
+
 	/// <summary>
 	/// A deployed mod is a patch file in the game's data folder or in a *HD2 Music* library
 	/// folder. The plugin's own hd2_music_stream.bin cache is deliberately not a hit: having
@@ -549,7 +575,7 @@ sealed partial class DataHub
 		}
 		foreach (string library in Libraries())
 		{
-			foreach (string folder in Sorted(library, "*HD2 Music*"))
+			foreach (string folder in Directories(library, "*HD2 Music*"))
 			{
 				if (HasAny(Path.Combine(folder, "data"), "*.patch_*"))
 				{

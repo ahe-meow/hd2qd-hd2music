@@ -137,6 +137,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckVerificationUi(asm);
             CheckI18n(asm);
             CheckModStatusMapping(asm);
+            CheckModInstalledProbe(asm);
+            CheckModStatusVisual(asm);
             CheckQueuePersistence(asm);
             CheckUnplayableSkip(asm);
             CheckPlaybackTolerance(asm);
@@ -568,7 +570,7 @@ namespace Hd2Qd.HD2Music.Verify
             Array rows = hub.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array;
             if (rows == null || rows.Length < 2)
             {
-                Fail("DataHub must pin the signed payload of every shipping format");
+                Fail("DataHub must pin the payload of every shipping format");
                 return;
             }
             string sizes = "";
@@ -622,7 +624,7 @@ namespace Hd2Qd.HD2Music.Verify
             // Every shipping build swaps the whole body: new session, new size, new digest and
             // a new 32-byte unlock header. Without the row a deployed pack of that build gets
             // no reply at all and the mod's own UI never loads, which reads as "the plugin does
-            // nothing". The unlock header must also hash to the signed unlock_digest.
+            // nothing". The unlock header must also hash to the manifest's unlock_digest.
             var pinned = new[]
             {
                 new
@@ -672,7 +674,7 @@ namespace Hd2Qd.HD2Music.Verify
                         .Replace("-", "").ToLowerInvariant();
                     if (!Same(unlock, expect.UnlockDigest))
                     {
-                        Fail("DataHub's " + expect.Name + " unlock header does not hash to the signed unlock_digest");
+                        Fail("DataHub's " + expect.Name + " unlock header does not hash to the manifest unlock_digest");
                         return;
                     }
                     found = true;
@@ -3808,9 +3810,8 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 "MODVERSION ", "游戏未启动", "游戏启动中", "Mod未安装",
                 "Mod版本未知，点击导入发布文件",
-                "Mod版本未知，点击导入新版发布文件", "Mod版本未知，完整说明见诊断页",
-                "Mod版本—，游戏未启动",
-                "正在解压发布包…", "正在解密解锁头…", "正在校验签名…",
+                "Mod版本未知，完整说明见诊断页",
+                "正在解压发布包…", "正在解密解锁头…", "正在校验解锁头…",
                 "新版解锁头导入成功，握手已更新", "导入失败：文件不是有效的发布 ZIP",
                 "导入失败：解锁头校验未通过", "导入失败：发布包不含匹配的解锁数据",
                 "选择新版 HD2 Music 发布 ZIP", "发布 ZIP|*.zip",
@@ -3889,7 +3890,161 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
+            // The click guard and the mapping must share one literal, or a state can look
+            // clickable while the handler silently refuses to open the file dialog.
+            FieldInfo guard = player.GetField("UnknownModKey", BindingFlags.Static | BindingFlags.NonPublic);
+            object guardKey = guard?.GetRawConstantValue();
+            object unknownKey = keyOf.Invoke(null, new object[] { cases[5].State });
+            if (!string.Equals(guardKey as string, unknownKey as string, StringComparison.Ordinal))
+            {
+                Fail("the click guard key does not equal ModStatusKey's unknown result: guard=\""
+                    + guardKey + "\" key=\"" + unknownKey + "\"");
+                return;
+            }
             Pass("mod status maps importing / no game / no mod / starting / known / unknown to six distinct keys");
+        }
+
+        /// <summary>A library mod is a *HD2 Music* directory, never a file. Point the manager
+        /// config at a temp library and prove the disk probe sees the deployed patch there.</summary>
+        static void CheckModInstalledProbe(Assembly asm)
+        {
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            ConstructorInfo ctor = hub.GetConstructor(new[] { typeof(string), typeof(Func<int>) });
+            PropertyInfo installed = hub.GetProperty("ModInstalled");
+            MethodInfo directories = hub.GetMethod("Directories", BindingFlags.Static | BindingFlags.NonPublic);
+            if (ctor == null || installed == null || installed.PropertyType != typeof(bool) || directories == null)
+            {
+                Fail("DataHub.ModInstalled / Directories disk probe is missing");
+                return;
+            }
+            string config = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".hd2-mod-cli", "config.json");
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-modinstalled-" + Guid.NewGuid().ToString("N"));
+            string library = Path.Combine(root, "library");
+            Directory.CreateDirectory(library);
+            byte[] original = null;
+            try
+            {
+                string mod = Path.Combine(library, "HD2 Music - Arsenal");
+                Directory.CreateDirectory(Path.Combine(mod, "data"));
+                File.WriteAllText(Path.Combine(mod, "data", "9ba626afa44a3aa3.patch_0"), "patch");
+                // The regression: a GetFiles-based scan cannot return a directory, so this
+                // reflective assertion fails on the old code even with a real mod installed.
+                var found = (IEnumerable<string>)directories.Invoke(null, new object[] { library, "*HD2 Music*" });
+                if (found == null || !found.Any(p => string.Equals(p, mod, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("DataHub.Directories did not return the temp *HD2 Music* library folder");
+                    return;
+                }
+                original = File.Exists(config) ? File.ReadAllBytes(config) : null;
+                File.WriteAllText(config, "{\"library_folders\":[\"" + library.Replace("\\", "/") + "\"]}");
+                object live = ctor.Invoke(new object[] { root, (Func<int>)(() => 0) });
+                if (!(bool)installed.GetValue(live))
+                {
+                    Fail("DataHub.ModInstalled missed a *HD2 Music*/data/*.patch_* library mod");
+                    return;
+                }
+                Pass("DataHub.ModInstalled detects a library mod directory, not just a file match");
+            }
+            finally
+            {
+                if (original == null)
+                {
+                    try { File.Delete(config); } catch { }
+                }
+                else
+                {
+                    try { File.WriteAllBytes(config, original); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The painted attributes must come from the same key as the text, and the
+        /// CJK font bump from I18n.Apply must be undone by the FFMPEG font sync each refresh.</summary>
+        static void CheckModStatusVisual(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type theme = asm.GetType("Hd2Qd.HD2Music.Theme", true);
+            MethodInfo visualOf = player.GetMethod("ModStatusVisual", BindingFlags.Static | BindingFlags.NonPublic);
+            if (visualOf == null) { Fail("PlayerView.ModStatusVisual(UiState) is missing"); return; }
+            Brush yellow = (Brush)theme.GetProperty("Yellow", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            Brush muted = (Brush)theme.GetProperty("Muted", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            Func<string, bool, bool, bool, string, object> make = (stage, game, mod, beat, version) =>
+            {
+                object s = Activator.CreateInstance(stateType);
+                stateType.GetField("ModImportStage").SetValue(s, stage);
+                stateType.GetField("GameRunning").SetValue(s, game);
+                stateType.GetField("ModInstalled").SetValue(s, mod);
+                stateType.GetField("GameBeat").SetValue(s, beat);
+                stateType.GetField("ModVersion").SetValue(s, version);
+                return s;
+            };
+            var cases = new[]
+            {
+                new { Name = "importing", State = make("正在解压发布包…", false, false, false, ""), Yellow = true, Hand = false, Tip = false },
+                new { Name = "no game", State = make("", false, false, false, ""), Yellow = false, Hand = false, Tip = false },
+                new { Name = "no mod", State = make("", true, false, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "starting", State = make("", true, true, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "known", State = make("", true, true, true, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "unknown", State = make("", true, true, true, ""), Yellow = true, Hand = true, Tip = true }
+            };
+            foreach (var c in cases)
+            {
+                object visual = visualOf.Invoke(null, new object[] { c.State });
+                Type t = visual.GetType();
+                Brush paint = (Brush)t.GetField("Foreground").GetValue(visual);
+                object cursor = t.GetField("Cursor").GetValue(visual);
+                string tip = (string)t.GetField("ToolTipKey").GetValue(visual);
+                Color want = ((SolidColorBrush)(c.Yellow ? yellow : muted)).Color;
+                if (!(paint is SolidColorBrush solid) || solid.Color != want)
+                {
+                    Fail("ModStatusVisual " + c.Name + " used the wrong Theme token");
+                    return;
+                }
+                if (!object.Equals(cursor, c.Hand ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow))
+                {
+                    Fail("ModStatusVisual " + c.Name + " used the wrong cursor");
+                    return;
+                }
+                if ((tip != null) != c.Tip)
+                {
+                    Fail("ModStatusVisual " + c.Name + " used the wrong tooltip state");
+                    return;
+                }
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-modvisual-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                object engine = engineOf(asm);
+                asm.GetType("Hd2Qd.HD2Music.Engine", true).GetField("Root").SetValue(engine, root);
+                object view = Activator.CreateInstance(player,
+                    new object[] { engine, new Dictionary<string, object> { { "lang", "zh-CN" } } });
+                var window = new Window { Width = 1100.0, Height = 720.0, Content = (UserControl)view };
+                window.Show();
+                window.Hide();
+                player.GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(view, null);
+                var mod = (TextBlock)player.GetField("_statusModVersion", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                var ffmpeg = (TextBlock)player.GetField("_statusFfmpeg", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                if (!mod.Text.Any(ch => ch >= 0x4E00 && ch <= 0x9FFF))
+                {
+                    Fail("mod status text was not CJK in Chinese mode, so the font bump was never exercised");
+                    return;
+                }
+                if (mod.FontSize != ffmpeg.FontSize || !mod.FontWeight.Equals(ffmpeg.FontWeight))
+                {
+                    Fail("mod status font drifted from FFMPEG after I18n.Apply: " + mod.FontSize
+                        + "/" + mod.FontWeight + " vs " + ffmpeg.FontSize + "/" + ffmpeg.FontWeight);
+                    return;
+                }
+                Pass("mod status visuals use Theme tokens and keep FFMPEG font parity after an Apply pass");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         static void CheckQueuePersistence(Assembly asm)

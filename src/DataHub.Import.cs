@@ -12,10 +12,12 @@ using System.Threading.Tasks;
 namespace Hd2Qd.HD2Music;
 
 /// <summary>
-/// Import side of the Data Hub handshake. A release ZIP carries the helper's signed manifest
-/// and BUNDLED_UNLOCK inside _hd2runtime*.pyd; the game-side pack never carries that header.
-/// We extract it with the runtime shipped in the same ZIP, verify it against the manifest's
-/// unlock_digest, derive the delivered digest from the matching raw stream, and cache the row.
+/// Import side of the Data Hub handshake. A release ZIP carries the helper's manifest and
+/// BUNDLED_UNLOCK inside _hd2runtime*.pyd; the game-side pack never carries that header.
+/// We extract them with the runtime shipped in the same ZIP, check that sha256(BUNDLED_UNLOCK)
+/// equals the manifest's unlock_digest, derive the delivered digest from the matching raw
+/// stream, and cache the row. Both values come from the same pyd: the trust anchor is the
+/// release ZIP the user explicitly selected, not an authenticated manifest signature.
 /// </summary>
 sealed partial class DataHub
 {
@@ -279,11 +281,15 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			Report("导入失败：文件不是有效的发布 ZIP");
 			return false;
 		}
+		// Create the CTS before claiming the busy flag: once the flag is claimed the import
+		// is observable, and a CancelImport in that window must find a source to cancel.
+		CancellationTokenSource cts = new CancellationTokenSource();
 		if (Interlocked.CompareExchange(ref _importBusy, 1, 0) != 0)
 		{
+			cts.Dispose();
 			return false;
 		}
-		_importCts = new CancellationTokenSource();
+		_importCts = cts;
 		SetProgress("正在解压发布包…", 0);
 		CancellationToken token = _importCts.Token;
 		Task.Run(() => DoImport(zipPath, token));
@@ -354,7 +360,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			{
 				throw new InvalidDataException("probe returned an incomplete manifest");
 			}
-			SetProgress("正在校验签名…", 75);
+			SetProgress("正在校验解锁头…", 75);
 			Payload row = new Payload
 			{
 				Session = probe.session.ToLowerInvariant(),
@@ -380,7 +386,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			{
 				throw new InvalidDataException("delivered digest did not verify");
 			}
-			SetProgress("正在校验签名…", 95);
+			SetProgress("正在校验解锁头…", 95);
 			RegisterImported(row);
 			Util.AtomicWrite(Path.Combine(Util.Root, "hd2_music_stream.bin"), raw);
 			Report("新版解锁头导入成功，握手已更新");
