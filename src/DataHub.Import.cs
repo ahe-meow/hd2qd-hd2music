@@ -1,0 +1,614 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Hd2Qd.HD2Music;
+
+/// <summary>
+/// Import side of the Data Hub handshake. A release ZIP carries the helper's signed manifest
+/// and BUNDLED_UNLOCK inside _hd2runtime*.pyd; the game-side pack never carries that header.
+/// We extract it with the runtime shipped in the same ZIP, verify it against the manifest's
+/// unlock_digest, derive the delivered digest from the matching raw stream, and cache the row.
+/// </summary>
+sealed partial class DataHub
+{
+	sealed class StoredRow
+	{
+		public string Session { get; set; }
+		public string Version { get; set; }
+		public long Size { get; set; }
+		public string Digest { get; set; }
+		public string Unlock { get; set; }
+		public string UnlockDigest { get; set; }
+		public string UnlockedDigest { get; set; }
+	}
+
+	sealed class Store
+	{
+		public int V { get; set; }
+		public List<StoredRow> Rows { get; set; }
+	}
+
+	sealed class ProbeResult
+	{
+		public string session { get; set; }
+		public long size { get; set; }
+		public string digest { get; set; }
+		public string unlock_digest { get; set; }
+		public string unlock { get; set; }
+	}
+
+	static readonly object ImportedLock = new object();
+	static List<Payload> _imported;
+
+	const string StoreName = "hd2_music_unlocks.json";
+
+	const string ProbeScript = @"
+import base64, json, os, sys
+runtime = os.environ['HD2QD_RUNTIME']
+isolated = os.environ['HD2QD_ISOLATED']
+os.environ['LOCALAPPDATA'] = isolated
+os.makedirs(isolated, exist_ok=True)
+sys.path.insert(0, runtime)
+import _hd2runtime as h
+raw = h.SIGNED_PAYLOAD
+if isinstance(raw, str):
+    raw = raw.encode('ascii')
+if raw[:1] != b'{':
+    raw = base64.b64decode(raw)
+m = json.loads(raw)
+unlock = bytes(h.BUNDLED_UNLOCK)
+print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m['stream_digest'], 'unlock_digest': m['unlock_digest'], 'unlock': unlock.hex()}))
+";
+
+	CancellationTokenSource _importCts;
+
+	static string StorePath => Path.Combine(Util.Root, StoreName);
+
+	IEnumerable<Payload> Rows()
+	{
+		List<Payload> rows = new List<Payload>(Known);
+		lock (ImportedLock)
+		{
+			EnsureImported();
+			rows.AddRange(_imported);
+		}
+		return rows;
+	}
+
+	string ResolveVersion(string session)
+	{
+		foreach (Payload item in Rows())
+		{
+			if (string.Equals(item.Session, session, StringComparison.OrdinalIgnoreCase))
+			{
+				return item.Version ?? "";
+			}
+		}
+		return "";
+	}
+
+	void EnsureImported()
+	{
+		if (_imported != null)
+		{
+			return;
+		}
+		_imported = new List<Payload>();
+		string text = Util.ReadText(StorePath);
+		if (string.IsNullOrEmpty(text))
+		{
+			return;
+		}
+		try
+		{
+			Store store = Util.Parse<Store>(text);
+			if (store == null || store.Rows == null)
+			{
+				return;
+			}
+			foreach (StoredRow row in store.Rows)
+			{
+				Payload payload = FromStored(row);
+				if (payload == null || BuiltInSession(payload.Session) || Duplicate(payload))
+				{
+					continue;
+				}
+				_imported.Add(payload);
+			}
+		}
+		catch (Exception error)
+		{
+			Util.Log("unlock store: " + error.Message);
+		}
+	}
+
+	static bool BuiltInSession(string session)
+	{
+		foreach (Payload item in Known)
+		{
+			if (string.Equals(item.Session, session, StringComparison.OrdinalIgnoreCase))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool Duplicate(Payload row)
+	{
+		foreach (Payload item in _imported)
+		{
+			if (string.Equals(item.Session, row.Session, StringComparison.OrdinalIgnoreCase)
+				|| string.Equals(item.Digest, row.Digest, StringComparison.OrdinalIgnoreCase))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static Payload FromStored(StoredRow row)
+	{
+		if (row == null || !IsSession(row.Session) || !IsVersion(row.Version)
+			|| row.Size <= 0 || row.Size > MaxPayload || !IsHex64(row.Digest)
+			|| !IsHex64(row.UnlockDigest) || !IsHex64(row.UnlockedDigest)
+			|| string.IsNullOrEmpty(row.Unlock) || row.Unlock.Length != 64)
+		{
+			return null;
+		}
+		Payload payload = new Payload
+		{
+			Session = row.Session.ToLowerInvariant(),
+			Version = row.Version,
+			Size = row.Size,
+			Digest = row.Digest.ToLowerInvariant(),
+			UnlockDigest = row.UnlockDigest.ToLowerInvariant(),
+			UnlockedDigest = row.UnlockedDigest.ToLowerInvariant()
+		};
+		try
+		{
+			payload.Unlock = Hex(row.Unlock);
+		}
+		catch
+		{
+			return null;
+		}
+		return Valid(payload) ? payload : null;
+	}
+
+	static bool Valid(Payload row, bool requireDelivered = true)
+	{
+		return row != null && IsSession(row.Session) && IsVersion(row.Version)
+			&& row.Size > 0 && row.Size <= MaxPayload && IsHex64(row.Digest)
+			&& row.Unlock != null && row.Unlock.Length == 32 && IsHex64(row.UnlockDigest)
+			&& (!requireDelivered || IsHex64(row.UnlockedDigest))
+			&& string.Equals(Hash(row.Unlock), row.UnlockDigest, StringComparison.OrdinalIgnoreCase);
+	}
+
+	static bool IsSession(string value) => Regex.IsMatch(value ?? "", "^[0-9a-f]{24}$", RegexOptions.IgnoreCase);
+	static bool IsHex64(string value) => Regex.IsMatch(value ?? "", "^[0-9a-f]{64}$", RegexOptions.IgnoreCase);
+	static bool IsVersion(string value) => Regex.IsMatch(value ?? "", "^[0-9A-Za-z.\\-]{1,16}$");
+
+	static byte[] Hex(string text)
+	{
+		byte[] result = new byte[text.Length / 2];
+		for (int i = 0; i < result.Length; i++)
+		{
+			result[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
+		}
+		return result;
+	}
+
+	void SaveImported()
+	{
+		Store store = new Store { V = 1, Rows = new List<StoredRow>() };
+		foreach (Payload item in _imported)
+		{
+			store.Rows.Add(new StoredRow
+			{
+				Session = item.Session,
+				Version = item.Version,
+				Size = item.Size,
+				Digest = item.Digest,
+				Unlock = BitConverter.ToString(item.Unlock).Replace("-", "").ToLowerInvariant(),
+				UnlockDigest = item.UnlockDigest,
+				UnlockedDigest = item.UnlockedDigest
+			});
+		}
+		Util.AtomicWrite(StorePath, Util.Serialize(store));
+	}
+
+	void RegisterImported(Payload row)
+	{
+		lock (ImportedLock)
+		{
+			EnsureImported();
+			if (BuiltInSession(row.Session) || Duplicate(row))
+			{
+				return;
+			}
+			_imported.Add(row);
+			SaveImported();
+		}
+		lock (_stateLock)
+		{
+			if (string.Equals(_session, row.Session, StringComparison.OrdinalIgnoreCase))
+			{
+				_modVersion = row.Version;
+			}
+		}
+	}
+
+	void SetProgress(string stage, int percent)
+	{
+		lock (_stateLock)
+		{
+			_importStage = stage;
+			_importPercent = percent;
+		}
+	}
+
+	void Report(string localizedKey)
+	{
+		Action<string> callback = OnResult;
+		if (callback != null)
+		{
+			try
+			{
+				callback(localizedKey);
+			}
+			catch (Exception error)
+			{
+				Util.Log("import result callback: " + error.Message);
+			}
+		}
+	}
+
+	public bool ImportUnlock(string zipPath)
+	{
+		if (string.IsNullOrEmpty(zipPath) || !File.Exists(zipPath))
+		{
+			Report("导入失败：文件不是有效的发布 ZIP");
+			return false;
+		}
+		if (Interlocked.CompareExchange(ref _importBusy, 1, 0) != 0)
+		{
+			return false;
+		}
+		_importCts = new CancellationTokenSource();
+		SetProgress("正在解压发布包…", 0);
+		CancellationToken token = _importCts.Token;
+		Task.Run(() => DoImport(zipPath, token));
+		return true;
+	}
+
+	public void CancelImport()
+	{
+		CancellationTokenSource source = _importCts;
+		if (source != null)
+		{
+			try
+			{
+				source.Cancel();
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	void DoImport(string zipPath, CancellationToken token)
+	{
+		string temporary = Path.Combine(Path.GetTempPath(), "hd2qd-unlock-" + Guid.NewGuid().ToString("N"));
+		try
+		{
+			Directory.CreateDirectory(temporary);
+			ProbeResult probe;
+			string version;
+			using (ZipArchive zip = ZipFile.OpenRead(zipPath))
+			{
+				List<ZipArchiveEntry> entries = new List<ZipArchiveEntry>(zip.Entries);
+				ZipArchiveEntry python = entries.Find(entry => Normalize(entry.FullName).EndsWith("/runtime/python.exe", StringComparison.OrdinalIgnoreCase));
+				if (python == null)
+				{
+					throw new InvalidDataException("no helper runtime in release ZIP");
+				}
+				string runtimePrefix = Normalize(python.FullName);
+				runtimePrefix = runtimePrefix.Substring(0, runtimePrefix.Length - "python.exe".Length);
+				if (entries.Find(entry => Normalize(entry.FullName).StartsWith(runtimePrefix, StringComparison.OrdinalIgnoreCase)
+					&& Path.GetFileName(Normalize(entry.FullName)).StartsWith("_hd2runtime", StringComparison.OrdinalIgnoreCase)
+					&& Normalize(entry.FullName).EndsWith(".pyd", StringComparison.OrdinalIgnoreCase)) == null)
+				{
+					throw new InvalidDataException("no _hd2runtime pyd in release ZIP");
+				}
+				List<ZipArchiveEntry> runtimeEntries = entries.FindAll(entry =>
+					Normalize(entry.FullName).StartsWith(runtimePrefix, StringComparison.OrdinalIgnoreCase));
+				int done = 0;
+				foreach (ZipArchiveEntry entry in runtimeEntries)
+				{
+					if (token.IsCancellationRequested)
+					{
+						throw new OperationCanceledException();
+					}
+					SafeExtract(entry, temporary);
+					done++;
+					SetProgress("正在解压发布包…", 10 + (int)(50L * done / Math.Max(1, runtimeEntries.Count)));
+				}
+				string versionText = ReadEntry(entries, "ncm_update_version.txt");
+				version = IsVersion(versionText) ? versionText : "unknown";
+
+				SetProgress("正在解密解锁头…", 60);
+				probe = RunProbe(temporary, runtimePrefix, token);
+			}
+			if (probe == null || !IsSession(probe.session) || probe.size <= 0 || probe.size > MaxPayload
+				|| !IsHex64(probe.digest) || !IsHex64(probe.unlock_digest)
+				|| string.IsNullOrEmpty(probe.unlock) || probe.unlock.Length != 64)
+			{
+				throw new InvalidDataException("probe returned an incomplete manifest");
+			}
+			SetProgress("正在校验签名…", 75);
+			Payload row = new Payload
+			{
+				Session = probe.session.ToLowerInvariant(),
+				Version = version,
+				Size = probe.size,
+				Digest = probe.digest.ToLowerInvariant(),
+				UnlockDigest = probe.unlock_digest.ToLowerInvariant(),
+				Unlock = Hex(probe.unlock)
+			};
+			if (!Valid(row, false))
+			{
+				throw new InvalidDataException("unlock header did not verify");
+			}
+			byte[] raw = FindRawStream(zipPath, row);
+			if (raw == null)
+			{
+				throw new InvalidDataException("no matching raw stream");
+			}
+			byte[] delivered = (byte[])raw.Clone();
+			Buffer.BlockCopy(row.Unlock, 0, delivered, 8, row.Unlock.Length);
+			row.UnlockedDigest = Hash(delivered);
+			if (!Valid(row))
+			{
+				throw new InvalidDataException("delivered digest did not verify");
+			}
+			SetProgress("正在校验签名…", 95);
+			RegisterImported(row);
+			Util.AtomicWrite(Path.Combine(Util.Root, "hd2_music_stream.bin"), raw);
+			Report("新版解锁头导入成功，握手已更新");
+			Util.Log("imported unlock for " + row.Version + " session " + row.Session);
+		}
+		catch (OperationCanceledException)
+		{
+			Util.Log("import cancelled");
+		}
+		catch (Exception error)
+		{
+			Util.Log("import failed: " + error.GetType().Name + " " + error.Message);
+			string key = error is InvalidDataException && error.Message.IndexOf("unlock", StringComparison.OrdinalIgnoreCase) >= 0
+				? "导入失败：解锁头校验未通过"
+				: error.Message.IndexOf("ZIP", StringComparison.OrdinalIgnoreCase) >= 0
+					? "导入失败：文件不是有效的发布 ZIP"
+					: "导入失败：发布包不含匹配的解锁数据";
+			Report(key);
+		}
+		finally
+		{
+			SetProgress("", 0);
+			Interlocked.Exchange(ref _importBusy, 0);
+			CancellationTokenSource source = Interlocked.Exchange(ref _importCts, null);
+			if (source != null)
+			{
+				source.Dispose();
+			}
+			try
+			{
+				if (Directory.Exists(temporary))
+				{
+					Directory.Delete(temporary, true);
+				}
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	static ZipArchiveEntry FindEntry(IEnumerable<ZipArchiveEntry> entries, Func<ZipArchiveEntry, bool> predicate)
+	{
+		foreach (ZipArchiveEntry entry in entries)
+		{
+			if (predicate(entry))
+			{
+				return entry;
+			}
+		}
+		return null;
+	}
+
+	static string Normalize(string name)
+	{
+		return (name ?? "").Replace('\\', '/');
+	}
+
+	static void SafeExtract(ZipArchiveEntry entry, string temporary)
+	{
+		string name = Normalize(entry.FullName);
+		if (name.Length == 0 || name.StartsWith("/", StringComparison.Ordinal)
+			|| Regex.IsMatch(name, "^[A-Za-z]:") || name.EndsWith("/", StringComparison.Ordinal))
+		{
+			return;
+		}
+		foreach (string part in name.Split('/'))
+		{
+			if (part == ".." || part == ".")
+			{
+				return;
+			}
+		}
+		string root = Path.GetFullPath(temporary) + Path.DirectorySeparatorChar;
+		string target = Path.GetFullPath(Path.Combine(temporary, name.Replace('/', Path.DirectorySeparatorChar)));
+		if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+		{
+			return;
+		}
+		Directory.CreateDirectory(Path.GetDirectoryName(target));
+		entry.ExtractToFile(target, true);
+	}
+
+	static string ReadEntry(List<ZipArchiveEntry> entries, string suffix)
+	{
+		ZipArchiveEntry entry = entries.Find(item => Normalize(item.FullName).EndsWith("/" + suffix, StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(Normalize(item.FullName), suffix, StringComparison.OrdinalIgnoreCase));
+		if (entry == null)
+		{
+			return null;
+		}
+		using (StreamReader reader = new StreamReader(entry.Open(), Encoding.UTF8))
+		{
+			return reader.ReadToEnd().Trim();
+		}
+	}
+
+	ProbeResult RunProbe(string temporary, string runtimePrefix, CancellationToken token)
+	{
+		string runtime = Path.GetFullPath(Path.Combine(temporary, runtimePrefix.Replace('/', Path.DirectorySeparatorChar)));
+		string executable = Path.Combine(runtime, "python.exe");
+		if (!File.Exists(executable))
+		{
+			throw new InvalidDataException("helper python.exe missing");
+		}
+		string isolated = Path.Combine(temporary, "isolated");
+		Directory.CreateDirectory(isolated);
+		string script = Path.Combine(temporary, "hd2qd_probe.py");
+		Util.AtomicWrite(script, ProbeScript);
+
+		ProcessStartInfo start = new ProcessStartInfo(executable)
+		{
+			UseShellExecute = false,
+			CreateNoWindow = true,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true,
+			WorkingDirectory = runtime,
+			Arguments = "-I -B \"" + script + "\""
+		};
+		start.EnvironmentVariables["HD2QD_RUNTIME"] = runtime;
+		start.EnvironmentVariables["HD2QD_ISOLATED"] = isolated;
+		using (Process process = new Process { StartInfo = start })
+		{
+			StringBuilder errors = new StringBuilder();
+			process.ErrorDataReceived += (sender, args) =>
+			{
+				if (errors.Length < 2048 && args.Data != null)
+				{
+					errors.AppendLine(args.Data);
+				}
+			};
+			process.Start();
+			process.BeginErrorReadLine();
+			DateTime deadline = DateTime.UtcNow.AddSeconds(15.0);
+			while (!process.HasExited)
+			{
+				if (token.IsCancellationRequested || DateTime.UtcNow >= deadline)
+				{
+					try
+					{
+						process.Kill();
+					}
+					catch
+					{
+					}
+					break;
+				}
+				process.WaitForExit(200);
+			}
+			string output = process.StandardOutput.ReadToEnd();
+			if (errors.Length > 0)
+			{
+				Util.Log("probe stderr: " + errors.ToString().Replace("\n", " ").Substring(0, Math.Min(400, errors.Length)));
+			}
+			foreach (string line in output.Split('\n'))
+			{
+				string text = line.Trim();
+				if (text.StartsWith("{", StringComparison.Ordinal))
+				{
+					return Util.Parse<ProbeResult>(text);
+				}
+			}
+			return null;
+		}
+	}
+
+	byte[] FindRawStream(string zipPath, Payload row)
+	{
+		try
+		{
+			using (ZipArchive outer = ZipFile.OpenRead(zipPath))
+			{
+				ZipArchiveEntry inner = FindEntry(outer.Entries, entry =>
+					Normalize(entry.FullName).EndsWith("HD2 Music - Arsenal.zip", StringComparison.OrdinalIgnoreCase));
+				if (inner != null)
+				{
+					using (Stream stream = inner.Open())
+					using (ZipArchive archive = new ZipArchive(stream, ZipArchiveMode.Read))
+					{
+						foreach (ZipArchiveEntry entry in archive.Entries)
+						{
+							if (!Normalize(entry.FullName).EndsWith(".patch_0.stream", StringComparison.OrdinalIgnoreCase)
+								|| entry.Length != row.Size)
+							{
+								continue;
+							}
+							byte[] candidate = ReadAll(entry.Open());
+							if (candidate.Length == row.Size && string.Equals(Hash(candidate), row.Digest, StringComparison.OrdinalIgnoreCase))
+							{
+								return candidate;
+							}
+						}
+					}
+				}
+			}
+		}
+		catch (Exception error)
+		{
+			Util.Log("import inner archive: " + error.Message);
+		}
+		foreach (string path in Candidates())
+		{
+			try
+			{
+				FileInfo info = new FileInfo(path);
+				if (!info.Exists || info.Length != row.Size)
+				{
+					continue;
+				}
+				byte[] candidate = File.ReadAllBytes(path);
+				if (string.Equals(Hash(candidate), row.Digest, StringComparison.OrdinalIgnoreCase))
+				{
+					return candidate;
+				}
+			}
+			catch
+			{
+			}
+		}
+		return null;
+	}
+
+	static byte[] ReadAll(Stream stream)
+	{
+		using (MemoryStream buffer = new MemoryStream())
+		{
+			stream.CopyTo(buffer);
+			return buffer.ToArray();
+		}
+	}
+}

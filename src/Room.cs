@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -32,6 +34,121 @@ internal sealed class RoomCue
 	public bool Enabled;
 	public long Count;
 	public long Needed;
+	public string Invitation = "";
+	public string RoomTitle = "";
+	public string Order = "order";
+	public string Identity = "";
+	public List<string> Tracks = new List<string>();
+}
+
+/// <summary>A background long-lived ntfy read. The room worker keeps polling as a fallback:
+/// when this feed is ready, those polls stop, so commands and presence no longer wait for the
+/// relay's 12 s poll interval. A cursor keeps restarts from replaying the same history.</summary>
+internal sealed class RoomFeed : IDisposable
+{
+	readonly string _url;
+	readonly Func<string, long, RoomPacket> _accept;
+	readonly Thread _thread;
+	readonly Queue<RoomPacket> _events = new Queue<RoomPacket>();
+	readonly object _gate = new object();
+	volatile bool _stop;
+	volatile bool _ready;
+	long _cursor;
+	long _quietUntil;
+	int _backoff = 6000;
+
+	public RoomFeed(string url, Func<string, long, RoomPacket> accept)
+	{
+		_url = url;
+		_accept = accept;
+		_thread = new Thread(Run) { IsBackground = true, Name = "hd2music-room-feed" };
+		_thread.Start();
+	}
+
+	public bool Ready => _ready;
+
+	public long QuietUntil => _quietUntil;
+
+	public RoomPacket[] Drain()
+	{
+		lock (_gate)
+		{
+			RoomPacket[] result = _events.ToArray();
+			_events.Clear();
+			return result.OrderBy(x => x.Time).ToArray();
+		}
+	}
+
+	public void Run()
+	{
+		while (!_stop)
+		{
+			long now = Wall();
+			if (now < _quietUntil)
+			{
+				Thread.Sleep((int)Math.Min(1000, _quietUntil - now));
+				continue;
+			}
+			string since = _cursor > 0 ? Math.Max(_cursor - 2000, now - 270000).ToString(CultureInfo.InvariantCulture) : "270s";
+			try
+			{
+				RoomTransport.Stream(_url, since, line =>
+				{
+					Dictionary<string, object> envelope = RoomJson.Parse(line);
+					if (envelope == null)
+					{
+						return;
+					}
+					string kind = RoomJson.Str(envelope["event"]);
+					if (kind == "open" || kind == "keepalive" || kind == "message")
+					{
+						_ready = true;
+						_backoff = 6000;
+					}
+					if (kind != "message" || !envelope.TryGetValue("message", out object body) || !(body is string text))
+					{
+						return;
+					}
+					long at = Wall();
+					RoomPacket packet = _accept(text, at);
+					if (packet == null)
+					{
+						return;
+					}
+					long relayTime = RoomJson.Long(envelope["time"]);
+					if (relayTime >= at - 270000 && relayTime <= at + 4000)
+					{
+						_cursor = Math.Max(_cursor, relayTime);
+					}
+					lock (_gate)
+					{
+						_events.Enqueue(packet);
+						while (_events.Count > 128)
+						{
+							_events.Dequeue();
+						}
+					}
+				});
+			}
+			catch (Exception)
+			{
+				_ready = false;
+				long delay = _backoff;
+				_backoff = Math.Min(60000, _backoff * 2);
+				_quietUntil = Wall() + delay;
+			}
+		}
+	}
+
+	static long Wall()
+	{
+		return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+	}
+
+	public void Dispose()
+	{
+		_stop = true;
+	}
 }
 
 /// <summary>One page of the host's queue, as the wire sees it.</summary>
@@ -80,6 +197,7 @@ internal sealed class RoomSession : IDisposable
 	readonly Dictionary<string, RoomCue> _suggestions = new Dictionary<string, RoomCue>(StringComparer.Ordinal);
 	readonly Dictionary<string, string> _sentSuggestions = new Dictionary<string, string>(StringComparer.Ordinal);
 	readonly Dictionary<string, long> _chatSenders = new Dictionary<string, long>(StringComparer.Ordinal);
+	readonly Dictionary<string, RoomCue> _successors = new Dictionary<string, RoomCue>(StringComparer.Ordinal);
 	readonly HashSet<string> _votes = new HashSet<string>(StringComparer.Ordinal);
 	readonly List<RoomChatLine> _chat = new List<RoomChatLine>();
 	readonly List<RoomListing> _lobby = new List<RoomListing>();
@@ -89,6 +207,7 @@ internal sealed class RoomSession : IDisposable
 	volatile bool _stop;
 	RoomIdentity _id;
 	RoomPacket _checks;
+	RoomFeed _feed;
 	string _notice = "";
 	string _name = "";
 	string _title = "";
@@ -111,6 +230,8 @@ internal sealed class RoomSession : IDisposable
 	RoomCue _current;
 	RoomCue _pending;
 	RoomCue _followed;
+	RoomCue _lastPlay;
+	string _handoffFollow = "";
 	RoomCue _pageReply;
 	RoomQueuePage _queue;
 	RoomQueuePage _queueSent;
@@ -143,7 +264,11 @@ internal sealed class RoomSession : IDisposable
 	static Func<List<string>> _lobbyPollHook;
 	Task<List<string>> _lobbyJob;
 	string _lobbyJobKind;
+	Task _lobbyWrite;
 	int _lobbyRetries;
+	long _lobbyUpdatedAt;
+	Dictionary<string, RoomListing> _lobbyNewest = new Dictionary<string, RoomListing>(StringComparer.Ordinal);
+	static bool _feedDisabled;
 
 	public RoomSession(IRoomHost host)
 	{
@@ -186,9 +311,27 @@ internal sealed class RoomSession : IDisposable
 		return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 	}
 
+	/// <summary>ntfy 429 replies carry a Retry-After in seconds; honour it up to five minutes so
+	/// the relay can shed load instead of being hammered by a fixed retry.</summary>
+	static long RetryDelay(Exception error, long fallback)
+	{
+		if (error is WebException web && web.Response is HttpWebResponse response && (int)response.StatusCode == 429)
+		{
+			string header = response.Headers["Retry-After"];
+			if (!string.IsNullOrEmpty(header) && header.Length <= 6 && header.All(char.IsDigit)
+				&& int.TryParse(header, out int seconds))
+			{
+				return Math.Max(fallback, Math.Min(300000L, seconds * 1000L));
+			}
+			return Math.Max(30000L, fallback);
+		}
+		return fallback;
+	}
+
 	public void Dispose()
 	{
 		_stop = true;
+		_feed?.Dispose();
 		Thread worker = _worker;
 		if (worker != null && worker.IsAlive && worker != Thread.CurrentThread)
 		{
@@ -652,6 +795,13 @@ internal sealed class RoomSession : IDisposable
 
 	void Join(string invitation, bool host)
 	{
+		JoinHandoff(invitation, host, null);
+	}
+
+	/// <summary>A handoff reuses the departing host's signing key and shared secret: same room,
+	/// new host. A normal create/join generates fresh ones as before.</summary>
+	void JoinHandoff(string invitation, bool host, RoomIdentity successor)
+	{
 		RoomIdentity previous;
 		lock (_gate)
 		{
@@ -659,21 +809,36 @@ internal sealed class RoomSession : IDisposable
 			_id = null;
 		}
 		previous?.Dispose();
-		RoomIdentity next;
-		try
+		RoomFeed oldFeed;
+		lock (_gate)
 		{
-			next = host ? new RoomIdentity(true) : new RoomIdentity(false, invitation);
+			oldFeed = _feed;
+			_feed = null;
 		}
-		catch (Exception)
+		oldFeed?.Dispose();
+		RoomIdentity next;
+		if (successor != null)
 		{
-			Notice("邀请码无效，请让主持人用同版本重新创建房间");
-			return;
+			next = successor;
+		}
+		else
+		{
+			try
+			{
+				next = host ? new RoomIdentity(true) : new RoomIdentity(false, invitation);
+			}
+			catch (Exception)
+			{
+				Notice("邀请码无效，请让主持人用同版本重新创建房间");
+				return;
+			}
 		}
 		lock (_gate)
 		{
 			_id = next;
 			_checks = new RoomPacket(null);
 			_members.Clear();
+			_successors.Clear();
 			_suggestions.Clear();
 			_sentSuggestions.Clear();
 			_chat.Clear();
@@ -682,6 +847,8 @@ internal sealed class RoomSession : IDisposable
 			_votes.Clear();
 			_outbox.Clear();
 			_current = _pending = _followed = null;
+			_lastPlay = null;
+				_handoffFollow = "";
 			_pageReply = null;
 			_queue = null;
 			_queueSent = null;
@@ -711,7 +878,25 @@ internal sealed class RoomSession : IDisposable
 			SaveHostKey(host, next);
 		}
 		EnsureWorker();
+		if (!_feedDisabled)
+		{
+			RoomPacket checks = _checks;
+			RoomIdentity joined = next;
+			RoomFeed feed = new RoomFeed(next.Url, (payload, at) => checks.Accept(payload, joined, at));
+			lock (_gate)
+			{
+				_feed = _id == next ? feed : null;
+			}
+			if (_feed != feed)
+			{
+				feed.Dispose();
+			}
+		}
 		Notice(_notice);
+		if (!host && successor == null && !string.IsNullOrEmpty(invitation))
+		{
+			Enqueue("handoff_ready", null);
+		}
 	}
 
 	RoomCue Own(RoomIdentity id, string role)
@@ -727,34 +912,114 @@ internal sealed class RoomSession : IDisposable
 
 	void Leave()
 	{
+		LeaveRoom("", true);
+	}
+
+	/// <summary>With a ready successor the departing host hands the whole room over: the same
+	/// signing key, queue, settings and playback position move to the new host. With nobody ready
+	/// the old semantics stay — an ordinary leave and a room that dies with its host.</summary>
+	void LeaveRoom(string notice, bool notify)
+	{
 		RoomIdentity id;
+		string departure = null;
+		RoomFeed feed;
 		lock (_gate)
 		{
 			id = _id;
+			feed = _feed;
+			_feed = null;
+			if (id != null && id.Host && notify)
+			{
+				Dictionary<string, object> payload = HandoffPayload(id);
+				departure = payload != null
+					? RoomPacket.Packet(id, "handoff", _name, "host", payload)
+					: RoomPacket.Packet(id, "leave", _name, "host");
+			}
+			else if (id != null && notify)
+			{
+				departure = RoomPacket.Packet(id, "leave", _name, "guest");
+			}
 			_id = null;
 		}
 		if (id != null)
 		{
 			try
 			{
-				RoomTransport.Send(id.Url, RoomPacket.Packet(id, "leave", _name, id.Host ? "host" : "guest"));
+				if (departure != null)
+				{
+					RoomTransport.Send(id.Url, departure);
+				}
 			}
 			catch
 			{
 			}
 			id.Dispose();
 		}
+		feed?.Dispose();
 		lock (_gate)
 		{
 			_members.Clear();
+			_successors.Clear();
 			_current = _pending = _followed = null;
+			_lastPlay = null;
+				_handoffFollow = "";
 			_queue = _page = null;
 			_pageRequest = null;
 			_lobbyState = "idle";
 			_listed = false;
-			_notice = "已离开房间";
+			_notice = string.IsNullOrEmpty(notice) ? "已离开房间" : notice;
 		}
-		Notice("已离开房间");
+		Notice(_notice);
+	}
+
+	Dictionary<string, object> HandoffPayload(RoomIdentity id)
+	{
+		long now = Wall();
+		KeyValuePair<string, RoomCue>? best = null;
+		foreach (var pair in _successors)
+		{
+			long window = _members.ContainsKey(pair.Key) ? 145000L : 15000L;
+			if (now - pair.Value.TimeMs > window)
+			{
+				continue;
+			}
+			if (best == null || pair.Value.TimeMs < best.Value.Value.TimeMs
+				|| (pair.Value.TimeMs == best.Value.Value.TimeMs && string.CompareOrdinal(pair.Key, best.Value.Key) < 0))
+			{
+				best = pair;
+			}
+		}
+		if (best == null)
+		{
+			return null;
+		}
+		RoomCue cue = _lastPlay;
+		string song = cue == null ? "" : cue.Song;
+		RoomQueuePage page = _host.Queue(1, RoomPacket.HandoffQueueLimit);
+		List<string> tracks = page == null ? new List<string>() : page.Rows.ToList();
+		if (song.Length > 0 && !tracks.Contains(song))
+		{
+			tracks.Insert(0, song);
+		}
+		if (tracks.Count > RoomPacket.HandoffQueueLimit)
+		{
+			tracks.RemoveRange(RoomPacket.HandoffQueueLimit, tracks.Count - RoomPacket.HandoffQueueLimit);
+		}
+		byte[] shared = new byte[16];
+		using (var random = RandomNumberGenerator.Create())
+		{
+			random.GetBytes(shared);
+		}
+		return new Dictionary<string, object>
+		{
+			{ "invitation", RoomHex.Lower(shared) + best.Value.Value.Identity },
+			{ "room_title", _title }, { "listed", _listed }, { "requests", _requests },
+			{ "review", _review }, { "voting", _voting }, { "song", song },
+			{ "position_ms", cue == null ? 0L : Math.Max(0L, Math.Min(86400000L, cue.PositionMs)) },
+			{ "playing", cue != null && cue.Playing },
+			{ "track_title", cue == null ? "" : cue.Title }, { "artist", cue == null ? "" : cue.Artist },
+			{ "tracks", tracks.ToArray() }, { "order", page == null ? "order" : page.Order }
+		};
 	}
 
 	void Rejoin()
@@ -1173,7 +1438,30 @@ internal sealed class RoomSession : IDisposable
 			}
 		}
 
-		Poll(id, mono);
+		RoomFeed feed;
+		lock (_gate)
+		{
+			feed = _feed;
+		}
+		bool live = feed != null && feed.Ready;
+		if (feed != null)
+		{
+			foreach (RoomPacket packet in feed.Drain())
+			{
+				try
+				{
+					Accept(id, packet, mono, Wall());
+				}
+				catch (Exception e)
+				{
+					Util.Log("room feed receive error: " + e.Message);
+				}
+			}
+		}
+		if (!live)
+		{
+			Poll(id, mono);
+		}
 		StepPages(id, mono, wall);
 		SendOutbox(mono, wall);
 		PublishRoom(mono, wall);
@@ -1183,9 +1471,14 @@ internal sealed class RoomSession : IDisposable
 	void Poll(RoomIdentity id, long mono)
 	{
 		bool due;
+		long quiet;
+		RoomFeed feed;
 		lock (_gate)
 		{
-			due = mono >= _pollAt && _id == id;
+			feed = _feed;
+			quiet = feed == null ? 0L : feed.QuietUntil;
+			due = mono >= _pollAt && _id == id
+				&& !(feed != null && feed.Ready && mono < quiet);
 		}
 		if (!due)
 		{
@@ -1206,7 +1499,7 @@ internal sealed class RoomSession : IDisposable
 					_reconnecting = true;
 					_notice = "房间正在重连…";
 				}
-				_pollAt = mono + 6000L;
+				_pollAt = mono + RetryDelay(e, 6000L);
 			}
 			return;
 		}
@@ -1267,8 +1560,22 @@ internal sealed class RoomSession : IDisposable
 		{
 			return;
 		}
+		Accept(id, packet, mono, wall);
+	}
+
+	void Accept(RoomIdentity id, RoomPacket packet, long mono, long wall)
+	{
 		string sender = packet.Sender;
 		string kind = packet.Kind;
+		if (kind == "handoff" && !id.Host)
+		{
+			TakeHandoff(id, packet);
+			return;
+		}
+		if (kind == "handoff" && id.Host)
+		{
+			return;
+		}
 		if (kind == "chat")
 		{
 			RememberChat(new RoomChatLine
@@ -1283,7 +1590,7 @@ internal sealed class RoomSession : IDisposable
 		}
 		if (kind == "sync_get" || kind == "suggest" || kind == "suggest_result"
 			|| kind == "skip_vote" || kind == "vote_status" || kind == "settings"
-			|| kind == "title")
+			|| kind == "title" || kind == "handoff_ready")
 		{
 			ReceiveControl(id, packet, mono, wall);
 			return;
@@ -1341,9 +1648,20 @@ internal sealed class RoomSession : IDisposable
 		{
 			return;
 		}
+		if (kind == "handoff_ready")
+		{
+			return;
+		}
 		if (kind == "leave")
 		{
 			_members.Remove(sender);
+			_successors.Remove(sender);
+			if (sender == _hostSender && !id.Host)
+			{
+				// The host left without handing over: the room dies with it, as it always has.
+				LeaveRoom("主持人已关闭房间", false);
+				return;
+			}
 			if (sender == _hostSender)
 			{
 				_hostSender = "";
@@ -1365,7 +1683,7 @@ internal sealed class RoomSession : IDisposable
 		_members[sender] = member;
 		if (previous == null && wall - packet.Time <= RequestMs)
 		{
-			_sendAt = Math.Min(_sendAt, Math.Max(0L, _lastSend + 6000L));
+			_sendAt = Math.Min(_sendAt, Math.Max(0L, _lastSend + 2500L));
 		}
 		if (id.Host || packet.Role != "host")
 		{
@@ -1425,6 +1743,12 @@ internal sealed class RoomSession : IDisposable
 			return;
 		}
 		string stamp = cue.Sender + ":" + cue.Epoch + ":" + cue.Song;
+		if (!string.IsNullOrEmpty(_handoffFollow) && _handoffFollow == cue.Song)
+		{
+			_followed = cue;
+			_revision = stamp;
+			_handoffFollow = null;
+		}
 		if (_resume || stamp == (_followed == null ? "" : _followed.Sender + ":" + _followed.Epoch + ":" + _followed.Song)
 			|| (_auto && stamp != _revision))
 		{
@@ -1520,8 +1844,84 @@ internal sealed class RoomSession : IDisposable
 				_title = packet.Text("title");
 			}
 		}
+		else if (kind == "handoff_ready" && id.Host && packet.Role == "guest")
+		{
+			if (!_successors.TryGetValue(sender, out RoomCue known) || known.TimeMs < packet.Time)
+			{
+				_successors[sender] = new RoomCue
+				{
+					Sender = sender, Identity = packet.Identity ?? "", TimeMs = packet.Time,
+					Name = packet.Text("name")
+				};
+			}
+		}
 	}
 	string _titleSent;
+
+	/// <summary>A guest accepts a host's handoff: new invitation, same signing key, queue and
+	/// settings from the packet, and a follow when the song is different.</summary>
+	void TakeHandoff(RoomIdentity old, RoomPacket packet)
+	{
+		string invite = packet.Text("invitation");
+		if (string.IsNullOrEmpty(invite) || invite.Length != 96)
+		{
+			return;
+		}
+		RoomKey successorKey;
+		byte[] shared;
+		try
+		{
+			successorKey = RoomKey.Create();
+			shared = RoomHex.Bytes(invite.Substring(0, 32));
+		}
+		catch (Exception)
+		{
+			return;
+		}
+		if (successorKey.Identity != invite.Substring(32))
+		{
+			successorKey.Dispose();
+			return;
+		}
+		bool wasHost = old.Host;
+		bool auto = _auto;
+		bool following = _followed != null;
+		string current = _current == null ? "" : _current.Song;
+		string song = packet.Text("song");
+		var next = new RoomIdentity(wasHost, null, successorKey, shared);
+		JoinHandoff(invite, wasHost, next);
+		bool followNow;
+		RoomCue cue;
+		var tracks = (packet.Get("tracks") as object[] ?? new object[0]).Cast<string>().ToList();
+		cue = new RoomCue
+		{
+			Song = song, Title = packet.Text("track_title"), Artist = packet.Text("artist"),
+			PositionMs = packet.Num("position_ms"), Playing = packet.Flag("playing"),
+			Order = packet.Text("order"), Tracks = tracks,
+			TimeMs = packet.Time, Sender = packet.Sender
+		};
+		lock (_gate)
+		{
+			_title = packet.Text("room_title");
+			_listed = packet.Flag("listed");
+			_requests = packet.Flag("requests");
+			_review = packet.Flag("review");
+			_voting = packet.Flag("voting");
+			_auto = auto;
+			_notice = wasHost ? "上一位主持人已退出，你已接任" : "已切换到新主持人";
+			followNow = !wasHost && song.Length > 0 && current != song;
+			if (!wasHost)
+			{
+				_handoffFollow = song == current ? song : "";
+				_resume = following;
+			}
+		}
+		Notice(_notice);
+		if (followNow)
+		{
+			_host.Follow(cue);
+		}
+	}
 
 	void FollowClear()
 	{
@@ -1738,7 +2138,7 @@ internal sealed class RoomSession : IDisposable
 		lock (_gate)
 		{
 			id = _id;
-			if (id == null || mono < _lastSend + 6000L)
+			if (id == null || mono < _lastSend + 2500L)
 			{
 				return;
 			}
@@ -1806,6 +2206,12 @@ internal sealed class RoomSession : IDisposable
 			if (host && ready)
 			{
 				_revision = stamp;
+				_lastPlay = new RoomCue
+				{
+					Song = cue.Song, Title = cue.Title, Artist = cue.Artist,
+					PositionMs = cue.PositionMs, TimeMs = Wall(), Playing = cue.Playing,
+					Sender = id.Sender
+				};
 				_current = new RoomCue
 				{
 					Song = cue.Song, Title = cue.Title, Artist = cue.Artist,
@@ -1832,8 +2238,8 @@ internal sealed class RoomSession : IDisposable
 		Task<List<string>> job = _lobbyJob;
 		if (job != null && job.IsCompleted)
 		{
-			_lobbyJob = null;
 			string kind = _lobbyJobKind;
+			_lobbyJob = null;
 			_lobbyJobKind = null;
 			try
 			{
@@ -1844,19 +2250,25 @@ internal sealed class RoomSession : IDisposable
 					foreach (string row in rows)
 					{
 						RoomListing listing = RoomListing.Accept(row, Wall());
-						if (listing == null || !listing.Visible)
-						{
-							continue;
-						}
-						if (!found.TryGetValue(listing.Invitation, out RoomListing old) || listing.Time > old.Time)
+						if (listing != null)
 						{
 							found[listing.Invitation] = listing;
 						}
 					}
 					lock (_gate)
 					{
+						foreach (var pair in _lobbyNewest)
+						{
+							if (!found.ContainsKey(pair.Key))
+							{
+								found[pair.Key] = pair.Value;
+							}
+						}
+						_lobbyNewest = found.Values.OrderByDescending(x => x.Time).Take(512)
+							.ToDictionary(x => x.Invitation, StringComparer.Ordinal);
 						_lobby.Clear();
-						_lobby.AddRange(found.Values.OrderByDescending(x => x.Time).Take(30));
+						_lobby.AddRange(_lobbyNewest.Values.Where(x => x.Visible).Take(30));
+						_lobbyUpdatedAt = Wall() / 1000L;
 						_lobbyState = "ready";
 						_lobbyRetries = 0;
 					}
@@ -1866,18 +2278,12 @@ internal sealed class RoomSession : IDisposable
 			{
 				if (kind == "poll")
 				{
-					// Task.Result wraps the transport failure in AggregateException; log the
-					// real cause so a timeout can be told from a 429 or a dead connection.
 					Exception cause = (e is AggregateException agg && agg.InnerExceptions.Count > 0)
 						? agg.InnerExceptions[0] : e;
 					Util.Log("lobby poll failed: " + cause.Message);
 					lock (_gate)
 					{
 						_lobbyState = "error";
-						// Retry once after a short backoff: a single long-poll timeout should
-						// not leave the lobby red until the user clicks refresh again. Keep the
-						// last successful list; the UI shows a "stale" hint instead of a hard
-						// failure when there is something to show.
 						if (_lobbyRetries < 1)
 						{
 							_lobbyRetries++;
@@ -1887,7 +2293,7 @@ internal sealed class RoomSession : IDisposable
 						else
 						{
 							_lobbyRetries = 0;
-							_lobbyPollAt = mono + 10000L;
+							_lobbyPollAt = mono + RetryDelay(cause, 10000L);
 						}
 					}
 				}
@@ -1900,7 +2306,6 @@ internal sealed class RoomSession : IDisposable
 		}
 		bool requested;
 		bool listed;
-		string payload = null;
 		lock (_gate)
 		{
 			requested = _lobbyRequested && mono >= _lobbyPollAt && _id == id;
@@ -1918,18 +2323,28 @@ internal sealed class RoomSession : IDisposable
 		}
 		if (requested)
 		{
+			string since;
+			lock (_gate)
+			{
+				long seconds = Wall() / 1000L;
+				since = _lobbyUpdatedAt > 0 && seconds - _lobbyUpdatedAt < 123L
+					? (_lobbyUpdatedAt - 8L).ToString(CultureInfo.InvariantCulture) : "125s";
+			}
 			_lobbyJobKind = "poll";
 			_lobbyJob = Task.Run(() => (_lobbyPollHook != null) ? _lobbyPollHook()
-				: RoomTransport.Poll(RoomPacket.LobbyUrl, "125s"));
+				: RoomTransport.Poll(RoomPacket.LobbyUrl, since));
 			return;
 		}
 		if (listed)
 		{
 			RoomQueuePage page = _host.Queue(1, 1);
 			string track = page == null ? "" : page.Rows.FirstOrDefault() ?? "";
-			payload = RoomListing.Build(id, true, _name, LobbyMembers(_members.Count), track, _title);
-			_lobbyJobKind = "publish";
-			_lobbyJob = Task.Run(() => { LobbySend(payload); return new List<string>(); });
+			string listing = RoomListing.Build(id, true, _name, LobbyMembers(_members.Count), track, _title);
+			// Publishing must not block a poll behind it: the upstream helper uses a second pool.
+			if (_lobbyWrite == null || _lobbyWrite.IsCompleted)
+			{
+				_lobbyWrite = Task.Run(() => LobbySend(listing));
+			}
 		}
 	}
 

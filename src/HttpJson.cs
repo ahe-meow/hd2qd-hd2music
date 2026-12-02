@@ -7,6 +7,100 @@ using System.Text;
 
 namespace Hd2Qd.HD2Music;
 
+/// <summary>Environment-variable proxy selection for the plugin's own HTTP calls. .NET Framework
+/// only reads the system proxy, while the upstream helper also honours HTTP_PROXY/NO_PROXY.</summary>
+internal static class HttpProxyHelper
+{
+	static string Env(params string[] names)
+	{
+		foreach (string name in names)
+		{
+			string value = Environment.GetEnvironmentVariable(name);
+			if (!string.IsNullOrWhiteSpace(value))
+			{
+				return value;
+			}
+		}
+		return null;
+	}
+
+	/// <summary>False leaves the request's proxy untouched. True with a null proxy means an
+	/// explicit NO_PROXY bypass; true with a WebProxy supplies the env-configured endpoint.</summary>
+	public static bool TryGet(Uri uri, out WebProxy proxy)
+	{
+		proxy = null;
+		if (uri == null)
+		{
+			return false;
+		}
+		bool secure = string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+		string text = secure
+			? Env("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy")
+			: Env("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy");
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return false;
+		}
+		if (Bypass(uri, Env("NO_PROXY", "no_proxy")))
+		{
+			return true;
+		}
+		if (!Uri.TryCreate(text, UriKind.Absolute, out Uri endpoint))
+		{
+			return false;
+		}
+		var result = new WebProxy(endpoint.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped), true);
+		string[] login = endpoint.UserInfo.Split(':');
+		if (login.Length == 2)
+		{
+			result.Credentials = new NetworkCredential(Uri.UnescapeDataString(login[0]), Uri.UnescapeDataString(login[1]));
+		}
+		else
+		{
+			result.UseDefaultCredentials = true;
+		}
+		proxy = result;
+		return true;
+	}
+
+	internal static bool Bypass(Uri uri, string rules)
+	{
+		if (string.IsNullOrWhiteSpace(rules))
+		{
+			return false;
+		}
+		string host = uri.Host.ToLowerInvariant();
+		foreach (string raw in rules.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+		{
+			string rule = raw.Trim().ToLowerInvariant();
+			if (rule == "*")
+			{
+				return true;
+			}
+			int port = -1;
+			int colon = rule.LastIndexOf(':');
+			if (colon > 0 && int.TryParse(rule.Substring(colon + 1), out int parsed))
+			{
+				port = parsed;
+				rule = rule.Substring(0, colon);
+			}
+			if (rule.StartsWith(".", StringComparison.Ordinal))
+			{
+				rule = rule.Substring(1);
+			}
+			if (port >= 0 && port != uri.Port)
+			{
+				continue;
+			}
+			if (host == rule || host.EndsWith("." + rule, StringComparison.Ordinal))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
 internal static class HttpJson
 {
 	public const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
@@ -26,6 +120,10 @@ internal static class HttpJson
 	{
 		Uri uri = new Uri(url);
 		HttpWebRequest httpWebRequest = (HttpWebRequest)WebRequest.Create(uri);
+		if (HttpProxyHelper.TryGet(uri, out WebProxy proxy))
+		{
+			httpWebRequest.Proxy = proxy;
+		}
 		httpWebRequest.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 		httpWebRequest.Referer = "https://music.163.com/";
 		httpWebRequest.Accept = "application/json, text/plain, */*";

@@ -16,6 +16,10 @@ internal static class RoomTransport
 	static HttpWebRequest Request(string url, string method, int timeout)
 	{
 		var request = (HttpWebRequest)WebRequest.Create(url);
+		if (HttpProxyHelper.TryGet(new Uri(url), out WebProxy proxy))
+		{
+			request.Proxy = proxy;
+		}
 		request.Method = method;
 		request.AllowAutoRedirect = false;
 		request.Timeout = timeout;
@@ -38,6 +42,25 @@ internal static class RoomTransport
 		using (WebResponse response = request.GetResponse())
 		{
 			response.Close();
+		}
+	}
+
+	/// <summary>ntfy's streaming endpoint: lines arrive as they are published and the request
+	/// stays open until the relay closes it. A 429 carries Retry-After in a response header.</summary>
+	public static void Stream(string url, string since, Action<string> line, int timeout = 65000)
+	{
+		HttpWebRequest request = Request(url + "/json?since=" + since, "GET", timeout);
+		using (WebResponse response = request.GetResponse())
+		using (StreamReader reader = new StreamReader(response.GetResponseStream(), new UTF8Encoding(false, false)))
+		{
+			string row;
+			while ((row = reader.ReadLine()) != null)
+			{
+				if (row.Length <= 32768)
+				{
+					line(row);
+				}
+			}
 		}
 	}
 

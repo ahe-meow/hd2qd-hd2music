@@ -87,6 +87,14 @@ public sealed class StreamPlayer
 
 	public int? Outcome;
 
+	public string LastError = "";
+
+	public bool OutputError;
+
+	public string OutputAttempts = "";
+
+	public int? LastDecoderExit;
+
 	public double EndedPosition;
 
 	public double Started;
@@ -314,6 +322,10 @@ public sealed class StreamPlayer
 				Dur = duration
 			};
 			Outcome = null;
+			LastError = "";
+			OutputError = false;
+			OutputAttempts = "";
+			LastDecoderExit = null;
 			Started = (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
 			LastPcmAt = Started;
 			Url = url;
@@ -530,8 +542,18 @@ public sealed class StreamPlayer
 				_halt.Wait(25);
 			}
 		}
+		catch (AudioOutputError error)
+		{
+			OutputError = true;
+			LastError = error.Describe();
+			OutputAttempts = error.Attempts;
+		}
 		catch (Exception)
 		{
+			if (string.IsNullOrEmpty(LastError))
+			{
+				LastError = "读取音频失败";
+			}
 		}
 		finally
 		{
@@ -565,6 +587,7 @@ public sealed class StreamPlayer
 		if (_output == null)
 		{
 			_output = new WaveOut();
+			OutputAttempts = _output.OpenAttempts;
 			_output.SetVolume(Volume);
 			if (paused)
 			{
@@ -774,6 +797,14 @@ public sealed class StreamPlayer
 			}
 			if (outcome.HasValue || flag)
 			{
+				if (flag)
+				{
+					LastDecoderExit = Process?.ExitCode;
+					if (string.IsNullOrEmpty(LastError))
+					{
+						LastError = Process?.AudioError ?? Process?.MfError ?? "音源读取超时";
+					}
+				}
 				EndedPosition = pos;
 				int result = outcome ?? 1;
 				double duration = Status.Dur;

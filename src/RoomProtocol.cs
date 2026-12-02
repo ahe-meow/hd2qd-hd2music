@@ -78,6 +78,7 @@ internal sealed class RoomPacket
 	public const int ChatLimit = 120;
 	public const int TitleLimit = 32;
 	public const int QueueLimit = 12;
+	public const int HandoffQueueLimit = 96;
 	public const string LobbyUrl = "https://ntfy.sh/hd2music-public-lobby-v1";
 
 	public static readonly Dictionary<string, string[]> Controls = new Dictionary<string, string[]>
@@ -89,7 +90,10 @@ internal sealed class RoomPacket
 		{ "vote_status", new[] { "song", "epoch", "enabled", "count", "needed" } },
 		{ "settings", new[] { "requests", "review", "voting" } },
 		{ "chat", new[] { "text" } },
-		{ "title", new[] { "title" } }
+		{ "title", new[] { "title" } },
+		{ "handoff_ready", new string[0] },
+		{ "handoff", new[] { "invitation", "room_title", "listed", "requests", "review", "voting",
+			"song", "position_ms", "playing", "track_title", "artist", "tracks", "order" } }
 	};
 
 	readonly Dictionary<string, object> _body;
@@ -100,6 +104,7 @@ internal sealed class RoomPacket
 	public string Sender => RoomJson.Str(Get("sender"));
 	public string Role => RoomJson.Str(Get("role"));
 	public string Nonce => RoomJson.Str(Get("nonce"));
+	public string Identity { get; private set; }
 	public long Time => RoomJson.IsInt(Get("time_ms")) ? RoomJson.Long(Get("time_ms")) : 0L;
 
 	public RoomPacket(Dictionary<string, object> body)
@@ -317,16 +322,16 @@ internal sealed class RoomPacket
 			{
 				return null;
 			}
-			if ((kind == "sync_get" || kind == "suggest" || kind == "skip_vote") && role != "guest")
+			if ((kind == "sync_get" || kind == "suggest" || kind == "skip_vote" || kind == "handoff_ready") && role != "guest")
 			{
 				return null;
 			}
 			if ((kind == "suggest_result" || kind == "vote_status" || kind == "settings"
-				|| kind == "title" || kind == "queue_page") && role != "host")
+				|| kind == "title" || kind == "queue_page" || kind == "handoff") && role != "host")
 			{
 				return null;
 			}
-			if (body.ContainsKey("song") && !RoomHex.Hex(RoomJson.Str(body["song"]), 1, 18, "[1-9][0-9]{0,17}"))
+			if (kind != "handoff" && body.ContainsKey("song") && !RoomHex.Hex(RoomJson.Str(body["song"]), 1, 18, "[1-9][0-9]{0,17}"))
 			{
 				return null;
 			}
@@ -364,6 +369,49 @@ internal sealed class RoomPacket
 			if (kind == "title" && RoomJson.Str(body["title"]) != RoomHex.Text(body["title"], TitleLimit))
 			{
 				return null;
+			}
+			if (kind == "handoff")
+			{
+				string invite = RoomJson.Str(body["invitation"]);
+				if (!RoomHex.Hex(invite, 96, 96)
+					|| string.Equals(invite.Substring(32), room.HostFingerprint, StringComparison.Ordinal)
+					|| RoomJson.Str(body["room_title"]) != RoomHex.Text(body["room_title"], TitleLimit)
+					|| RoomJson.Str(body["track_title"]) != RoomHex.Text(body["track_title"], 96)
+					|| RoomJson.Str(body["artist"]) != RoomHex.Text(body["artist"], 64)
+					|| !(body["listed"] is bool) || !(body["requests"] is bool) || !(body["review"] is bool)
+					|| !(body["voting"] is bool) || !(body["playing"] is bool)
+					|| !RoomJson.IsInt(body["position_ms"])
+					|| RoomJson.Long(body["position_ms"]) < 0 || RoomJson.Long(body["position_ms"]) > 86400000
+					|| !(body["tracks"] is object[] tracks) || tracks.Length > HandoffQueueLimit)
+				{
+					return null;
+				}
+				string order = RoomJson.Str(body["order"]);
+				if (order != "order" && order != "shuffle" && order != "repeat")
+				{
+					return null;
+				}
+				string song = RoomJson.Str(body["song"]);
+				if (song != "" && !RoomHex.Hex(song, 1, 18, "[1-9][0-9]{0,17}"))
+				{
+					return null;
+				}
+				bool found = false;
+				foreach (object track in tracks)
+				{
+					if (!(track is string id) || !RoomHex.Hex(id, 1, 18, "[1-9][0-9]{0,17}"))
+					{
+						return null;
+					}
+					if (string.Equals(id, song, StringComparison.Ordinal))
+					{
+						found = true;
+					}
+				}
+				if (song != "" && !found)
+				{
+					return null;
+				}
 			}
 			if (kind == "queue_page" && !string.Equals(RoomJson.Str(body["recipient"]), room.Sender, StringComparison.Ordinal))
 			{
@@ -405,7 +453,8 @@ internal sealed class RoomPacket
 			return null;
 		}
 		_seen.Add(nonce);
-		return new RoomPacket(body);
+		var packet = new RoomPacket(body) { Identity = identity };
+		return packet;
 	}
 
 	/// <summary>Drop nonces older than the presence window so a long session cannot grow the

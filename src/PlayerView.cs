@@ -173,6 +173,9 @@ namespace Hd2Qd.HD2Music
         TextBlock _statusQueue;
         TextBlock _statusQuality;
         TextBlock _statusFfmpeg;
+        TextBlock _statusModVersion;
+        bool _modVersionKnown;
+        bool _gameRunning;
 
         bool _draggingProgress;
         bool _stopped;
@@ -284,6 +287,7 @@ namespace Hd2Qd.HD2Music
             _stopped = true;
             _tick.Stop();
             _spectrumTick.Stop();
+            _engine.CancelModImport();
             if (_window != null)
             {
                 _window.PreviewKeyDown -= OnWindowKey;
@@ -535,7 +539,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.8",
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.4.0",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -554,10 +558,33 @@ namespace Hd2Qd.HD2Music
             _statusQueue = StatusPart(left, "QUEUE 0");
             _statusQuality = StatusPart(left, "QUALITY —");
             _statusFfmpeg = StatusPart(left, "FFMPEG —");
+            _statusModVersion = StatusPart(left, "MODVERSION —");
+            _statusModVersion.MaxWidth = 260.0;
+            _statusModVersion.TextTrimming = TextTrimming.CharacterEllipsis;
+            _statusModVersion.ToolTip = I18n.Text("Mod版本未知，完整说明见诊断页");
+            _statusModVersion.MouseLeftButtonUp += delegate { OnModVersionClick(); };
             dock.Children.Add(left);
 
             bar.Child = dock;
             return bar;
+        }
+
+        void OnModVersionClick()
+        {
+            if (_engine.IsModImportBusy || _modVersionKnown || !_gameRunning)
+            {
+                return;
+            }
+            Microsoft.Win32.OpenFileDialog dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = I18n.Text("选择新版 HD2 Music 发布 ZIP"),
+                Filter = I18n.Text("发布 ZIP|*.zip")
+            };
+            if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+            {
+                _engine.ImportUnlock(dialog.FileName);
+                Refresh();
+            }
         }
 
         static TextBlock StatusPart(StackPanel row, string text)
@@ -2641,6 +2668,39 @@ namespace Hd2Qd.HD2Music
                 ? I18n.Text("DECODER MF")
                 : I18n.Text("FFMPEG ") + I18n.Text(decoderReady ? "OK" : "MISSING");
             _statusFfmpeg.Foreground = decoderReady ? Theme.Muted : Theme.Yellow;
+            string stage = state.ModImportStage;
+            _gameRunning = state.GameRunning;
+            if (!string.IsNullOrEmpty(stage))
+            {
+                _statusModVersion.Text = I18n.Text(stage) + " " + state.ModImportPercent + "%";
+                _statusModVersion.Foreground = Theme.Yellow;
+                _statusModVersion.Cursor = Cursors.Arrow;
+                _modVersionKnown = false;
+            }
+            else if (!string.IsNullOrEmpty(state.ModVersion))
+            {
+                _statusModVersion.Text = I18n.Text("MODVERSION ") + state.ModVersion;
+                _statusModVersion.Foreground = Theme.Muted;
+                _statusModVersion.Cursor = Cursors.Arrow;
+                _statusModVersion.ToolTip = null;
+                _modVersionKnown = true;
+            }
+            else if (!state.GameRunning)
+            {
+                _statusModVersion.Text = I18n.Text("Mod版本—，游戏未启动");
+                _statusModVersion.Foreground = Theme.Muted;
+                _statusModVersion.Cursor = Cursors.Arrow;
+                _statusModVersion.ToolTip = null;
+                _modVersionKnown = false;
+            }
+            else
+            {
+                _statusModVersion.Text = I18n.Text("Mod版本未知，点击导入新版发布文件");
+                _statusModVersion.Foreground = Theme.Yellow;
+                _statusModVersion.Cursor = Cursors.Hand;
+                _statusModVersion.ToolTip = I18n.Text("Mod版本未知，完整说明见诊断页");
+                _modVersionKnown = false;
+            }
         }
 
         void RefreshPeek(UiState state)

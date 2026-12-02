@@ -43,6 +43,11 @@ namespace Hd2Qd.HD2Music
         StackPanel _roomMembers;
         StackPanel _roomSuggestions;
 
+        // A click flips the CheckBox now; the room worker acknowledges it one ntfy round-trip
+        // later. Until that ack reaches the snapshot, a 300 ms refresh must leave the clicked
+        // value alone, or the box visibly flickers back to the stale state.
+        readonly Dictionary<CheckBox, bool?> _togglePending = new Dictionary<CheckBox, bool?>();
+
         CheckBox _roomAutoTick;
         CheckBox _roomPublicTick;
         CheckBox _roomVoteTick;
@@ -467,6 +472,7 @@ namespace Hd2Qd.HD2Music
             {
                 if (!_roomSync)
                 {
+                    _togglePending[_roomAutoTick] = _roomAutoTick.IsChecked == true;
                     _engine.RoomAct("auto", _roomAutoTick.IsChecked == true ? "1" : "0");
                 }
             };
@@ -736,6 +742,7 @@ namespace Hd2Qd.HD2Music
             {
                 if (!_roomSync)
                 {
+                    _togglePending[tick] = tick.IsChecked == true;
                     _engine.RoomAct(action, tick.IsChecked == true ? "1" : "0");
                 }
             };
@@ -840,11 +847,11 @@ namespace Hd2Qd.HD2Music
             _roomConfirm.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
 
             _roomSync = true;
-            _roomAutoTick.IsChecked = room.Auto;
-            _roomVoteTick.IsChecked = room.VotingOn;
-            _roomRequestTick.IsChecked = room.RequestsOn;
-            _roomReviewTick.IsChecked = room.ReviewOn;
-            _roomPublicTick.IsChecked = room.Public;
+            SetToggle(_roomAutoTick, room.Auto);
+            SetToggle(_roomVoteTick, room.VotingOn);
+            SetToggle(_roomRequestTick, room.RequestsOn);
+            SetToggle(_roomReviewTick, room.ReviewOn);
+            SetToggle(_roomPublicTick, room.Public);
             if (!_roomTitleInput.IsKeyboardFocusWithin)
             {
                 _roomTitleInput.Text = room.Title ?? "";
@@ -863,6 +870,19 @@ namespace Hd2Qd.HD2Music
             RefreshRoomSuggestions(room);
             RefreshRoomQueue(room);
             RefreshRoomChat(room);
+        }
+
+        void SetToggle(CheckBox tick, bool value)
+        {
+            bool? pending = _togglePending.TryGetValue(tick, out bool? wanted) ? wanted : (bool?)null;
+            if (!pending.HasValue || pending.Value == value)
+            {
+                tick.IsChecked = value;
+            }
+            if (pending.HasValue && pending.Value == value)
+            {
+                _togglePending.Remove(tick);
+            }
         }
 
         string _lastPending = "";
@@ -905,7 +925,7 @@ namespace Hd2Qd.HD2Music
                 row.Children.Add(name);
                 if (member.Role == "host")
                 {
-                    TextBlock badge = Mono("HOST", 8.5, Theme.Yellow);
+                    TextBlock badge = Mono(I18n.Text("HOST"), 8.5, Theme.Yellow);
                     badge.Margin = new Thickness(6.0, 0.0, 0.0, 0.0);
                     DockPanel.SetDock(badge, Dock.Right);
                     row.Children.Add(badge);

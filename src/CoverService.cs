@@ -106,10 +106,15 @@ internal static class CoverService
 
 	private static byte[] Download(Uri uri, bool thumbnail)
 	{
-		HttpWebRequest httpWebRequest = (HttpWebRequest)WebRequest.Create(new UriBuilder(uri)
+		Uri address = new UriBuilder(uri)
 		{
 			Query = (thumbnail ? "param=256y256" : "param=512y512")
-		}.Uri);
+		}.Uri;
+		HttpWebRequest httpWebRequest = (HttpWebRequest)WebRequest.Create(address);
+		if (HttpProxyHelper.TryGet(address, out WebProxy proxy))
+		{
+			httpWebRequest.Proxy = proxy;
+		}
 		httpWebRequest.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 		httpWebRequest.AllowAutoRedirect = false;
 		httpWebRequest.Timeout = 3000;

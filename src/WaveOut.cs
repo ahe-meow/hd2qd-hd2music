@@ -71,6 +71,10 @@ internal sealed class WaveOut : IDisposable
 
 	private const uint WaveMapper = uint.MaxValue;
 
+	private const uint MmsyserrBadDeviceId = 2u;
+
+	private const uint MmsyserrNoDriver = 6u;
+
 	private const uint WaveFormatPcm = 1u;
 
 	private const uint WhdrDone = 1u;
@@ -86,6 +90,10 @@ internal sealed class WaveOut : IDisposable
 	private double? _pausedAt;
 
 	private double _pausedTotal;
+
+	private int _volume = 65;
+
+	public string OpenAttempts { get; private set; } = "";
 
 	public int BuffersCount => _buffers.Count;
 
@@ -133,6 +141,9 @@ internal sealed class WaveOut : IDisposable
 	private static extern uint waveOutSetVolume(IntPtr handle, uint volume);
 
 	[DllImport("winmm.dll")]
+	private static extern uint waveOutGetNumDevs();
+
+	[DllImport("winmm.dll")]
 	private static extern uint waveOutReset(IntPtr handle);
 
 	[DllImport("winmm.dll")]
@@ -150,14 +161,34 @@ internal sealed class WaveOut : IDisposable
 			Bits = 16,
 			Extra = 0
 		};
-		Check(waveOutOpen(ref _handle, uint.MaxValue, ref format, IntPtr.Zero, IntPtr.Zero, 0u));
+		uint code = waveOutOpen(ref _handle, WaveMapper, ref format, IntPtr.Zero, IntPtr.Zero, 0u);
+		var attempts = new List<string> { "mapper=" + code };
+		if (code != 0u)
+		{
+			uint count = waveOutGetNumDevs();
+			for (uint device = 0u; device < count; device++)
+			{
+				_handle = IntPtr.Zero;
+				code = waveOutOpen(ref _handle, device, ref format, IntPtr.Zero, IntPtr.Zero, 0u);
+				attempts.Add(device + "=" + code);
+				if (code == 0u)
+				{
+					break;
+				}
+			}
+		}
+		OpenAttempts = string.Join(",", attempts);
+		if (code != 0u)
+		{
+			throw new AudioOutputError(code, "打开设备", attempts);
+		}
 	}
 
-	private static void Check(uint code)
+	private static void Check(uint code, string action)
 	{
-		if (code != 0)
+		if (code != 0u)
 		{
-			throw new OSError("Windows audio error " + code, (int)code);
+			throw new AudioOutputError(code, action, new string[0]);
 		}
 	}
 
@@ -180,7 +211,7 @@ internal sealed class WaveOut : IDisposable
 			}
 			try
 			{
-				Check(waveOutUnprepareHeader(_handle, buffer.Header, size));
+				Check(waveOutUnprepareHeader(_handle, buffer.Header, size), "释放缓冲区");
 			}
 			catch
 			{
@@ -191,17 +222,41 @@ internal sealed class WaveOut : IDisposable
 		}
 	}
 
+	private static byte[] Gain(byte[] pcm, int volume)
+	{
+		if (volume == 100 || pcm.Length == 0)
+		{
+			return pcm;
+		}
+		if (volume == 0)
+		{
+			return new byte[pcm.Length];
+		}
+		int count = pcm.Length / 2;
+		var values = new short[count];
+		System.Buffer.BlockCopy(pcm, 0, values, 0, count * 2);
+		double gain = volume / 100.0;
+		for (int i = 0; i < count; i++)
+		{
+			values[i] = (short)Math.Max(-32768.0, Math.Min(32767.0, Math.Round(values[i] * gain)));
+		}
+		byte[] result = new byte[pcm.Length];
+		System.Buffer.BlockCopy(values, 0, result, 0, count * 2);
+		return result;
+	}
+
 	public void Enqueue(byte[] pcm)
 	{
 		if (_firstEnqueue < 0.0)
 		{
 			_firstEnqueue = _clock.Elapsed.TotalSeconds;
 		}
+		byte[] output = Gain(pcm, _volume);
 		Buffer buffer = new Buffer
 		{
-			Pin = GCHandle.Alloc(pcm, GCHandleType.Pinned),
+			Pin = GCHandle.Alloc(output, GCHandleType.Pinned),
 			Enqueued = _clock.Elapsed.TotalSeconds,
-			Duration = (double)pcm.Length / 176400.0
+			Duration = (double)output.Length / 176400.0
 		};
 		uint num = (uint)Marshal.SizeOf(typeof(WaveHeader));
 		try
@@ -214,9 +269,9 @@ internal sealed class WaveOut : IDisposable
 				Length = (uint)pcm.Length,
 				Flags = 0u
 			}, buffer.Header, fDeleteOld: false);
-			Check(waveOutPrepareHeader(_handle, buffer.Header, num));
+			Check(waveOutPrepareHeader(_handle, buffer.Header, num), "准备缓冲区");
 			_buffers.Add(buffer);
-			Check(waveOutWrite(_handle, buffer.Header, num));
+			Check(waveOutWrite(_handle, buffer.Header, num), "提交音频");
 		}
 		catch
 		{
@@ -269,9 +324,7 @@ internal sealed class WaveOut : IDisposable
 
 	public void SetVolume(int percent)
 	{
-		percent = Math.Max(0, Math.Min(100, percent));
-		uint num = (uint)Math.Round((double)percent * 65535.0 / 100.0);
-		Check(waveOutSetVolume(_handle, num | (num << 16)));
+		_volume = Math.Max(0, Math.Min(100, percent));
 	}
 
 	public void Pause()
@@ -281,7 +334,7 @@ internal sealed class WaveOut : IDisposable
 			return;
 		}
 		Util.Log("waveout pause h=" + _handle.ToInt64());
-		Check(waveOutPause(_handle));
+		Check(waveOutPause(_handle), "暂停播放");
 		if (!_pausedAt.HasValue)
 		{
 			_pausedAt = _clock.Elapsed.TotalSeconds;
@@ -295,7 +348,7 @@ internal sealed class WaveOut : IDisposable
 			return;
 		}
 		Util.Log("waveout resume h=" + _handle.ToInt64());
-		Check(waveOutRestart(_handle));
+		Check(waveOutRestart(_handle), "继续播放");
 		if (_pausedAt.HasValue)
 		{
 			_pausedTotal += _clock.Elapsed.TotalSeconds - _pausedAt.Value;
@@ -342,5 +395,30 @@ internal sealed class WaveOut : IDisposable
 	public void Dispose()
 	{
 		Close();
+	}
+}
+
+internal sealed class AudioOutputError : Exception
+{
+	public int Code { get; }
+
+	public string Action { get; }
+
+	public string Attempts { get; }
+
+	public AudioOutputError(uint code, string action, IEnumerable<string> attempts)
+		: base("Windows audio error " + code + " for " + action)
+	{
+		Code = (int)code;
+		Action = action;
+		Attempts = string.Join(",", attempts ?? new string[0]);
+	}
+
+	public string Describe()
+	{
+		string key = (Code == 2 || Code == 6)
+			? "Windows 音频输出设备不可用（{0}）"
+			: "Windows 音频输出失败（{0}，{1}）";
+		return string.Format(Words.Get(I18n.CurrentLang, key), Action, Code);
 	}
 }
