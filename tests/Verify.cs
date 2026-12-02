@@ -3841,7 +3841,9 @@ namespace Hd2Qd.HD2Music.Verify
                 "Windows 音频输出设备不可用（{0}）", "Windows 音频输出失败（{0}，{1}）",
                 "代理连接失败", "音源 TLS 连接失败", "音源连接超时", "无法解析音源域名",
                 "音源未返回可解码的音频", "代理或音源连接失败", "未读取到助手日志",
-                "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件"
+                "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件",
+                "原模块网盘",
+                "原版作者：127_MU@BiliBili。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，不包含模组文件。游戏内显示歌词需要同作者的 HD2 Music Mod，请到 127_MU@BiliBili 个人主页或原模块网盘获取。"
             })
             {
                 string zh = (string)get.Invoke(null, new object[] { "zh-CN", key });

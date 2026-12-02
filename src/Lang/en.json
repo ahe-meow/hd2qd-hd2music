@@ -5,7 +5,6 @@
   "首   ·   单击结果开始播放": "tracks   ·   click a result to play",
   "Cookie 格式不正确": "Invalid Cookie format",
   "Cookie 验证失败，原登录状态已保留（": "Cookie verification failed; the previous sign-in was kept (",
-  "原版作者：127_MU@BiliBili。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，不包含模组文件。游戏内显示歌词需要同作者的 HD2 Music Mod，请到 127_MU@BiliBili 个人主页获取。": "Original author: 127_MU@BiliBili. This project is only a port and improvement of their HD2 Music Mod and online helper; no mod files are included. In-game lyrics require the same author's HD2 Music Mod, available from their Bilibili page.",
   "ffmpeg.exe|ffmpeg.exe|可执行文件|*.exe": "ffmpeg.exe|ffmpeg.exe|Executable|*.exe",
   "不可用": "unavailable",
   "中断": "interrupted",
@@ -481,5 +480,7 @@
   "代理或音源连接失败": "Proxy or audio source connection failed",
   "未读取到助手日志": "No helper log found",
   "HOST": "HOST",
-  "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件": "Writes the current state to ncm_diagnostics.txt; attach that file when reporting a problem"
+  "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件": "Writes the current state to ncm_diagnostics.txt; attach that file when reporting a problem",
+  "原模块网盘": "Mod cloud drive",
+  "原版作者：127_MU@BiliBili。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，不包含模组文件。游戏内显示歌词需要同作者的 HD2 Music Mod，请到 127_MU@BiliBili 个人主页或原模块网盘获取。": "Original author: 127_MU@BiliBili. This project is only a port and improvement of their HD2 Music Mod and online helper; no mod files are included. In-game lyrics require the same author's HD2 Music Mod, available from their Bilibili page or the mod's cloud drive."
 }

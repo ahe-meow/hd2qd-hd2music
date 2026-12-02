@@ -2235,7 +2235,7 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(SheetSection("ABOUT"));
             body.Children.Add(new TextBlock
             {
-                Text = "原版作者：127_MU@BiliBili。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，不包含模组文件。游戏内显示歌词需要同作者的 HD2 Music Mod，请到 127_MU@BiliBili 个人主页获取。",
+                Text = "原版作者：127_MU@BiliBili。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，不包含模组文件。游戏内显示歌词需要同作者的 HD2 Music Mod，请到 127_MU@BiliBili 个人主页或原模块网盘获取。",
                 FontSize = 11.5,
                 Foreground = Theme.Muted,
                 TextWrapping = TextWrapping.Wrap,
@@ -2243,6 +2243,7 @@ namespace Hd2Qd.HD2Music
             });
             StackPanel links = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 10.0, 0.0, 0.0) };
             links.Children.Add(GhostButton("原作者主页", delegate { OpenUrl("https://space.bilibili.com/283469182"); }));
+            links.Children.Add(GhostButton("原模块网盘", delegate { OpenUrl("https://yun.139.com/shareweb/#/w/i/2yA8K4Bpnhqck"); }));
             links.Children.Add(GhostButton("本项目仓库", delegate { OpenUrl("https://github.com/ahe-meow/hd2qd-hd2music"); }));
             body.Children.Add(links);
             body.Children.Add(new TextBlock
