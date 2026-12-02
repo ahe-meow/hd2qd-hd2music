@@ -31,3 +31,12 @@
 - `cmd /c build.bat` 必须 Full + Lite + Verify 全绿；界面改动要重拍/更新 `docs/window.png`，或明确说明为何没有。
 - 版本号同时改两处：`src/HD2QD.HD2Music.csproj` 与 `src/PlayerView.cs` 的状态栏版本串。
 - 安装到 `~/.hd2-mod-cli/plugins/` 前先备份旧 DLL 到 `~/.hd2-mod-cli/backup/<日期>/`。
+
+## 5. 发版说明
+
+- **每次发版必须先写中英文变更说明，给用户预览并得到确认后，才能推送 tag / 触发 Release。** 不要先用 `--generate-notes` 自动正文当作最终说明。
+- 发版说明必须是**用户能感知的变更**：按“兼容性 / 新功能 / 修复 / 稳定性 / 验证”分组；内部重构只在影响用户时才写。
+- 中文与英文都要是完整说明，不是逐句机翻。术语保持一致：`握手`、`解锁头`、`状态栏`、`在线助手`、`原模块网盘` / `handshake`、`unlock header`、`status bar`、`online helper`、`mod cloud drive`。
+- 必须写明验证依据：`cmd /c build.bat` 是否全绿；握手/导入/关键状态是否有实测或 Verify 断言。
+- Release 正文使用审批后的说明替换工作流自动生成的 notes；DLL 只能由 GitHub Actions 构建并带 provenance，不手动上传本地 DLL。
+- 发版完成后要核对：Release 正文、附件名/大小、标签、工作流状态、本地安装 DLL 与发布构建是否一致。
