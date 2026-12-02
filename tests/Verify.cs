@@ -4066,7 +4066,7 @@ namespace Hd2Qd.HD2Music.Verify
                 FontWeight baseWeight = statusParts[1].FontWeight;
                 for (int i = 0; i < statusParts.Length; i++)
                 {
-                    double wantSize = i == 0 ? 9.5 : baseSize;
+                    double wantSize = 12.0;
                     FontWeight wantWeight = i == 0 ? FontWeights.SemiBold : baseWeight;
                     if (statusParts[i].FontSize != wantSize || !statusParts[i].FontWeight.Equals(wantWeight))
                     {

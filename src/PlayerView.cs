@@ -553,7 +553,7 @@ namespace Hd2Qd.HD2Music
             StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _statusNotice = StatusPart(left, "STATUS —");
             _statusNotice.MaxWidth = 420.0;
-            _statusNotice.FontSize = 9.5;
+            _statusNotice.FontSize = 12.0;
             _statusNotice.FontWeight = FontWeights.SemiBold;
             _statusNotice.TextTrimming = TextTrimming.CharacterEllipsis;
             _statusAccount = StatusPart(left, "ACCOUNT —");
@@ -609,7 +609,7 @@ namespace Hd2Qd.HD2Music
             {
                 Text = text,
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 9.0,
+                FontSize = 12.0,
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -2449,10 +2449,10 @@ namespace Hd2Qd.HD2Music
                     _statusNotice, _statusAccount, _statusQueue, _statusQuality, _statusFfmpeg, _statusModVersion
                 })
                 {
-                    part.FontSize = 9.0;
+                    part.FontSize = 12.0;
                     part.FontWeight = FontWeights.Normal;
                 }
-                _statusNotice.FontSize = 9.5;
+                _statusNotice.FontSize = 12.0;
                 _statusNotice.FontWeight = FontWeights.SemiBold;
                 _appliedLang = I18n.CurrentLang;
                 // I18n.Apply walks every Button.Content, including the quality label. Paint it
