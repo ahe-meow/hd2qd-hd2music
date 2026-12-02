@@ -173,6 +173,11 @@ namespace Hd2Qd.HD2Music
         TextBlock _statusQueue;
         TextBlock _statusQuality;
         TextBlock _statusFfmpeg;
+        TextBlock _statusModVersion;
+
+        // The one clickable state. The click guard, the mapping and the painted visuals all
+        // compare against this literal, so the affordance cannot drift from the action.
+        internal const string UnknownModKey = "Mod版本未知，点击导入发布文件";
 
         bool _draggingProgress;
         bool _stopped;
@@ -284,6 +289,7 @@ namespace Hd2Qd.HD2Music
             _stopped = true;
             _tick.Stop();
             _spectrumTick.Stop();
+            _engine.CancelModImport();
             if (_window != null)
             {
                 _window.PreviewKeyDown -= OnWindowKey;
@@ -535,7 +541,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.3.8",
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.4.0",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 Foreground = Theme.Muted,
@@ -554,10 +560,36 @@ namespace Hd2Qd.HD2Music
             _statusQueue = StatusPart(left, "QUEUE 0");
             _statusQuality = StatusPart(left, "QUALITY —");
             _statusFfmpeg = StatusPart(left, "FFMPEG —");
+            _statusModVersion = StatusPart(left, "MODVERSION —");
+            _statusModVersion.MaxWidth = 260.0;
+            _statusModVersion.TextTrimming = TextTrimming.CharacterEllipsis;
+            _statusModVersion.ToolTip = I18n.Text("Mod版本未知，完整说明见诊断页");
+            _statusModVersion.MouseLeftButtonUp += delegate { OnModVersionClick(); };
             dock.Children.Add(left);
 
             bar.Child = dock;
             return bar;
+        }
+
+        void OnModVersionClick()
+        {
+            // Only the unknown state offers the import action; the game/mod/heartbeat states,
+            // an in-flight import and a known version are all read-only.
+            if (_engine.IsModImportBusy
+                || ModStatusKey(_engine.Snapshot()) != UnknownModKey)
+            {
+                return;
+            }
+            Microsoft.Win32.OpenFileDialog dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = I18n.Text("选择新版 HD2 Music 发布 ZIP"),
+                Filter = I18n.Text("发布 ZIP|*.zip")
+            };
+            if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+            {
+                _engine.ImportUnlock(dialog.FileName);
+                Refresh();
+            }
         }
 
         static TextBlock StatusPart(StackPanel row, string text)
@@ -2408,6 +2440,10 @@ namespace Hd2Qd.HD2Music
                 // page controls and dynamic labels are built/updated during RefreshCore;
                 // translate afterwards so newly added controls are covered too
                 I18n.Apply(this);
+                // I18n.Apply raises CJK textblocks above the Mono 9px baseline; keep the mod
+                // column in step with its neighbour after every translation pass.
+                _statusModVersion.FontSize = _statusFfmpeg.FontSize;
+                _statusModVersion.FontWeight = _statusFfmpeg.FontWeight;
                 _appliedLang = I18n.CurrentLang;
                 // I18n.Apply walks every Button.Content, including the quality label. Paint it
                 // one last time so no later pass can leave the old level on screen.
@@ -2547,6 +2583,43 @@ namespace Hd2Qd.HD2Music
             _orderButton.ToolTip = "播放顺序 · " + order;
         }
 
+        /// <summary>The single source of truth for the status bar's mod column. Returns the raw
+        /// localisation key — or the composed "Mod &lt;version&gt;" text, which I18n.Text leaves
+        /// alone — so Verify can assert the exact state without building a window. The order is
+        /// the priority order: an import in flight hides every other signal.</summary>
+        internal static string ModStatusKey(UiState state)
+        {
+            if (!string.IsNullOrEmpty(state.ModImportStage)) return state.ModImportStage;
+            if (!state.GameRunning) return "游戏未启动";
+            if (!state.ModInstalled) return "Mod未安装";
+            if (!state.GameBeat) return "游戏启动中";
+            if (!string.IsNullOrEmpty(state.ModVersion)) return I18n.Text("MODVERSION ") + state.ModVersion;
+            return UnknownModKey;
+        }
+
+        /// <summary>The sixth column's paint attributes, derived from the same key as its text.
+        /// Kept pure so Verify can assert the accent/affordance/tooltip without a window; the
+        /// Theme tokens are applied here, not duplicated in the refresh path.</summary>
+        internal sealed class ModStatusAppearance
+        {
+            public Brush Foreground;
+            public Cursor Cursor;
+            public string ToolTipKey;
+        }
+
+        internal static ModStatusAppearance ModStatusVisual(UiState state)
+        {
+            string key = ModStatusKey(state);
+            bool importing = !string.IsNullOrEmpty(state.ModImportStage);
+            bool unknown = key == UnknownModKey;
+            return new ModStatusAppearance
+            {
+                Foreground = (importing || unknown) ? Theme.Yellow : Theme.Muted,
+                Cursor = unknown ? Cursors.Hand : Cursors.Arrow,
+                ToolTipKey = unknown ? "Mod版本未知，完整说明见诊断页" : null
+            };
+        }
+
         void RefreshCore(UiState state = null)
         {
             state = state ?? _engine.Snapshot();
@@ -2641,6 +2714,13 @@ namespace Hd2Qd.HD2Music
                 ? I18n.Text("DECODER MF")
                 : I18n.Text("FFMPEG ") + I18n.Text(decoderReady ? "OK" : "MISSING");
             _statusFfmpeg.Foreground = decoderReady ? Theme.Muted : Theme.Yellow;
+            string modKey = ModStatusKey(state);
+            bool importing = !string.IsNullOrEmpty(state.ModImportStage);
+            ModStatusAppearance visual = ModStatusVisual(state);
+            _statusModVersion.Text = I18n.Text(modKey) + (importing ? " " + state.ModImportPercent + "%" : "");
+            _statusModVersion.Foreground = visual.Foreground;
+            _statusModVersion.Cursor = visual.Cursor;
+            _statusModVersion.ToolTip = visual.ToolTipKey == null ? null : I18n.Text(visual.ToolTipKey);
         }
 
         void RefreshPeek(UiState state)

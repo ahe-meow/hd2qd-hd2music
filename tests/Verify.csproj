@@ -18,4 +18,8 @@
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="fixtures\hd2_music_135_stream.bin" LogicalName="fixtures.hd2_music_135_stream.bin" />
+  </ItemGroup>
+
 </Project>

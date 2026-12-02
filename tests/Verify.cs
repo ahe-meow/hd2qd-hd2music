@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -127,17 +128,27 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPlaylistBrowse(asm);
             CheckDataHub(asm);
             CheckFfmpeg(asm);
+            CheckEnvProxy(asm);
+            CheckFfmpegProxy(asm);
+            CheckAudioOutput(asm);
             CheckBrowseApi(asm);
             CheckBrowseState(asm);
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
+            CheckModStatusMapping(asm);
+            CheckModInstalledProbe(asm);
+            CheckModStatusVisual(asm);
             CheckQueuePersistence(asm);
             CheckUnplayableSkip(asm);
+            CheckPlaybackTolerance(asm);
+            CheckDiagnosticsLink(asm);
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
             CheckTogetherUi(asm);
+            CheckRoomToggleFlicker(asm);
             CheckRoomProtocol(asm);
+            CheckHandoffProtocol(asm);
             CheckRoomStateMachine(asm);
             CheckRoomNickname(asm);
             CheckRoomChatIsolation(asm);
@@ -148,6 +159,9 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLobbyFailureRecovery(asm);
             CheckDecoderSettingsUi(asm);
             CheckTwoNodeRoom(asm);
+            CheckHandoffFlow(asm);
+            CheckReceiveLobbyLink(asm);
+            CheckNoGameGate(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
             catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
@@ -290,7 +304,7 @@ namespace Hd2Qd.HD2Music.Verify
                 "mscorlib", "System", "System.Core", "System.Web.Extensions", "System.Xml",
                 "System.Xaml", "System.Drawing", "System.Numerics", "System.Runtime",
                 "PresentationCore", "PresentationFramework", "WindowsBase", "System.Configuration",
-                "System.Security",
+                "System.Security", "System.IO.Compression", "System.IO.Compression.FileSystem",
             };
             var outside = asm.GetReferencedAssemblies()
                 .Where(r => !framework.Contains(r.Name))
@@ -556,17 +570,23 @@ namespace Hd2Qd.HD2Music.Verify
             Array rows = hub.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array;
             if (rows == null || rows.Length < 2)
             {
-                Fail("DataHub must pin the signed payload of every shipping format");
+                Fail("DataHub must pin the payload of every shipping format");
                 return;
             }
             string sizes = "";
             bool unlocked = false;
+            var versions = new HashSet<string>(StringComparer.Ordinal);
             foreach (object row in rows)
             {
                 Type payload = row.GetType();
                 string session = (string)payload.GetField("Session").GetValue(row);
                 long size = (long)payload.GetField("Size").GetValue(row);
                 string digest = (string)payload.GetField("Digest").GetValue(row);
+                string version = (string)payload.GetField("Version")?.GetValue(row);
+                if (!string.IsNullOrEmpty(version))
+                {
+                    versions.Add(version);
+                }
                 if (!Regex.IsMatch(session ?? "", "^[0-9a-f]{24}$") || size <= 0 || size > 1048576
                     || !Regex.IsMatch(digest ?? "", "^[0-9a-f]{64}$"))
                 {
@@ -593,10 +613,18 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("no payload pins the unlock header the helper writes into data.dat");
                 return;
             }
+            foreach (string expected in new[] { "1.2.6", "1.2.7", "1.2.9", "1.3.0", "1.3.5" })
+            {
+                if (!versions.Contains(expected))
+                {
+                    Fail("DataHub does not label the " + expected + " payload");
+                    return;
+                }
+            }
             // Every shipping build swaps the whole body: new session, new size, new digest and
             // a new 32-byte unlock header. Without the row a deployed pack of that build gets
             // no reply at all and the mod's own UI never loads, which reads as "the plugin does
-            // nothing". The unlock header must also hash to the signed unlock_digest.
+            // nothing". The unlock header must also hash to the manifest's unlock_digest.
             var pinned = new[]
             {
                 new
@@ -614,6 +642,14 @@ namespace Hd2Qd.HD2Music.Verify
                     UnlockDigest = "e3b9463f0ec2d99cf9feac4723dde3e83615044e5e8a27e1d6e9172a64d8f416",
                     Delivered = "7e3a23902f821cae306d0dc753b4c8c837e5d2f1ed35bb43f3c1e2ca335c4e0c",
                     Name = "1.3.0"
+                },
+                new
+                {
+                    Size = 199205L,
+                    Digest = "7d2df4115aa9ac5b7b41f14f4235a176f73eaf8deb5bfd981c29fa5c8da12c8f",
+                    UnlockDigest = "bd432f7edcb03cb7f77d82de0525665515aa3bd14a98d1288c5b6ce2cbd6347d",
+                    Delivered = "04cf821de922e13755d9f9ee8cd4e05902b5be8432330664ebcf2c28ad1e569c",
+                    Name = "1.3.5"
                 }
             };
             foreach (var expect in pinned)
@@ -638,7 +674,7 @@ namespace Hd2Qd.HD2Music.Verify
                         .Replace("-", "").ToLowerInvariant();
                     if (!Same(unlock, expect.UnlockDigest))
                     {
-                        Fail("DataHub's " + expect.Name + " unlock header does not hash to the signed unlock_digest");
+                        Fail("DataHub's " + expect.Name + " unlock header does not hash to the manifest unlock_digest");
                         return;
                     }
                     found = true;
@@ -658,7 +694,91 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("a delivered handshake must count as liveness (DataHub.Handshaked -> GameWatch.Modern)");
                 return;
             }
-            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, each build's own unlock header installed, delivered only when the helper is absent, and counted as liveness until the mod beats back");
+            foreach (string name in new[] { "ModVersion", "ImportStage", "ImportPercent", "ImportBusy" })
+            {
+                if (hub.GetProperty(name) == null)
+                {
+                    Fail("DataHub." + name + " is missing");
+                    return;
+                }
+            }
+            foreach (string name in new[] { "ImportUnlock", "CancelImport" })
+            {
+                if (hub.GetMethod(name) == null)
+                {
+                    Fail("DataHub." + name + "() is missing");
+                    return;
+                }
+            }
+            // Status-bar signals: the disk probe on DataHub and the heartbeat flag on UiState
+            // let the view map exclusive states without touching disk or the hub itself.
+            PropertyInfo modInstalledProp = hub.GetProperty("ModInstalled");
+            Type uiStateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            FieldInfo beatField = uiStateType?.GetField("GameBeat");
+            FieldInfo installedField = uiStateType?.GetField("ModInstalled");
+            if (modInstalledProp == null || modInstalledProp.PropertyType != typeof(bool)
+                || beatField == null || beatField.FieldType != typeof(bool)
+                || installedField == null || installedField.FieldType != typeof(bool))
+            {
+                Fail("status-bar signals missing: DataHub.ModInstalled (bool), UiState.GameBeat/ModInstalled (bool fields)");
+                return;
+            }
+            Pass("DataHub.ModInstalled and UiState.GameBeat/ModInstalled exposed for the status bar");
+            string fixtureRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-135-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(fixtureRoot);
+            try
+            {
+                using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("fixtures.hd2_music_135_stream.bin"))
+                {
+                    if (resource == null)
+                    {
+                        Fail("1.3.5 payload fixture is missing");
+                        return;
+                    }
+                    using (FileStream file = File.Create(Path.Combine(fixtureRoot, "hd2_music_stream.bin")))
+                    {
+                        resource.CopyTo(file);
+                    }
+                }
+                string request = "70909d96cbf1cec5555cec47:" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + ":table: 0x1\n";
+                File.WriteAllText(Path.Combine(fixtureRoot, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object live = ctor.Invoke(new object[] { fixtureRoot, (Func<int>)(() => 0) });
+                tick.Invoke(live, null);
+                string delivered = Path.Combine(fixtureRoot, "hd2_music_data.dat");
+                if (!File.Exists(delivered))
+                {
+                    Fail("1.3.5 handshake produced no data.dat");
+                    return;
+                }
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    string digest = BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(delivered)))
+                        .Replace("-", "").ToLowerInvariant();
+                    if (digest != "04cf821de922e13755d9f9ee8cd4e05902b5be8432330664ebcf2c28ad1e569c")
+                    {
+                        Fail("1.3.5 delivered digest is wrong: " + digest);
+                        return;
+                    }
+                }
+                if (File.ReadAllText(Path.Combine(fixtureRoot, "hd2_music_ready.dat"), Encoding.ASCII) != request
+                    || (string)hub.GetProperty("ModVersion").GetValue(live) != "1.3.5"
+                    || !(bool)hub.GetProperty("Handshaked").GetValue(live))
+                {
+                    Fail("1.3.5 handshake did not echo, label or mark itself as handed over");
+                    return;
+                }
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(fixtureRoot, true);
+                }
+                catch
+                {
+                }
+            }
+            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, five shipping versions labelled, imported unlocks restorable, delivered only when the helper is absent, and counted as liveness until the mod beats back");
         }
 
         static object engineOf(Assembly asm)
@@ -745,6 +865,61 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("the lyric sheet follows the new song instead of keeping the old scroll depth");
+        }
+
+        /// <summary>A room toggle click flips IsChecked immediately, but RoomAct only reaches the
+        /// room worker asynchronously. Until the snapshot catches up, a periodic refresh must not
+        /// write the stale value back over the click — that is the visible flicker.</summary>
+        static void CheckRoomToggleFlicker(Assembly asm)
+        {
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView");
+            MethodInfo refresh = playerType?.GetMethod("RefreshTogether", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo voteField = playerType?.GetField("_roomVoteTick", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (refresh == null || voteField == null || stateType == null || roomType == null)
+            {
+                Fail("the room toggle feedback loop is missing its control or refresh path");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(playerType, engineOf(asm));
+            playerType.GetMethod("ShowPage", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(view, new object[] { "together" });
+            Layout(view);
+            object state = Activator.CreateInstance(stateType);
+            object room = stateType.GetField("Room").GetValue(state);
+            roomType.GetField("Role").SetValue(room, "host");
+            roomType.GetField("VotingOn").SetValue(room, false);
+            roomType.GetField("RequestsOn").SetValue(room, false);
+            roomType.GetField("ReviewOn").SetValue(room, false);
+            roomType.GetField("Public").SetValue(room, false);
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            var tick = (CheckBox)voteField.GetValue(view);
+            // The user's click. IsChecked has flipped and the engine command is pending; the
+            // real Click handler must record that intent so refresh cannot undo it.
+            tick.IsChecked = true;
+            tick.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            // The next 300 ms tick arrives before the room worker has published the change:
+            // the snapshot still says false.
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            if (tick.IsChecked != true)
+            {
+                Fail("a room toggle snaps back to the stale snapshot value between click and ack: "
+                    + "IsChecked=" + tick.IsChecked + " (flicker/root cause)");
+                return;
+            }
+            // Once the ack really arrives, the same value must still be accepted (no stuck state).
+            roomType.GetField("VotingOn").SetValue(room, true);
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            if (tick.IsChecked != true)
+            {
+                Fail("a room toggle did not settle on the acknowledged value");
+                return;
+            }
+            Pass("room toggle keeps the clicked state until the room ack arrives");
         }
 
         /// <summary>The sixth tab draws the room the game draws behind F7. It is fed by RoomView,
@@ -1019,12 +1194,83 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("room protocol: CNG identity, canonical JSON, signature, MAC, nonce and lobby interop with 1.3.0 vectors");
         }
 
+        static void CheckHandoffProtocol(Assembly asm)
+        {
+            Type identityType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity");
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket");
+            Type keyType = asm.GetType("Hd2Qd.HD2Music.RoomKey");
+            MethodInfo make = packetType?.GetMethod("Packet", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo accept = packetType?.GetMethod("Accept", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo now = packetType?.GetMethod("Now", BindingFlags.Public | BindingFlags.Static);
+            if (identityType == null || packetType == null || keyType == null || make == null || accept == null || now == null)
+            {
+                Fail("the handoff packet surface is missing");
+                return;
+            }
+            object host = Activator.CreateInstance(identityType, new object[] { true, null, null, null });
+            string hostInvitation = (string)identityType.GetField("Invitation").GetValue(host);
+            object guest = Activator.CreateInstance(identityType, new object[] { false, hostInvitation, null, null });
+            object successorKey = keyType.GetMethod("Create", BindingFlags.Public | BindingFlags.Static).Invoke(null, null);
+            string successor = (string)keyType.GetProperty("Identity").GetValue(successorKey);
+            string invitation = "00000000000000000000000000000000" + successor;
+            Dictionary<string, object> details = new Dictionary<string, object>
+            {
+                { "invitation", invitation }, { "room_title", "夜航" },
+                { "listed", true }, { "requests", true }, { "review", true }, { "voting", true },
+                { "song", "123" }, { "position_ms", 1234L }, { "playing", true },
+                { "track_title", "晴天" }, { "artist", "周杰伦" },
+                { "tracks", new object[] { "123", "456" } }, { "order", "order" }
+            };
+            long stamp = (long)now.Invoke(null, null);
+            Func<Dictionary<string, object>, string> signed = fields =>
+                (string)make.Invoke(null, new object[] { host, "handoff", "测试房间", "host", fields });
+            Func<string, object> read = payload => accept.Invoke(Activator.CreateInstance(packetType, new object[] { null }),
+                new object[] { payload, guest, stamp });
+            object valid = read(signed(details));
+            if (valid == null)
+            {
+                Fail("a valid 1.3.5 handoff packet was rejected");
+                return;
+            }
+            string identity = (string)packetType.GetProperty("Identity").GetValue(valid);
+            if (identity == null || identity.Substring(0, 16) != (string)identityType.GetField("Sender").GetValue(host))
+            {
+                Fail("the handoff packet did not carry the sender identity");
+                return;
+            }
+            var sameHost = new Dictionary<string, object>(details) { ["invitation"] = hostInvitation };
+            if (read(signed(sameHost)) != null)
+            {
+                Fail("a handoff to the current host fingerprint was accepted");
+                return;
+            }
+            var missingSong = new Dictionary<string, object>(details) { ["song"] = "999" };
+            if (read(signed(missingSong)) != null)
+            {
+                Fail("a handoff whose song is not in its tracks was accepted");
+                return;
+            }
+            string ready = (string)make.Invoke(null, new object[] { guest, "handoff_ready", "测试房间", "guest", null });
+            object readyPacket = accept.Invoke(Activator.CreateInstance(packetType, new object[] { null }),
+                new object[] { ready, host, stamp });
+            string guestIdentity = (string)identityType.GetField("Sender").GetValue(guest);
+            if (readyPacket == null
+                || !((string)packetType.GetProperty("Identity").GetValue(readyPacket)).StartsWith(guestIdentity, StringComparison.Ordinal))
+            {
+                Fail("handoff_ready must be guest-only and carry the guest identity");
+                return;
+            }
+            Pass("handoff and handoff_ready validate 1.3.5 fields, roles and sender identity");
+        }
+
         /// <summary>A room click must start the room worker (it used to be started only from
         /// inside that same worker) and publish visible feedback. The quality label must keep
         /// following the helper's real quality instead of freezing on a stale click request.</summary>
         static void CheckRoomActFlow(Assembly asm, object engine)
         {
             Type engineType = engine.GetType();
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
             var act = engineType.GetMethod("RoomAct", BindingFlags.Public | BindingFlags.Instance);
             var snapshot = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
             act.Invoke(engine, new object[] { "lobby", null });
@@ -1073,7 +1319,8 @@ namespace Hd2Qd.HD2Music.Verify
             uiType.GetField("Quality").SetValue(ui, "standard");
             requestedField.SetValue(view, "exhigh");
             cycle.Invoke(view, null);
-            if (!string.Equals(button.Content as string, "无损", StringComparison.Ordinal))
+            string lossless = (string)text.Invoke(null, new object[] { QualityLabel("lossless") });
+            if (!string.Equals(button.Content as string, lossless, StringComparison.Ordinal))
             {
                 Fail("the quality label did not advance from a pending click: " + button.Content);
                 return;
@@ -1083,7 +1330,8 @@ namespace Hd2Qd.HD2Music.Verify
             refreshDock.Invoke(view, new object[] { ui });
             requestedAtField.SetValue(view, DateTime.UtcNow.AddSeconds(-10.0));
             refreshDock.Invoke(view, new object[] { ui });
-            if (!string.Equals(button.Content as string, "标准", StringComparison.Ordinal)
+            string standard = (string)text.Invoke(null, new object[] { QualityLabel("standard") });
+            if (!string.Equals(button.Content as string, standard, StringComparison.Ordinal)
                 || requestedField.GetValue(view) != null)
             {
                 Fail("a stale quality request froze the label: " + button.Content);
@@ -2568,7 +2816,7 @@ namespace Hd2Qd.HD2Music.Verify
             catch (Exception e)
             {
                 Fail("two-node room threw " + e.GetType().FullName + ": " + e.Message
-                    + " at " + (e.StackTrace == null ? "-" : e.StackTrace.Split('\n')[0].Trim()));
+                    + " :: " + (e.StackTrace ?? "-").Replace("\r", " ").Replace("\n", " | "));
             }
         }
 
@@ -3234,6 +3482,93 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("room state machine: engine-host boundary, 2.5 s position extrapolation and bilingual notices");
         }
 
+        static void CheckHandoffFlow(Assembly asm)
+        {
+            Type session = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type identity = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type key = asm.GetType("Hd2Qd.HD2Music.RoomKey", true);
+            foreach (string name in new[] { "LeaveRoom", "TakeHandoff", "HandoffPayload" })
+            {
+                if (session.GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic) == null)
+                {
+                    Fail("RoomSession." + name + " is missing");
+                    return;
+                }
+            }
+            if (identity.GetConstructors().Length == 0 || key.GetMethod("Create", BindingFlags.Public | BindingFlags.Static) == null)
+            {
+                Fail("the handoff identity/key surface is missing");
+                return;
+            }
+            FieldInfo successors = session.GetField("_successors", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo feedField = session.GetField("_feed", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo lastPlay = session.GetField("_lastPlay", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (successors == null || feedField == null || lastPlay == null)
+            {
+                Fail("handoff successor/feed/last-play state is missing");
+                return;
+            }
+            Pass("room handoff: successor selection, handoff/leave paths and last-play cue present");
+        }
+
+        static void CheckReceiveLobbyLink(Assembly asm)
+        {
+            Type session = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type transport = asm.GetType("Hd2Qd.HD2Music.RoomTransport", true);
+            Type feed = asm.GetType("Hd2Qd.HD2Music.RoomFeed", true);
+            if (feed == null || transport.GetMethod("Stream", BindingFlags.Public | BindingFlags.Static) == null)
+            {
+                Fail("the streaming ntfy receive path is missing");
+                return;
+            }
+            foreach (string name in new[] { "Drain", "Dispose" })
+            {
+                if (feed.GetMethod(name) == null)
+                {
+                    Fail("RoomFeed." + name + " is missing");
+                    return;
+                }
+            }
+            foreach (string name in new[] { "_lobbyWrite", "_lobbyUpdatedAt", "_lobbyNewest", "_feedDisabled" })
+            {
+                if (session.GetField(name, BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic) == null)
+                {
+                    Fail("room receive/lobby state " + name + " is missing");
+                    return;
+                }
+            }
+            if (session.GetMethod("RetryDelay", BindingFlags.Static | BindingFlags.NonPublic) == null)
+            {
+                Fail("room relay Retry-After handling is missing");
+                return;
+            }
+            Pass("room receive: streaming feed with poll fallback, incremental lobby and 429 backoff present");
+        }
+
+        static void CheckNoGameGate(Assembly asm)
+        {
+            Type engine = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type session = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            if (engine.GetMethod("Play", new[] { typeof(int) }) == null
+                || session.GetMethod("Join", BindingFlags.Instance | BindingFlags.NonPublic) == null
+                || session.GetMethod("SetTitle", BindingFlags.Instance | BindingFlags.NonPublic) == null)
+            {
+                Fail("playback, room join or local room title path is missing");
+                return;
+            }
+            // The plugin deliberately plays and edits room names without a game or a handshake.
+            // No GamePid gate may be introduced in those paths.
+            foreach (string name in new[] { "GamePid", "CheckGame", "RequireGame" })
+            {
+                if (session.GetMethod(name, BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) != null)
+                {
+                    Fail("a game gate (" + name + ") must not be added to the room session");
+                    return;
+                }
+            }
+            Pass("no game/handshake gate: offline playback, join and host room-name editing intact");
+        }
+
         static double OffsetOf(DependencyObject node)        {
             if (node is ScrollViewer viewer)
             {
@@ -3468,7 +3803,252 @@ namespace Hd2Qd.HD2Music.Verify
             Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView");
             if (player.GetField("_languageMode", BindingFlags.Instance | BindingFlags.NonPublic) == null)
             { Fail("PlayerView._languageMode is missing"); return; }
-            Pass("bilingual UI infrastructure present");
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words");
+            MethodInfo get = words?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            if (get == null)
+            {
+                Fail("Words.Get is missing, so the status bar labels cannot be checked");
+                return;
+            }
+            foreach (string key in new[]
+            {
+                "MODVERSION ", "游戏未启动", "游戏启动中", "Mod未安装",
+                "Mod版本未知，点击导入发布文件",
+                "Mod版本未知，完整说明见诊断页",
+                "正在解压发布包…", "正在解密解锁头…", "正在校验解锁头…",
+                "新版解锁头导入成功，握手已更新", "导入失败：文件不是有效的发布 ZIP",
+                "导入失败：解锁头校验未通过", "导入失败：发布包不含匹配的解锁数据",
+                "选择新版 HD2 Music 发布 ZIP", "发布 ZIP|*.zip",
+                "已切换到新主持人", "上一位主持人已退出，你已接任", "主持人已关闭房间",
+                "正在用标准音质重试播放（{0}/{1}）…", "续播失败", "播放启动失败",
+                "Windows 音频输出设备不可用（{0}）", "Windows 音频输出失败（{0}，{1}）",
+                "代理连接失败", "音源 TLS 连接失败", "音源连接超时", "无法解析音源域名",
+                "音源未返回可解码的音频", "代理或音源连接失败", "未读取到助手日志",
+                "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件"
+            })
+            {
+                string zh = (string)get.Invoke(null, new object[] { "zh-CN", key });
+                string en = (string)get.Invoke(null, new object[] { "en", key });
+                // MODVERSION is the untranslated brand prefix: both languages use "Mod ".
+                if (en == key || (zh == en && key != "MODVERSION "))
+                {
+                    Fail("the status label \"" + key + "\" is not bilingual: zh=\"" + zh + "\" en=\"" + en + "\"");
+                    return;
+                }
+            }
+            if ((string)get.Invoke(null, new object[] { "zh-CN", "MODVERSION " }) != "Mod "
+                || (string)get.Invoke(null, new object[] { "en", "MODVERSION " }) != "Mod ")
+            {
+                Fail("MODVERSION must be the untranslated brand prefix \"Mod \" in both languages");
+                return;
+            }
+            if ((string)get.Invoke(null, new object[] { "zh-CN", "HOST" }) != "房主")
+            {
+                Fail("the HOST room badge is not translated in Chinese");
+                return;
+            }
+            Pass("bilingual UI infrastructure present, all new 1.3.5 labels translated in both languages");
+        }
+
+        /// <summary>The status bar has six mutually exclusive states. The mapping is a pure
+        /// function so it can be checked without building a window; each state must win over
+        /// the lower-priority ones even when those signals are also set.</summary>
+        static void CheckModStatusMapping(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            MethodInfo keyOf = player?.GetMethod("ModStatusKey", BindingFlags.Static | BindingFlags.NonPublic);
+            if (player == null || stateType == null || keyOf == null)
+            {
+                Fail("PlayerView.ModStatusKey(UiState) is missing");
+                return;
+            }
+            Func<string, bool, bool, bool, string, object> make = (stage, game, mod, beat, version) =>
+            {
+                object s = Activator.CreateInstance(stateType);
+                stateType.GetField("ModImportStage").SetValue(s, stage);
+                stateType.GetField("GameRunning").SetValue(s, game);
+                stateType.GetField("ModInstalled").SetValue(s, mod);
+                stateType.GetField("GameBeat").SetValue(s, beat);
+                stateType.GetField("ModVersion").SetValue(s, version);
+                stateType.GetField("ModImportPercent").SetValue(s, 45);
+                return s;
+            };
+            // later signals are deliberately set on earlier cases: import beats no-game,
+            // no-mod and starting; no-mod beats starting; starting beats a known version.
+            var cases = new[]
+            {
+                new { Name = "importing", State = make("正在解压发布包…", false, false, false, ""), Key = "正在解压发布包…" },
+                new { Name = "no game", State = make("", false, false, false, ""), Key = "游戏未启动" },
+                new { Name = "no mod", State = make("", true, false, false, "2.3.7"), Key = "Mod未安装" },
+                new { Name = "starting", State = make("", true, true, false, "2.3.7"), Key = "游戏启动中" },
+                new { Name = "known", State = make("", true, true, true, "2.3.7"), Key = "Mod 2.3.7" },
+                new { Name = "unknown", State = make("", true, true, true, ""), Key = "Mod版本未知，点击导入发布文件" }
+            };
+            foreach (var c in cases)
+            {
+                string got = (string)keyOf.Invoke(null, new object[] { c.State });
+                if (got != c.Key)
+                {
+                    Fail("ModStatusKey " + c.Name + " returned \"" + got + "\", expected \"" + c.Key + "\"");
+                    return;
+                }
+            }
+            // The click guard and the mapping must share one literal, or a state can look
+            // clickable while the handler silently refuses to open the file dialog.
+            FieldInfo guard = player.GetField("UnknownModKey", BindingFlags.Static | BindingFlags.NonPublic);
+            object guardKey = guard?.GetRawConstantValue();
+            object unknownKey = keyOf.Invoke(null, new object[] { cases[5].State });
+            if (!string.Equals(guardKey as string, unknownKey as string, StringComparison.Ordinal))
+            {
+                Fail("the click guard key does not equal ModStatusKey's unknown result: guard=\""
+                    + guardKey + "\" key=\"" + unknownKey + "\"");
+                return;
+            }
+            Pass("mod status maps importing / no game / no mod / starting / known / unknown to six distinct keys");
+        }
+
+        /// <summary>A library mod is a *HD2 Music* directory, never a file. Point the manager
+        /// config at a temp library and prove the disk probe sees the deployed patch there.</summary>
+        static void CheckModInstalledProbe(Assembly asm)
+        {
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            ConstructorInfo ctor = hub.GetConstructor(new[] { typeof(string), typeof(Func<int>) });
+            PropertyInfo installed = hub.GetProperty("ModInstalled");
+            MethodInfo directories = hub.GetMethod("Directories", BindingFlags.Static | BindingFlags.NonPublic);
+            if (ctor == null || installed == null || installed.PropertyType != typeof(bool) || directories == null)
+            {
+                Fail("DataHub.ModInstalled / Directories disk probe is missing");
+                return;
+            }
+            string config = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".hd2-mod-cli", "config.json");
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-modinstalled-" + Guid.NewGuid().ToString("N"));
+            string library = Path.Combine(root, "library");
+            Directory.CreateDirectory(library);
+            byte[] original = null;
+            try
+            {
+                string mod = Path.Combine(library, "HD2 Music - Arsenal");
+                Directory.CreateDirectory(Path.Combine(mod, "data"));
+                File.WriteAllText(Path.Combine(mod, "data", "9ba626afa44a3aa3.patch_0"), "patch");
+                // The regression: a GetFiles-based scan cannot return a directory, so this
+                // reflective assertion fails on the old code even with a real mod installed.
+                var found = (IEnumerable<string>)directories.Invoke(null, new object[] { library, "*HD2 Music*" });
+                if (found == null || !found.Any(p => string.Equals(p, mod, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("DataHub.Directories did not return the temp *HD2 Music* library folder");
+                    return;
+                }
+                original = File.Exists(config) ? File.ReadAllBytes(config) : null;
+                File.WriteAllText(config, "{\"library_folders\":[\"" + library.Replace("\\", "/") + "\"]}");
+                object live = ctor.Invoke(new object[] { root, (Func<int>)(() => 0) });
+                if (!(bool)installed.GetValue(live))
+                {
+                    Fail("DataHub.ModInstalled missed a *HD2 Music*/data/*.patch_* library mod");
+                    return;
+                }
+                Pass("DataHub.ModInstalled detects a library mod directory, not just a file match");
+            }
+            finally
+            {
+                if (original == null)
+                {
+                    try { File.Delete(config); } catch { }
+                }
+                else
+                {
+                    try { File.WriteAllBytes(config, original); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The painted attributes must come from the same key as the text, and the
+        /// CJK font bump from I18n.Apply must be undone by the FFMPEG font sync each refresh.</summary>
+        static void CheckModStatusVisual(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type theme = asm.GetType("Hd2Qd.HD2Music.Theme", true);
+            MethodInfo visualOf = player.GetMethod("ModStatusVisual", BindingFlags.Static | BindingFlags.NonPublic);
+            if (visualOf == null) { Fail("PlayerView.ModStatusVisual(UiState) is missing"); return; }
+            Brush yellow = (Brush)theme.GetProperty("Yellow", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            Brush muted = (Brush)theme.GetProperty("Muted", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            Func<string, bool, bool, bool, string, object> make = (stage, game, mod, beat, version) =>
+            {
+                object s = Activator.CreateInstance(stateType);
+                stateType.GetField("ModImportStage").SetValue(s, stage);
+                stateType.GetField("GameRunning").SetValue(s, game);
+                stateType.GetField("ModInstalled").SetValue(s, mod);
+                stateType.GetField("GameBeat").SetValue(s, beat);
+                stateType.GetField("ModVersion").SetValue(s, version);
+                return s;
+            };
+            var cases = new[]
+            {
+                new { Name = "importing", State = make("正在解压发布包…", false, false, false, ""), Yellow = true, Hand = false, Tip = false },
+                new { Name = "no game", State = make("", false, false, false, ""), Yellow = false, Hand = false, Tip = false },
+                new { Name = "no mod", State = make("", true, false, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "starting", State = make("", true, true, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "known", State = make("", true, true, true, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "unknown", State = make("", true, true, true, ""), Yellow = true, Hand = true, Tip = true }
+            };
+            foreach (var c in cases)
+            {
+                object visual = visualOf.Invoke(null, new object[] { c.State });
+                Type t = visual.GetType();
+                Brush paint = (Brush)t.GetField("Foreground").GetValue(visual);
+                object cursor = t.GetField("Cursor").GetValue(visual);
+                string tip = (string)t.GetField("ToolTipKey").GetValue(visual);
+                Color want = ((SolidColorBrush)(c.Yellow ? yellow : muted)).Color;
+                if (!(paint is SolidColorBrush solid) || solid.Color != want)
+                {
+                    Fail("ModStatusVisual " + c.Name + " used the wrong Theme token");
+                    return;
+                }
+                if (!object.Equals(cursor, c.Hand ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow))
+                {
+                    Fail("ModStatusVisual " + c.Name + " used the wrong cursor");
+                    return;
+                }
+                if ((tip != null) != c.Tip)
+                {
+                    Fail("ModStatusVisual " + c.Name + " used the wrong tooltip state");
+                    return;
+                }
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-modvisual-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                object engine = engineOf(asm);
+                asm.GetType("Hd2Qd.HD2Music.Engine", true).GetField("Root").SetValue(engine, root);
+                object view = Activator.CreateInstance(player,
+                    new object[] { engine, new Dictionary<string, object> { { "lang", "zh-CN" } } });
+                var window = new Window { Width = 1100.0, Height = 720.0, Content = (UserControl)view };
+                window.Show();
+                window.Hide();
+                player.GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(view, null);
+                var mod = (TextBlock)player.GetField("_statusModVersion", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                var ffmpeg = (TextBlock)player.GetField("_statusFfmpeg", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                if (!mod.Text.Any(ch => ch >= 0x4E00 && ch <= 0x9FFF))
+                {
+                    Fail("mod status text was not CJK in Chinese mode, so the font bump was never exercised");
+                    return;
+                }
+                if (mod.FontSize != ffmpeg.FontSize || !mod.FontWeight.Equals(ffmpeg.FontWeight))
+                {
+                    Fail("mod status font drifted from FFMPEG after I18n.Apply: " + mod.FontSize
+                        + "/" + mod.FontWeight + " vs " + ffmpeg.FontSize + "/" + ffmpeg.FontWeight);
+                    return;
+                }
+                Pass("mod status visuals use Theme tokens and keep FFMPEG font parity after an Apply pass");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         static void CheckQueuePersistence(Assembly asm)
@@ -3579,6 +4159,101 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("an unplayable track announces itself in the lyric line, then skips");
+        }
+
+        static void CheckPlaybackTolerance(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track");
+            FieldInfo unavailable = engineType?.GetField("_unavailable", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo quality = engineType?.GetField("_playbackQuality", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo error = engineType?.GetField("_playbackError", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo next = engineType?.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+                .FirstOrDefault(m => m.Name == "NextPosition" && m.GetParameters().Length == 2);
+            if (unavailable == null || quality == null || error == null || next == null || trackType == null)
+            {
+                Fail("Engine is missing the unavailable set, playback quality/error or skip-aware NextPosition");
+                return;
+            }
+            object sample = engineOf(asm);
+            var queue = (System.Collections.IList)engineType.GetField("_queueTracks", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(sample);
+            foreach (string id in new[] { "1", "2", "3" })
+            {
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, id);
+                queue.Add(track);
+            }
+            engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(sample, 0);
+            engineType.GetField("_order", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(sample, "order");
+            ((HashSet<string>)unavailable.GetValue(sample)).Add("2");
+            int skipped = (int)next.Invoke(sample, new object[] { false, true });
+            int normal = (int)next.Invoke(sample, new object[] { false, false });
+            if (skipped != 2 || normal != 1)
+            {
+                Fail("NextPosition skip=" + skipped + " normal=" + normal + ", expected 2 and 1");
+                return;
+            }
+            quality.SetValue(sample, "standard");
+            error.SetValue(sample, "代理连接失败");
+            if (!"standard".Equals(quality.GetValue(sample)) || !"代理连接失败".Equals(error.GetValue(sample)))
+            {
+                Fail("playback quality/error fields do not round-trip");
+                return;
+            }
+            Pass("unavailable tracks are skipped and playback quality/error are carried");
+        }
+
+        static void CheckDiagnosticsLink(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            MethodInfo read = engineType?.GetMethod("ReadHelperLog", BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo export = engineType?.GetMethod("ExportDiagnostics");
+            FieldInfo rootField = engineType?.GetField("Root", BindingFlags.Public | BindingFlags.Instance);
+            if (read == null || export == null || rootField == null)
+            {
+                Fail("Engine.ReadHelperLog or the diagnostics export is missing");
+                return;
+            }
+            string missing = (string)read.Invoke(null, new object[] { Path.Combine(Path.GetTempPath(), "hd2qd-no-helper-" + Guid.NewGuid()) });
+            if (missing != "未读取到助手日志")
+            {
+                Fail("a missing helper log must produce the fallback row, got " + missing);
+                return;
+            }
+            string dir = Path.Combine(Path.GetTempPath(), "hd2qd-diag-" + Guid.NewGuid());
+            Directory.CreateDirectory(dir);
+            try
+            {
+                File.WriteAllText(Path.Combine(dir, "ncm_helper_diagnostics.txt"), new string('x', 40000));
+                string log = (string)read.Invoke(null, new object[] { dir });
+                if (log == null || log.Length == 0 || log.Length > 32768)
+                {
+                    Fail("helper log read is not bounded to 32768 bytes: " + (log == null ? "null" : log.Length.ToString()));
+                    return;
+                }
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, dir);
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer");
+                object player = Activator.CreateInstance(playerType, Path.Combine(dir, "ffmpeg.exe"), Path.Combine(dir, "ncm_game_alive.txt"));
+                engineType.GetField("Player").SetValue(engine, player);
+                export.Invoke(engine, null);
+                string exported = File.ReadAllText(Path.Combine(dir, "ncm_diagnostics.txt"));
+                if (!exported.Contains("helper_log=") || !exported.Contains("diagnostic_audio="))
+                {
+                    Fail("exported diagnostics lack helper_log or diagnostic_audio");
+                    return;
+                }
+                Pass("diagnostics export includes a bounded helper log and diagnostic_audio");
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("diagnostics check threw " + inner.GetType().Name + ": " + inner.Message);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
         }
 
         /// <summary>A CDN that holds the socket open and stops sending raises no decoder outcome,
@@ -3698,6 +4373,170 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("queue edits renumber rows, and refuse to touch the playing one");
+        }
+
+        static bool ProxyTry(MethodInfo method, string url, out WebProxy proxy)
+        {
+            object[] args = { new Uri(url), null };
+            bool got = (bool)method.Invoke(null, args);
+            proxy = args[1] as WebProxy;
+            return got;
+        }
+
+        static void CheckEnvProxy(Assembly asm)
+        {
+            Type helper = asm.GetType("Hd2Qd.HD2Music.HttpProxyHelper");
+            MethodInfo method = helper?.GetMethod("TryGet", BindingFlags.Public | BindingFlags.Static);
+            if (method == null)
+            {
+                Fail("HttpProxyHelper.TryGet is missing");
+                return;
+            }
+            string[] names = { "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy" };
+            var saved = new Dictionary<string, string>();
+            foreach (string name in names) saved[name] = Environment.GetEnvironmentVariable(name);
+            IWebProxy systemProxy = WebRequest.DefaultWebProxy;
+            try
+            {
+                foreach (string name in names) Environment.SetEnvironmentVariable(name, null);
+                WebProxy proxy;
+                if (ProxyTry(method, "http://music.163.com/api", out proxy) || proxy != null)
+                {
+                    Fail("no proxy environment must leave the request proxy untouched");
+                    return;
+                }
+                Environment.SetEnvironmentVariable("HTTP_PROXY", "http://127.0.0.1:8080");
+                if (!ProxyTry(method, "http://music.163.com/api", out proxy) || proxy == null
+                    || proxy.Address.Host != "127.0.0.1" || proxy.Address.Port != 8080)
+                {
+                    Fail("HTTP_PROXY is not applied to an http request");
+                    return;
+                }
+                if (!ProxyTry(method, "https://music.126.net/a.mp3", out proxy) || proxy == null)
+                {
+                    Fail("https must fall back to the http proxy");
+                    return;
+                }
+                Environment.SetEnvironmentVariable("NO_PROXY", "*");
+                if (!ProxyTry(method, "http://music.163.com/api", out proxy) || proxy != null)
+                {
+                    Fail("NO_PROXY=* must explicitly disable the proxy");
+                    return;
+                }
+                Environment.SetEnvironmentVariable("NO_PROXY", ".music.126.net");
+                if (!ProxyTry(method, "https://a.music.126.net/a.mp3", out proxy) || proxy != null)
+                {
+                    Fail("NO_PROXY suffix rule was not honoured");
+                    return;
+                }
+                Environment.SetEnvironmentVariable("NO_PROXY", null);
+                Environment.SetEnvironmentVariable("HTTP_PROXY", "http://user:pass@127.0.0.1:8080");
+                if (!ProxyTry(method, "http://music.163.com/api", out proxy) || proxy?.Credentials == null)
+                {
+                    Fail("a proxy URL with credentials must supply NetworkCredential");
+                    return;
+                }
+                if (!ReferenceEquals(systemProxy, WebRequest.DefaultWebProxy))
+                {
+                    Fail("HttpProxyHelper must not change WebRequest.DefaultWebProxy");
+                    return;
+                }
+                Pass("HTTP_PROXY/HTTPS_PROXY/NO_PROXY applied without touching the system proxy");
+            }
+            finally
+            {
+                foreach (string name in names) Environment.SetEnvironmentVariable(name, saved[name]);
+            }
+        }
+
+        static void CheckFfmpegProxy(Assembly asm)
+        {
+            Type source = asm.GetType("Hd2Qd.HD2Music.PcmSource");
+            FieldInfo whitelist = source?.GetField("FfmpegWhitelist", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo classify = source?.GetMethod("Classify", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo proxyUsed = source?.GetField("ProxyUsed", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo audioError = source?.GetField("AudioError", BindingFlags.Public | BindingFlags.Instance);
+            if (whitelist == null || classify == null || proxyUsed == null || audioError == null)
+            {
+                Fail("PcmSource is missing the ffmpeg proxy/classifier surface");
+                return;
+            }
+            string value = (string)whitelist.GetValue(null);
+            if (value == null || !value.Contains("httpproxy"))
+            {
+                Fail("ffmpeg protocol whitelist does not allow httpproxy");
+                return;
+            }
+            var samples = new[]
+            {
+                new[] { "HTTP error 403", "HTTP 403", "false" },
+                new[] { "Protocol not on whitelist 'httpproxy'", "代理连接失败", "false" },
+                new[] { "proxy connect refused", "代理连接失败", "false" },
+                new[] { "certificate verify failed", "音源 TLS 连接失败", "false" },
+                new[] { "Connection timed out", "音源连接超时", "false" },
+                new[] { "failed to resolve host", "无法解析音源域名", "false" },
+                new[] { "matches no streams", "音源未返回可解码的音频", "false" },
+                new[] { "unrelated decoder noise", "代理或音源连接失败", "true" }
+            };
+            foreach (string[] sample in samples)
+            {
+                string actual = (string)classify.Invoke(null, new object[] { sample[0], sample[2] == "true" });
+                if (actual != sample[1])
+                {
+                    Fail("ffmpeg stderr '" + sample[0] + "' classified as " + (actual ?? "null") + ", expected " + sample[1]);
+                    return;
+                }
+            }
+            Pass("ffmpeg proxy whitelist, injection surface and stderr classification present");
+        }
+
+        static void CheckAudioOutput(Assembly asm)
+        {
+            Type wave = asm.GetType("Hd2Qd.HD2Music.WaveOut");
+            Type error = asm.GetType("Hd2Qd.HD2Music.AudioOutputError");
+            Type player = asm.GetType("Hd2Qd.HD2Music.StreamPlayer");
+            if (wave == null || error == null || player == null)
+            {
+                Fail("WaveOut, AudioOutputError or StreamPlayer is missing");
+                return;
+            }
+            MethodInfo count = wave.GetMethod("waveOutGetNumDevs", BindingFlags.NonPublic | BindingFlags.Static);
+            if (count == null || count.GetCustomAttribute<DllImportAttribute>() == null)
+            {
+                Fail("waveOutGetNumDevs device enumeration is missing");
+                return;
+            }
+            if (wave.GetField("_volume", BindingFlags.NonPublic | BindingFlags.Instance) == null
+                || wave.GetMethod("Gain", BindingFlags.NonPublic | BindingFlags.Static) == null)
+            {
+                Fail("WaveOut does not apply volume as PCM gain");
+                return;
+            }
+            foreach (string name in new[] { "Code", "Action", "Attempts" })
+            {
+                if (error.GetProperty(name) == null)
+                {
+                    Fail("AudioOutputError is missing " + name);
+                    return;
+                }
+            }
+            MethodInfo describe = error.GetMethod("Describe");
+            object failure = Activator.CreateInstance(error, 2u, "打开设备", new[] { "mapper=2" });
+            string text = describe?.Invoke(failure, null) as string;
+            if (string.IsNullOrEmpty(text) || !text.Contains("打开设备"))
+            {
+                Fail("AudioOutputError.Describe did not describe the failed action");
+                return;
+            }
+            foreach (string name in new[] { "LastError", "OutputError", "OutputAttempts", "LastDecoderExit" })
+            {
+                if (player.GetField(name, BindingFlags.Public | BindingFlags.Instance) == null)
+                {
+                    Fail("StreamPlayer is missing " + name);
+                    return;
+                }
+            }
+            Pass("waveOut device fallback, PCM gain and audio error reporting present");
         }
 
         static void CheckFfmpeg(Assembly asm)

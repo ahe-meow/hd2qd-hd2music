@@ -215,6 +215,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// the game's diagnostics page shows it, and the export writes the same line.</summary>
 	private string _recovery = "";
 
+	/// <summary>Song ids that yielded no playable stream this run: skip them instead of retrying
+	/// the same VIP or unlicensed track on every pass through the queue.</summary>
+	private readonly HashSet<string> _unavailable = new HashSet<string>(StringComparer.Ordinal);
+
+	/// <summary>Quality chosen for the current playback attempt; a zero-position failure retries
+	/// once at standard without changing the listener's saved quality.</summary>
+	private string _playbackQuality;
+
+	private string _playbackError = "";
+
 	private readonly List<Playlist> _lists = new List<Playlist>();
 
 	// browsing a playlist shows its tracks here without replacing what is playing
@@ -791,6 +801,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_dataHub = new DataHub(Root, delegate
 		{
 			return Player.GameWatch.Pid;
+		}, delegate(string key)
+		{
+			Post(delegate
+			{
+				lock (_lock)
+				{
+					_notice = key;
+				}
+			});
 		});
 		LoadSettings();
 		RestoreQueue();
@@ -830,6 +849,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	public void Dispose()
 	{
 		_stopped = true;
+		CancelModImport();
 		try
 		{
 			_queue.CompleteAdding();
@@ -953,6 +973,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		catch
 		{
+		}
+	}
+
+	/// <summary>Import a release ZIP's unlock header on a dedicated task, never on the command
+	/// worker; the handshake and every other command must keep running while it works.</summary>
+	public void ImportUnlock(string path)
+	{
+		if (_dataHub != null)
+		{
+			_dataHub.ImportUnlock(path);
+		}
+	}
+
+	public bool IsModImportBusy => _dataHub != null && _dataHub.ImportBusy;
+
+	public void CancelModImport()
+	{
+		if (_dataHub != null)
+		{
+			_dataHub.CancelImport();
 		}
 	}
 
@@ -1628,10 +1668,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				Account = _account,
 				Notice = _notice,
+				ModVersion = _dataHub != null ? _dataHub.ModVersion : "",
+				ModImportStage = _dataHub != null ? _dataHub.ImportStage : "",
+				ModImportPercent = _dataHub != null ? _dataHub.ImportPercent : 0,
 				PreviewListId = _previewId,
 				PreviewListName = _previewName,
 				PlaylistTracks = new List<Track>(_previewTracks),
 				GameRunning = Player != null && Player.GameWatch != null && Player.GameWatch.Pid > 0,
+				GameBeat = Player != null && Player.GameWatch != null && Player.GameWatch.Beat,
+				ModInstalled = _dataHub != null && _dataHub.ModInstalled,
 				State = _state,
 				Title = ((track != null) ? track.Title : ""),
 				Artist = ((track != null) ? track.Artist : ""),
@@ -3320,12 +3365,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (!keepResumeAttempts)
 			{
 				_resumeAttempts = 0;
+				_unavailable.Clear();
+				_playbackQuality = null;
+				_playbackError = "";
 			}
 		}
 		string text;
 		try
 		{
-			text = Api.PreferredStream(track.Id, _quality);
+			text = Api.PreferredStream(track.Id, _playbackQuality ?? _quality);
 		}
 		catch (Exception ex)
 		{
@@ -3357,7 +3405,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			lock (_lock)
 			{
 				_state = "idle";
-				_notice = "无法启动音频解码";
+				_notice = string.IsNullOrEmpty(Player.LastError) ? "无法启动音频解码" : Player.LastError;
+				_playbackError = _notice;
 				return;
 			}
 		}
@@ -3615,6 +3664,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return;
 			}
 			Track track = _queueTracks[index];
+			_unavailable.Add(track.Id);
 			_blockedCount++;
 			if (_blockedCount > _queueTracks.Count)
 			{
@@ -3635,7 +3685,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_notice = I18n.Text("正在切到下一首…");
 			// the state file only carries the sentence: keep the id and the level asked for,
 			// or a report of "it will not play" cannot be told from a broken download
-			Util.Log("unplayable id=" + track.Id + " quality=" + _quality);
+			Util.Log("unplayable id=" + track.Id + " quality=" + (_playbackQuality ?? _quality));
 		}
 		// The track being left must not keep playing under a "skipping" notice: left running,
 		// it also reported "playing" on the next tick and the pending advance was dropped.
@@ -3669,7 +3719,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_blocked = null;
 			_blockedIndex = -1;
 		}
-		Next();
+		NextSkippingUnavailable();
+	}
+
+	private void NextSkippingUnavailable()
+	{
+		StopAudition(restorePause: false);
+		Post(delegate
+		{
+			StartPlayAt(NextPosition(manual: true, skipUnavailable: true), 0.0);
+		});
 	}
 
 	private void LoadLyrics(string song)
@@ -3714,11 +3773,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	private int NextPosition(bool manual)
+	private int NextPosition(bool manual, bool skipUnavailable = false)
 	{
+		HashSet<string> blocked = skipUnavailable ? _unavailable : null;
 		lock (_lock)
 		{
-			if (_priorityNext.HasValue)
+			if (_priorityNext.HasValue && !IsBlocked(_priorityNext.Value))
 			{
 				// a row the listener moved up to play next wins over the order, even shuffle
 				return _priorityNext.Value;
@@ -3728,24 +3788,35 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				return _index + 1;
 			}
-			if (_order == "loop" && _queueTracks.Count > 0 && _index >= _queueTracks.Count - 1)
+			if (_order == "loop" && _queueTracks.Count > 0 && _index >= _queueTracks.Count - 1 && !IsBlocked(0))
 			{
 				return 0;
 			}
-			if (_order == "repeat" && !manual && _index >= 0)
+			if (_order == "repeat" && !manual && _index >= 0 && !IsBlocked(_index))
 			{
 				return _index;
 			}
 			if (_order != "shuffle" || _queueTracks.Count < 2)
 			{
-				return _index + 1;
+				if (blocked == null)
+				{
+					return _index + 1;
+				}
+				for (int i = Math.Max(0, _index + 1); i < _queueTracks.Count; i++)
+				{
+					if (!IsBlocked(i))
+					{
+						return i;
+					}
+				}
+				return _queueTracks.Count;
 			}
-			if (!_shuffleNext.HasValue)
+			if (!_shuffleNext.HasValue || IsBlocked(_shuffleNext.Value))
 			{
 				List<int> list = new List<int>();
 				for (int i = 0; i < _queueTracks.Count; i++)
 				{
-					if (i != _index && !_shufflePlayed.Contains(i))
+					if (i != _index && !IsBlocked(i) && !_shufflePlayed.Contains(i))
 					{
 						list.Add(i);
 					}
@@ -3753,10 +3824,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				if (list.Count == 0)
 				{
 					_shufflePlayed.Clear();
-					_shufflePlayed.Add(_index);
+					if (_index >= 0)
+					{
+						_shufflePlayed.Add(_index);
+					}
 					for (int j = 0; j < _queueTracks.Count; j++)
 					{
-						if (j != _index)
+						if (j != _index && !IsBlocked(j))
 						{
 							list.Add(j);
 						}
@@ -3764,11 +3838,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				if (list.Count == 0)
 				{
-					return _index + 1;
+					return _queueTracks.Count;
 				}
 				_shuffleNext = list[new Random().Next(list.Count)];
 			}
 			return _shuffleNext.Value;
+		}
+
+		bool IsBlocked(int i)
+		{
+			return blocked != null && i >= 0 && i < _queueTracks.Count && blocked.Contains(_queueTracks[i].Id);
 		}
 	}
 
@@ -4195,6 +4274,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			endedPosition = Player.EndedPosition;
 			resumeAttempts = _resumeAttempts;
 			heard = endedPosition - Player.Offset > 0.5;
+			string error = Player.LastError;
+			if (!string.IsNullOrEmpty(error))
+			{
+				_playbackError = error;
+			}
+			if (endedPosition <= 0.0 && _playbackQuality == null && _quality != "standard")
+			{
+				// a source that never made a sound may simply be unavailable at the saved
+				// quality; retry once at standard before spending a resume attempt
+				_playbackQuality = "standard";
+			}
 			if (index < 0 || index >= _queueTracks.Count)
 			{
 				_state = "idle";
@@ -4205,7 +4295,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (giveUp)
 			{
 				_state = "idle";
-				_notice = heard ? "续播失败，点播放从原处重试" : "";
+				_notice = heard
+					? (string.IsNullOrEmpty(_playbackError) ? "续播失败，点播放从原处重试" : "续播失败：" + _playbackError)
+					: (string.IsNullOrEmpty(_playbackError) ? "" : "播放启动失败：" + _playbackError);
 				if (heard)
 				{
 					// keep the break point: pressing play picks the track up where it stopped
@@ -4218,7 +4310,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_resumeAttempts = resumeAttempts + 1;
 				_state = "buffering";
 				int total = RetriesBeforeGivingUp(heard);
-				_notice = Words.F(I18n.CurrentLang, "正在从断开位置续播（{0}/{1}）…", resumeAttempts + 1, total);
+				_notice = (endedPosition <= 0.0 && _playbackQuality == "standard")
+					? Words.F(I18n.CurrentLang, "正在用标准音质重试播放（{0}/{1}）…", resumeAttempts + 1, total)
+					: Words.F(I18n.CurrentLang, "正在从断开位置续播（{0}/{1}）…", resumeAttempts + 1, total);
 				_recovery = "retry:" + (resumeAttempts + 1) + ":" + Moment(endedPosition);
 			}
 		}
@@ -4633,6 +4727,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			"lyric_at=" + ((index >= 0 && index < list7.Count) ? list7[index].At.ToString("0.000", CultureInfo.InvariantCulture) : ""),
 			"lyric_total=" + list7.Count.ToString(CultureInfo.InvariantCulture),
 			"diagnostic_recovery=" + Util.Clean(recovery),
+			"diagnostic_audio=" + Util.Clean(_playbackError),
 			"cover_key=" + text2,
 			"cover_texture_key=" + text3,
 			"mini_texture_key=" + text4
@@ -4772,6 +4867,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>The upstream helper's rolling log, when it is the one running. Bounded so a large
+	/// log cannot inflate a bug report; a missing file is a normal state, not a failure.</summary>
+	internal static string ReadHelperLog(string root)
+	{
+		string path = Path.Combine(root ?? "", "ncm_helper_diagnostics.txt");
+		try
+		{
+			byte[] bytes = File.ReadAllBytes(path);
+			return Encoding.UTF8.GetString(bytes, 0, Math.Min(32768, bytes.Length));
+		}
+		catch
+		{
+			return "未读取到助手日志";
+		}
+	}
+
 	/// <summary>Write everything a bug report needs into one file next to the state file: what the
 	/// plugin thinks it is doing, what the decoder is doing, and whether the files the game reads
 	/// are being written at all.</summary>
@@ -4815,9 +4926,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				list.Add("decoder=active:" + (Player.Active ? "yes" : "no") + " awaiting:" + (Player.AwaitingPlay ? "yes" : "no")
 					+ " state:" + Player.Status.State + " pos:" + Number(Player.Status.Pos) + " dur:" + Number(Player.Status.Dur)
 					+ " outcome:" + (Player.Outcome.HasValue ? Player.Outcome.Value.ToString(CultureInfo.InvariantCulture) : "-"));
+				list.Add("audio_error=" + Util.Clean(Player.LastError) + " output_error=" + (Player.OutputError ? "yes" : "no")
+					+ " decoder_exit=" + (Player.LastDecoderExit.HasValue ? Player.LastDecoderExit.Value.ToString(CultureInfo.InvariantCulture) : "-")
+					+ " attempts=" + Util.Clean(Player.OutputAttempts));
+				list.Add("diagnostic_audio=" + Util.Clean(_playbackError));
 			}
 		}
 		string file = Path.Combine(Root, "ncm_diagnostics.txt");
+		list.Add("helper_log=" + Util.Clean(ReadHelperLog(Root)));
 		try
 		{
 			FileInfo info = new FileInfo(Path.Combine(Root, "ncm_state.txt"));

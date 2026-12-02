@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using IStream = System.Runtime.InteropServices.ComTypes.IStream;
 using STATSTG = System.Runtime.InteropServices.ComTypes.STATSTG;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace Hd2Qd.HD2Music;
@@ -78,6 +79,51 @@ public sealed class PcmSource
 
 	/// <summary>Why Media Foundation did not open the stream, when it did not.</summary>
 	public string MfError;
+
+	/// <summary>ffmpeg needs httpproxy in the whitelist to tunnel through an HTTP proxy.</summary>
+	public const string FfmpegWhitelist = "http,https,httpproxy,tcp,tls,crypto,data";
+
+	/// <summary>First classified decoder error from stderr, for the diagnostics file.</summary>
+	public string AudioError = "";
+
+	public bool ProxyUsed;
+
+	public int? ExitCode => _process != null && _process.HasExited ? _process.ExitCode : (int?)null;
+
+	public static string Classify(string line, bool proxyUsed)
+	{
+		if (string.IsNullOrWhiteSpace(line))
+		{
+			return null;
+		}
+		string text = line.ToLowerInvariant();
+		Match code = Regex.Match(text, @"(?:http (?:error|status(?: code)?|code)|server returned)\s+([45]\d\d)\b");
+		if (code.Success)
+		{
+			return "HTTP " + code.Groups[1].Value;
+		}
+		if (text.Contains("not on whitelist") || text.Contains("proxy"))
+		{
+			return "代理连接失败";
+		}
+		if (text.Contains("certificate") || text.Contains("tls"))
+		{
+			return "音源 TLS 连接失败";
+		}
+		if (text.Contains("timed out"))
+		{
+			return "音源连接超时";
+		}
+		if (text.Contains("failed to resolve") || text.Contains("getaddrinfo"))
+		{
+			return "无法解析音源域名";
+		}
+		if (text.Contains("invalid data") || text.Contains("matches no streams"))
+		{
+			return "音源未返回可解码的音频";
+		}
+		return proxyUsed ? "代理或音源连接失败" : null;
+	}
 
 	PcmSource(string url, double position, string ffmpeg)
 	{
@@ -293,7 +339,7 @@ public sealed class PcmSource
 			RedirectStandardError = true
 		};
 		StringBuilder arguments = new StringBuilder();
-		arguments.Append("-nostdin -hide_banner -loglevel error -protocol_whitelist http,https,tcp,tls,crypto,data ");
+		arguments.Append("-nostdin -hide_banner -loglevel error -protocol_whitelist ").Append(FfmpegWhitelist).Append(' ');
 		arguments.Append("-rw_timeout 8000000 -reconnect 1 -reconnect_on_network_error 1 -reconnect_delay_max 2 ");
 		if (_position > 0.0)
 		{
@@ -302,9 +348,30 @@ public sealed class PcmSource
 		arguments.Append("-i \"").Append(_url.Replace("\"", "\\\"")).Append("\" ");
 		arguments.Append("-map 0:a:0 -ac 2 -ar ").Append(Rate).Append(" -f s16le pipe:1");
 		info.Arguments = arguments.ToString();
-		Process process = new Process { StartInfo = info, EnableRaisingEvents = false };
-		process.ErrorDataReceived += delegate
+		bool proxyUsed = false;
+		if (HttpProxyHelper.TryGet(new Uri(_url), out WebProxy configured) && configured?.Address != null
+			&& string.Equals(configured.Address.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
 		{
+			string address = configured.Address.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
+			info.EnvironmentVariables.Remove("HTTP_PROXY");
+			info.EnvironmentVariables.Remove("http_proxy");
+			info.EnvironmentVariables["http_proxy"] = address;
+			proxyUsed = true;
+		}
+		ProxyUsed = proxyUsed;
+		Process process = new Process { StartInfo = info, EnableRaisingEvents = false };
+		process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+		{
+			string classified = Classify(e.Data, proxyUsed);
+			if (string.IsNullOrEmpty(classified))
+			{
+				return;
+			}
+			if (AudioError.Length == 0 || (!AudioError.StartsWith("HTTP ", StringComparison.Ordinal)
+					&& classified.StartsWith("HTTP ", StringComparison.Ordinal)))
+			{
+				AudioError = classified;
+			}
 		};
 		if (!process.Start())
 		{
@@ -799,6 +866,10 @@ internal sealed class NetStream : IStream
 	{
 		Close();
 		HttpWebRequest request = (HttpWebRequest)WebRequest.Create(_url);
+		if (HttpProxyHelper.TryGet(new Uri(_url), out WebProxy proxy))
+		{
+			request.Proxy = proxy;
+		}
 		request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 		request.Timeout = TimeoutMs;
 		request.ReadWriteTimeout = TimeoutMs;

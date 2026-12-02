@@ -15,7 +15,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>HD2QD.HD2Music</AssemblyName>
     <RootNamespace>Hd2Qd.HD2Music</RootNamespace>
-    <Version>2.3.8</Version>
+    <Version>2.4.0</Version>
     <Product>HD2QD HD2 Music</Product>
     <Company>ahe-meow</Company>
     <Copyright>MIT License</Copyright>
@@ -39,6 +39,7 @@
     <Compile Include="CoverArt.cs" />
     <Compile Include="CoverService.cs" />
     <Compile Include="DataHub.cs" />
+    <Compile Include="DataHub.Import.cs" />
     <Compile Include="Engine.cs" />
     <Compile Include="Engine.Room.cs" />
     <Compile Include="Ffmpeg.cs" />
@@ -92,6 +93,8 @@
     <EmbeddedResource Include="$(PkgQRCoder)\lib\net40\QRCoder.dll" LogicalName="QRCoder.dll" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Security" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
 </Project>

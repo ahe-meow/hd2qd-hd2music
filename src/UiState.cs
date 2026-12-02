@@ -8,7 +8,17 @@ public sealed class UiState
 
 	public string Notice = "";
 
+	public string ModVersion = "";
+
+	public string ModImportStage = "";
+
+	public int ModImportPercent;
+
 	public bool GameRunning;
+
+	public bool GameBeat;
+
+	public bool ModInstalled;
 
 	public string State = "idle";
 
