@@ -2441,10 +2441,19 @@ namespace Hd2Qd.HD2Music
                 // page controls and dynamic labels are built/updated during RefreshCore;
                 // translate afterwards so newly added controls are covered too
                 I18n.Apply(this);
-                // I18n.Apply raises CJK textblocks above the Mono 9px baseline; keep the mod
-                // column in step with its neighbour after every translation pass.
-                _statusModVersion.FontSize = _statusFfmpeg.FontSize;
-                _statusModVersion.FontWeight = _statusFfmpeg.FontWeight;
+                // I18n.Apply raises any CJK TextBlock above the Mono 9px baseline. Keep every
+                // status part at the same size/weight after each translation pass; syncing only
+                // the last two columns left them mismatched with the Chinese status/account rows.
+                foreach (TextBlock part in new[]
+                {
+                    _statusNotice, _statusAccount, _statusQueue, _statusQuality, _statusFfmpeg, _statusModVersion
+                })
+                {
+                    part.FontSize = 9.0;
+                    part.FontWeight = FontWeights.Normal;
+                }
+                _statusNotice.FontSize = 9.5;
+                _statusNotice.FontWeight = FontWeights.SemiBold;
                 _appliedLang = I18n.CurrentLang;
                 // I18n.Apply walks every Button.Content, including the quality label. Paint it
                 // one last time so no later pass can leave the old level on screen.

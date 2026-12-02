@@ -4056,13 +4056,31 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("mod status text was not CJK in Chinese mode, so the font bump was never exercised");
                     return;
                 }
-                if (mod.FontSize != ffmpeg.FontSize || !mod.FontWeight.Equals(ffmpeg.FontWeight))
+                // Every status part must use the same baseline again after I18n.Apply; STATUS is
+                // deliberately one step heavier/larger, all the others share Mono 9 / Normal.
+                TextBlock[] statusParts = new[]
                 {
-                    Fail("mod status font drifted from FFMPEG after I18n.Apply: " + mod.FontSize
-                        + "/" + mod.FontWeight + " vs " + ffmpeg.FontSize + "/" + ffmpeg.FontWeight);
+                    "_statusNotice", "_statusAccount", "_statusQueue", "_statusQuality", "_statusFfmpeg", "_statusModVersion"
+                }.Select(name => (TextBlock)player.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view)).ToArray();
+                double baseSize = statusParts[1].FontSize;
+                FontWeight baseWeight = statusParts[1].FontWeight;
+                for (int i = 0; i < statusParts.Length; i++)
+                {
+                    double wantSize = i == 0 ? 9.5 : baseSize;
+                    FontWeight wantWeight = i == 0 ? FontWeights.SemiBold : baseWeight;
+                    if (statusParts[i].FontSize != wantSize || !statusParts[i].FontWeight.Equals(wantWeight))
+                    {
+                        Fail("status part " + i + " font drifted: " + statusParts[i].FontSize
+                            + "/" + statusParts[i].FontWeight + " expected " + wantSize + "/" + wantWeight);
+                        return;
+                    }
+                }
+                if (mod.Text.Any(ch => ch >= 0x4E00 && ch <= 0x9FFF) == false)
+                {
+                    Fail("mod status text was not CJK in Chinese mode, so the font bump was never exercised");
                     return;
                 }
-                Pass("mod status visuals use Theme tokens and keep FFMPEG font parity after an Apply pass");
+                Pass("all status parts keep one font baseline after I18n.Apply, including CJK text");
             }
             finally
             {
