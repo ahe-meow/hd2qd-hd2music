@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace Hd2Qd.HD2Music;
 
@@ -17,15 +18,21 @@ namespace Hd2Qd.HD2Music;
 /// ncm_session_loader.py; see docs/data-hub-handshake.md. 1.2.5 and older ship a
 /// zero-byte .stream and load their body straight from the patch, so this stays idle.
 /// </summary>
-sealed class DataHub
+sealed partial class DataHub
 {
 	sealed class Payload
 	{
 		public string Session;
 
+		public string Version;
+
 		public long Size;
 
 		public string Digest;
+
+		// The signed manifest's unlock_digest: sha256(Unlock) must equal it. Imported rows
+		// pin it so a tampered pyd cannot install a header of its choosing.
+		public string UnlockDigest;
 
 		// Every build since 1.2.7 takes bytes 8..39 of data.dat as key material. The helper
 		// overwrites that header with a bundled unlock before replying; the raw .stream
@@ -41,12 +48,14 @@ sealed class DataHub
 		new Payload
 		{
 			Session = "4611eedcff5adcb7ba9a36cb",
+			Version = "1.2.6",
 			Size = 154907L,
 			Digest = "0cda0f57f6fc3f2f152b4fb36312bd599450cdb1fa2dab601d1c80906a8ff1d4"
 		},
 		new Payload
 		{
 			Session = "b47b8bca95c7b43374b34f41",
+			Version = "1.2.7",
 			Size = 166097L,
 			Digest = "8592e8c576df733aca98146f25c17f75fe85b4725058d1d9fd2fe144ffa0b134",
 			Unlock = new byte[]
@@ -60,6 +69,7 @@ sealed class DataHub
 		new Payload
 		{
 			Session = "7dea08078b415ba5837cd776",
+			Version = "1.2.9",
 			Size = 189851L,
 			Digest = "981387e41ea6c6e08411ef98848c284df673246fd05110ba55c515fd23cbcf01",
 			Unlock = new byte[]
@@ -73,6 +83,7 @@ sealed class DataHub
 		new Payload
 		{
 			Session = "3d45ee8ae0aafbe21a5d96cf",
+			Version = "1.3.0",
 			Size = 187144L,
 			Digest = "72bfdee9a9d52ba71e1b21d2bfbcd2fbb3dbb711b08b916c840f869cbd1afc4e",
 			Unlock = new byte[]
@@ -82,6 +93,20 @@ sealed class DataHub
 				0x36, 0x94, 0xb3, 0xc7, 0xdf, 0x0d, 0xd2, 0x3e
 			},
 			UnlockedDigest = "7e3a23902f821cae306d0dc753b4c8c837e5d2f1ed35bb43f3c1e2ca335c4e0c"
+		},
+		new Payload
+		{
+			Session = "70909d96cbf1cec5555cec47",
+			Version = "1.3.5",
+			Size = 199205L,
+			Digest = "7d2df4115aa9ac5b7b41f14f4235a176f73eaf8deb5bfd981c29fa5c8da12c8f",
+			Unlock = new byte[]
+			{
+				0x8f, 0xba, 0xcd, 0xb1, 0xb2, 0xc2, 0x06, 0xff, 0x18, 0x8e, 0x86, 0x8a,
+				0xc1, 0xc1, 0xc0, 0xc7, 0x7d, 0x1f, 0x68, 0x3a, 0x4e, 0x03, 0xf2, 0x0c,
+				0x5f, 0xff, 0xfe, 0x7f, 0x34, 0x03, 0xd9, 0x37
+			},
+			UnlockedDigest = "04cf821de922e13755d9f9ee8cd4e05902b5be8432330664ebcf2c28ad1e569c"
 		}
 	};
 
@@ -91,13 +116,31 @@ sealed class DataHub
 
 	readonly Func<int> _pid;
 
+	readonly Action<string> _onResult;
+
+	readonly object _stateLock = new object();
+
 	string _approved;
+
+	string _session;
+
+	string _modVersion;
+
+	string _importStage;
+
+	int _importPercent;
+
+	int _importBusy;
 
 	byte[] _media;
 
 	string _mediaSession;
 
 	DateTime _nextScan;
+
+	DateTime _nextModInstalledScan;
+
+	bool _modInstalled;
 
 	string _note;
 
@@ -113,6 +156,46 @@ sealed class DataHub
 		}
 	}
 
+	/// <summary>Version resolved from the session in the mod's current handshake request.</summary>
+	public string ModVersion
+	{
+		get
+		{
+			lock (_stateLock)
+			{
+				return _modVersion ?? "";
+			}
+		}
+	}
+
+	public string ImportStage
+	{
+		get
+		{
+			lock (_stateLock)
+			{
+				return _importStage ?? "";
+			}
+		}
+	}
+
+	public int ImportPercent
+	{
+		get
+		{
+			lock (_stateLock)
+			{
+				return _importPercent;
+			}
+		}
+	}
+
+	public bool ImportBusy => Volatile.Read(ref _importBusy) != 0;
+
+	internal object StateLock => _stateLock;
+
+	internal Action<string> OnResult => _onResult;
+
 	/// <summary>
 	/// True once we have answered a handshake for the game process that is running now. A
 	/// new session has a new pid, so the flag lapses by itself instead of leaking across
@@ -126,10 +209,34 @@ sealed class DataHub
 		}
 	}
 
-	public DataHub(string root, Func<int> pid)
+	/// <summary>
+	/// True when the mod's deployed patch is on disk — in the running game's data folder or
+	/// in a configured library. This is disk presence, not proof the mod loaded: 1.2.6+ keeps
+	/// its body behind the handshake, so liveness is Handshaked/GameWatch.Beat instead. The
+	/// result is cached for one second because the status bar asks on every 300 ms refresh.
+	/// </summary>
+	public bool ModInstalled
+	{
+		get
+		{
+			if (DateTime.UtcNow >= _nextModInstalledScan)
+			{
+				_modInstalled = ScanModInstalled();
+				_nextModInstalledScan = DateTime.UtcNow.AddSeconds(1.0);
+			}
+			return _modInstalled;
+		}
+	}
+
+	public DataHub(string root, Func<int> pid) : this(root, pid, null)
+	{
+	}
+
+	public DataHub(string root, Func<int> pid, Action<string> onResult)
 	{
 		_root = root;
 		_pid = pid;
+		_onResult = onResult;
 	}
 
 	public void Tick()
@@ -140,6 +247,11 @@ sealed class DataHub
 			// the mod withdrew its request (closed the phone), so the same text must be
 			// answered again next time instead of being treated as already delivered
 			_approved = null;
+			lock (_stateLock)
+			{
+				_session = null;
+				_modVersion = null;
+			}
 			return;
 		}
 		if (string.Equals(request, _approved, StringComparison.Ordinal))
@@ -150,6 +262,11 @@ sealed class DataHub
 		// manager and the previous build's bytes would be handed to the new shell, which sits in
 		// the same folder and asks under a different session: decrypt garbage, give up silently.
 		string asked = request.Substring(0, request.IndexOf(':'));
+		lock (_stateLock)
+		{
+			_session = asked;
+			_modVersion = ResolveVersion(asked);
+		}
 		if (_media != null && !string.Equals(asked, _mediaSession, StringComparison.OrdinalIgnoreCase))
 		{
 			_media = null;
@@ -220,7 +337,7 @@ sealed class DataHub
 		_nextScan = DateTime.UtcNow.AddSeconds(1.0);
 		string session = request.Substring(0, request.IndexOf(':'));
 		Payload known = null;
-		foreach (Payload item in Known)
+		foreach (Payload item in Rows())
 		{
 			if (string.Equals(item.Session, session, StringComparison.OrdinalIgnoreCase))
 			{
@@ -285,9 +402,9 @@ sealed class DataHub
 		return false;
 	}
 
-	static bool Trusted(string digest)
+	bool Trusted(string digest)
 	{
-		foreach (Payload item in Known)
+		foreach (Payload item in Rows())
 		{
 			if (string.Equals(item.Digest, digest, StringComparison.OrdinalIgnoreCase))
 			{
@@ -417,6 +534,43 @@ sealed class DataHub
 		}
 		Array.Sort(files, StringComparer.OrdinalIgnoreCase);
 		return files;
+	}
+
+	/// <summary>
+	/// A deployed mod is a patch file in the game's data folder or in a *HD2 Music* library
+	/// folder. The plugin's own hd2_music_stream.bin cache is deliberately not a hit: having
+	/// once served a payload is not the same as the game having the mod installed.
+	/// </summary>
+	bool ScanModInstalled()
+	{
+		if (HasAny(GameDataDir(_pid()), "9ba626afa44a3aa3.patch_*"))
+		{
+			return true;
+		}
+		foreach (string library in Libraries())
+		{
+			foreach (string folder in Sorted(library, "*HD2 Music*"))
+			{
+				if (HasAny(Path.Combine(folder, "data"), "*.patch_*"))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	static bool HasAny(string folder, string pattern)
+	{
+		if (folder == null)
+		{
+			return false;
+		}
+		foreach (string file in Sorted(folder, pattern))
+		{
+			return true;
+		}
+		return false;
 	}
 
 	void Deliver(string request)
