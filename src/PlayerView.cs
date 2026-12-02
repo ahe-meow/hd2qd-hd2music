@@ -174,8 +174,6 @@ namespace Hd2Qd.HD2Music
         TextBlock _statusQuality;
         TextBlock _statusFfmpeg;
         TextBlock _statusModVersion;
-        bool _modVersionKnown;
-        bool _gameRunning;
 
         bool _draggingProgress;
         bool _stopped;
@@ -571,7 +569,10 @@ namespace Hd2Qd.HD2Music
 
         void OnModVersionClick()
         {
-            if (_engine.IsModImportBusy || _modVersionKnown || !_gameRunning)
+            // Only the unknown state offers the import action; the game/mod/heartbeat states,
+            // an in-flight import and a known version are all read-only.
+            if (_engine.IsModImportBusy
+                || ModStatusKey(_engine.Snapshot()) != "Mod版本未知，点击导入发布文件")
             {
                 return;
             }
@@ -2435,6 +2436,10 @@ namespace Hd2Qd.HD2Music
                 // page controls and dynamic labels are built/updated during RefreshCore;
                 // translate afterwards so newly added controls are covered too
                 I18n.Apply(this);
+                // I18n.Apply raises CJK textblocks above the Mono 9px baseline; keep the mod
+                // column in step with its neighbour after every translation pass.
+                _statusModVersion.FontSize = _statusFfmpeg.FontSize;
+                _statusModVersion.FontWeight = _statusFfmpeg.FontWeight;
                 _appliedLang = I18n.CurrentLang;
                 // I18n.Apply walks every Button.Content, including the quality label. Paint it
                 // one last time so no later pass can leave the old level on screen.
@@ -2574,6 +2579,20 @@ namespace Hd2Qd.HD2Music
             _orderButton.ToolTip = "播放顺序 · " + order;
         }
 
+        /// <summary>The single source of truth for the status bar's mod column. Returns the raw
+        /// localisation key — or the composed "Mod &lt;version&gt;" text, which I18n.Text leaves
+        /// alone — so Verify can assert the exact state without building a window. The order is
+        /// the priority order: an import in flight hides every other signal.</summary>
+        internal static string ModStatusKey(UiState state)
+        {
+            if (!string.IsNullOrEmpty(state.ModImportStage)) return state.ModImportStage;
+            if (!state.GameRunning) return "游戏未启动";
+            if (!state.ModInstalled) return "Mod未安装";
+            if (!state.GameBeat) return "游戏启动中";
+            if (!string.IsNullOrEmpty(state.ModVersion)) return I18n.Text("MODVERSION ") + state.ModVersion;
+            return "Mod版本未知，点击导入发布文件";
+        }
+
         void RefreshCore(UiState state = null)
         {
             state = state ?? _engine.Snapshot();
@@ -2668,39 +2687,13 @@ namespace Hd2Qd.HD2Music
                 ? I18n.Text("DECODER MF")
                 : I18n.Text("FFMPEG ") + I18n.Text(decoderReady ? "OK" : "MISSING");
             _statusFfmpeg.Foreground = decoderReady ? Theme.Muted : Theme.Yellow;
-            string stage = state.ModImportStage;
-            _gameRunning = state.GameRunning;
-            if (!string.IsNullOrEmpty(stage))
-            {
-                _statusModVersion.Text = I18n.Text(stage) + " " + state.ModImportPercent + "%";
-                _statusModVersion.Foreground = Theme.Yellow;
-                _statusModVersion.Cursor = Cursors.Arrow;
-                _modVersionKnown = false;
-            }
-            else if (!string.IsNullOrEmpty(state.ModVersion))
-            {
-                _statusModVersion.Text = I18n.Text("MODVERSION ") + state.ModVersion;
-                _statusModVersion.Foreground = Theme.Muted;
-                _statusModVersion.Cursor = Cursors.Arrow;
-                _statusModVersion.ToolTip = null;
-                _modVersionKnown = true;
-            }
-            else if (!state.GameRunning)
-            {
-                _statusModVersion.Text = I18n.Text("Mod版本—，游戏未启动");
-                _statusModVersion.Foreground = Theme.Muted;
-                _statusModVersion.Cursor = Cursors.Arrow;
-                _statusModVersion.ToolTip = null;
-                _modVersionKnown = false;
-            }
-            else
-            {
-                _statusModVersion.Text = I18n.Text("Mod版本未知，点击导入新版发布文件");
-                _statusModVersion.Foreground = Theme.Yellow;
-                _statusModVersion.Cursor = Cursors.Hand;
-                _statusModVersion.ToolTip = I18n.Text("Mod版本未知，完整说明见诊断页");
-                _modVersionKnown = false;
-            }
+            string modKey = ModStatusKey(state);
+            bool importing = !string.IsNullOrEmpty(state.ModImportStage);
+            bool unknown = modKey == "Mod版本未知，点击导入发布文件";
+            _statusModVersion.Text = I18n.Text(modKey) + (importing ? " " + state.ModImportPercent + "%" : "");
+            _statusModVersion.Foreground = (importing || unknown) ? Theme.Yellow : Theme.Muted;
+            _statusModVersion.Cursor = unknown ? Cursors.Hand : Cursors.Arrow;
+            _statusModVersion.ToolTip = unknown ? I18n.Text("Mod版本未知，完整说明见诊断页") : null;
         }
 
         void RefreshPeek(UiState state)

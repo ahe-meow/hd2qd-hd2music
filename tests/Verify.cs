@@ -136,6 +136,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
+            CheckModStatusMapping(asm);
             CheckQueuePersistence(asm);
             CheckUnplayableSkip(asm);
             CheckPlaybackTolerance(asm);
@@ -3805,7 +3806,9 @@ namespace Hd2Qd.HD2Music.Verify
             }
             foreach (string key in new[]
             {
-                "MODVERSION ", "Mod版本未知，点击导入新版发布文件", "Mod版本未知，完整说明见诊断页",
+                "MODVERSION ", "游戏未启动", "游戏启动中", "Mod未安装",
+                "Mod版本未知，点击导入发布文件",
+                "Mod版本未知，点击导入新版发布文件", "Mod版本未知，完整说明见诊断页",
                 "Mod版本—，游戏未启动",
                 "正在解压发布包…", "正在解密解锁头…", "正在校验签名…",
                 "新版解锁头导入成功，握手已更新", "导入失败：文件不是有效的发布 ZIP",
@@ -3821,11 +3824,18 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 string zh = (string)get.Invoke(null, new object[] { "zh-CN", key });
                 string en = (string)get.Invoke(null, new object[] { "en", key });
-                if (en == key || zh == en)
+                // MODVERSION is the untranslated brand prefix: both languages use "Mod ".
+                if (en == key || (zh == en && key != "MODVERSION "))
                 {
-                    Fail("the handshake status label \"" + key + "\" is not bilingual: zh=\"" + zh + "\" en=\"" + en + "\"");
+                    Fail("the status label \"" + key + "\" is not bilingual: zh=\"" + zh + "\" en=\"" + en + "\"");
                     return;
                 }
+            }
+            if ((string)get.Invoke(null, new object[] { "zh-CN", "MODVERSION " }) != "Mod "
+                || (string)get.Invoke(null, new object[] { "en", "MODVERSION " }) != "Mod ")
+            {
+                Fail("MODVERSION must be the untranslated brand prefix \"Mod \" in both languages");
+                return;
             }
             if ((string)get.Invoke(null, new object[] { "zh-CN", "HOST" }) != "房主")
             {
@@ -3833,6 +3843,53 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("bilingual UI infrastructure present, all new 1.3.5 labels translated in both languages");
+        }
+
+        /// <summary>The status bar has six mutually exclusive states. The mapping is a pure
+        /// function so it can be checked without building a window; each state must win over
+        /// the lower-priority ones even when those signals are also set.</summary>
+        static void CheckModStatusMapping(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            MethodInfo keyOf = player?.GetMethod("ModStatusKey", BindingFlags.Static | BindingFlags.NonPublic);
+            if (player == null || stateType == null || keyOf == null)
+            {
+                Fail("PlayerView.ModStatusKey(UiState) is missing");
+                return;
+            }
+            Func<string, bool, bool, bool, string, object> make = (stage, game, mod, beat, version) =>
+            {
+                object s = Activator.CreateInstance(stateType);
+                stateType.GetField("ModImportStage").SetValue(s, stage);
+                stateType.GetField("GameRunning").SetValue(s, game);
+                stateType.GetField("ModInstalled").SetValue(s, mod);
+                stateType.GetField("GameBeat").SetValue(s, beat);
+                stateType.GetField("ModVersion").SetValue(s, version);
+                stateType.GetField("ModImportPercent").SetValue(s, 45);
+                return s;
+            };
+            // later signals are deliberately set on earlier cases: import beats no-game,
+            // no-mod and starting; no-mod beats starting; starting beats a known version.
+            var cases = new[]
+            {
+                new { Name = "importing", State = make("正在解压发布包…", false, false, false, ""), Key = "正在解压发布包…" },
+                new { Name = "no game", State = make("", false, false, false, ""), Key = "游戏未启动" },
+                new { Name = "no mod", State = make("", true, false, false, "2.3.7"), Key = "Mod未安装" },
+                new { Name = "starting", State = make("", true, true, false, "2.3.7"), Key = "游戏启动中" },
+                new { Name = "known", State = make("", true, true, true, "2.3.7"), Key = "Mod 2.3.7" },
+                new { Name = "unknown", State = make("", true, true, true, ""), Key = "Mod版本未知，点击导入发布文件" }
+            };
+            foreach (var c in cases)
+            {
+                string got = (string)keyOf.Invoke(null, new object[] { c.State });
+                if (got != c.Key)
+                {
+                    Fail("ModStatusKey " + c.Name + " returned \"" + got + "\", expected \"" + c.Key + "\"");
+                    return;
+                }
+            }
+            Pass("mod status maps importing / no game / no mod / starting / known / unknown to six distinct keys");
         }
 
         static void CheckQueuePersistence(Assembly asm)
