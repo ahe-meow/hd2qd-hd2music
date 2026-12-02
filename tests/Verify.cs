@@ -1269,6 +1269,8 @@ namespace Hd2Qd.HD2Music.Verify
         static void CheckRoomActFlow(Assembly asm, object engine)
         {
             Type engineType = engine.GetType();
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
             var act = engineType.GetMethod("RoomAct", BindingFlags.Public | BindingFlags.Instance);
             var snapshot = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
             act.Invoke(engine, new object[] { "lobby", null });
@@ -1317,7 +1319,8 @@ namespace Hd2Qd.HD2Music.Verify
             uiType.GetField("Quality").SetValue(ui, "standard");
             requestedField.SetValue(view, "exhigh");
             cycle.Invoke(view, null);
-            if (!string.Equals(button.Content as string, "无损", StringComparison.Ordinal))
+            string lossless = (string)text.Invoke(null, new object[] { QualityLabel("lossless") });
+            if (!string.Equals(button.Content as string, lossless, StringComparison.Ordinal))
             {
                 Fail("the quality label did not advance from a pending click: " + button.Content);
                 return;
@@ -1327,7 +1330,8 @@ namespace Hd2Qd.HD2Music.Verify
             refreshDock.Invoke(view, new object[] { ui });
             requestedAtField.SetValue(view, DateTime.UtcNow.AddSeconds(-10.0));
             refreshDock.Invoke(view, new object[] { ui });
-            if (!string.Equals(button.Content as string, "标准", StringComparison.Ordinal)
+            string standard = (string)text.Invoke(null, new object[] { QualityLabel("standard") });
+            if (!string.Equals(button.Content as string, standard, StringComparison.Ordinal)
                 || requestedField.GetValue(view) != null)
             {
                 Fail("a stale quality request froze the label: " + button.Content);
