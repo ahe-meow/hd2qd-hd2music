@@ -277,7 +277,7 @@ namespace Hd2Qd.HD2Music.Verify
         static void CheckResources(Assembly asm)
         {
             var names = asm.GetManifestResourceNames();
-            foreach (string wanted in new[] { "Lang.en.json", "Lang.zh-CN.json", "Ui.xaml", "app.ico", "QRCoder.dll" })
+            foreach (string wanted in new[] { "Lang.en.json", "Lang.zh-CN.json", "Ui.xaml", "app.ico" })
             {
                 if (names.Contains(wanted))
                 {
@@ -287,6 +287,11 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     Fail("embedded resource " + wanted + " is missing");
                 }
+            }
+            if (names.Contains("QRCoder.dll"))
+            {
+                Fail("an embedded QRCoder.dll must not be shipped; compile the MIT source instead");
+                return;
             }
             if (names.Contains("ffmpeg.exe.lzma"))
             {
@@ -413,7 +418,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 else
                 {
-                    Pass("QR encoder embedded (QRCoder, MIT): " + rows.Length + "x" + rows.Length + " matrix, no QRCoder.dll on disk");
+                    Pass("QR encoder compiled from source (QRCoder 1.4.3, MIT): " + rows.Length + "x" + rows.Length + " matrix, no embedded QRCoder.dll");
                 }
             }
             catch (Exception e)

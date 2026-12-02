@@ -26,13 +26,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
-    <!-- the QR encoder, embedded as a resource and loaded from bytes (QrCode.cs): the plugin
-         stays one file. QRCoder 1.4.3, MIT, by Raffael Herrmann. -->
-    <PackageReference Include="QRCoder" Version="1.4.3" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="compile;runtime" />
-  </ItemGroup>
-
-  <ItemGroup>
+    <Compile Include="ThirdParty\QRCoder\**\*.cs" />
     <Compile Include="AccountInfo.cs" />
     <Compile Include="ApiException.cs" />
     <Compile Include="BrowsePage.cs" />
@@ -90,7 +84,6 @@
     <!-- the plugin's own icon: the manager reads a manifest resource named exactly "app.ico"
          for the picture on the plugin's card -->
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
-    <EmbeddedResource Include="$(PkgQRCoder)\lib\net40\QRCoder.dll" LogicalName="QRCoder.dll" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Security" />
     <Reference Include="System.IO.Compression" />

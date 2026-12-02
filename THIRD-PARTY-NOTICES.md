@@ -1,17 +1,28 @@
 # Third-party notices
 
-The original **HD2 Music** mod and its online helper are the work of
-[127_MU@BiliBili](https://space.bilibili.com/283469182). This plugin is only a port and improvement
-of that work: it is unofficial, bundles no mod files, and is not affiliated with the author.
-In-game lyrics require the same author's HD2 Music Mod, available from their Bilibili page.
+`src/ThirdParty/QRCoder/` contains QRCoder 1.4.3 (MIT) by Raffael Herrmann,
+retrieved from https://github.com/codebude/QRCoder/tree/v1.4.3 and compiled into
+the plugin from source. No prebuilt QRCoder.dll is embedded or loaded at runtime.
 
-The plugin's own source is MIT (see [LICENSE](LICENSE)). One third-party library travels with it;
-its licence is its own. An external `ffmpeg.exe` is optional and supplied by the player, not
-bundled with this plugin.
+The main project's LICENSE covers only this project's own code.
 
-## QRCoder 1.4.3
+The MIT License (MIT)
 
-- File: `QRCoder.dll` (net40), embedded in the plugin DLL and loaded from bytes by
-  `src/QrCode.cs`.
-- Copyright (c) 2013-2020 Raffael Herrmann.
-- Licence: MIT — https://github.com/codebude/QRCoder/blob/master/LICENSE.txt
+Copyright (c) 2013-2018 Raffael Herrmann
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
