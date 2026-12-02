@@ -245,6 +245,23 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Fail("the optional Run or Start is missing");
             }
+            MethodInfo retire = plugin.GetMethod("RetirePreviousAssembly", BindingFlags.Static | BindingFlags.NonPublic);
+            if (retire == null || retire.GetParameters().Length != 0)
+            {
+                Fail("Plugin.RetirePreviousAssembly() is missing");
+            }
+            else
+            {
+                try
+                {
+                    retire.Invoke(null, null);   // no second HD2QD.HD2Music assembly in this process
+                    Pass("a replaced plugin DLL retires the old assembly's engine before opening");
+                }
+                catch (Exception e)
+                {
+                    Fail("RetirePreviousAssembly threw: " + (e.InnerException ?? e).Message);
+                }
+            }
             string[][] commands = plugin.GetField("Commands")?.GetValue(null) as string[][];
             if (commands == null || commands.Length == 0 || commands[0].Length != 2 || !commands[0][0].StartsWith("hd2music", StringComparison.Ordinal))
             {

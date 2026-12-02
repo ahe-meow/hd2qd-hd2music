@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Windows;
 
 namespace Hd2Qd.HD2Music
@@ -40,6 +41,7 @@ namespace Hd2Qd.HD2Music
         /// content in a window with the manager's frame.</summary>
         public static void Open(Window owner, Dictionary<string, object> host)
         {
+            RetirePreviousAssembly();
             if (_showTab != null)
             {
                 try
@@ -172,12 +174,68 @@ namespace Hd2Qd.HD2Music
             }
         }
 
+        /// <summary>The manager loads a replaced DLL as a second Assembly but keeps the old one,
+        /// with its static Engine holding ncm_helper.lock. Release that engine before this copy
+        /// starts another; otherwise the new window is locked out and shows no cover or lyrics
+        /// until the manager restarts. Only this plugin's own older Assembly is touched.</summary>
+        internal static void RetirePreviousAssembly()
+        {
+            Assembly self = typeof(Plugin).Assembly;
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (ReferenceEquals(assembly, self)
+                    || !string.Equals(assembly.GetName().Name, "HD2QD.HD2Music", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                try
+                {
+                    Type old = assembly.GetType("Hd2Qd.HD2Music.Plugin", false);
+                    if (old == null)
+                    {
+                        continue;
+                    }
+                    Retire(old, "_view", "Stop");
+                    Retire(old, "_engine", "Dispose");
+                    Util.Log("retired previous plugin assembly " + assembly.FullName);
+                }
+                catch (Exception error)
+                {
+                    Util.Log("retire previous plugin assembly: " + error.Message);
+                }
+            }
+        }
+
+        static void Retire(Type type, string fieldName, string methodName)
+        {
+            FieldInfo field = type.GetField(fieldName, BindingFlags.Static | BindingFlags.NonPublic);
+            object value = field?.GetValue(null);
+            if (value == null)
+            {
+                return;
+            }
+            MethodInfo method = value.GetType().GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public);
+            if (method == null)
+            {
+                return;
+            }
+            try
+            {
+                method.Invoke(value, null);
+            }
+            catch (Exception error)
+            {
+                Util.Log("retire " + fieldName + ": " + error.Message);
+            }
+        }
+
         /// <summary>Nothing starts at manager launch: the player takes the mod helper's single
         /// instance lock only when its window or a command actually needs it. The decoder is
         /// written out here, on the manager's background thread, so opening the window does not
         /// wait for 79 MB of ffmpeg.</summary>
         public static bool Start(Dictionary<string, object> host)
         {
+            RetirePreviousAssembly();
             if (host != null && host.ContainsKey("home"))
             {
                 try
