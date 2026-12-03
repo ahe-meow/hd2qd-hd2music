@@ -16,10 +16,13 @@
 
   <ItemGroup>
     <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="fixtures\hd2_music_135_stream.bin" LogicalName="fixtures.hd2_music_135_stream.bin" />
+    <EmbeddedResource Include="fixtures\hd2_music_137_stream.bin" LogicalName="fixtures.hd2_music_137_stream.bin" />
   </ItemGroup>
 
 </Project>

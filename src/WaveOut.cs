@@ -140,6 +140,9 @@ internal sealed class WaveOut : IDisposable
 	[DllImport("winmm.dll")]
 	private static extern uint waveOutSetVolume(IntPtr handle, uint volume);
 
+	[DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+	private static extern uint waveOutGetDevCapsW(UIntPtr device, out WaveOutCaps caps, uint size);
+
 	[DllImport("winmm.dll")]
 	private static extern uint waveOutGetNumDevs();
 
@@ -149,7 +152,61 @@ internal sealed class WaveOut : IDisposable
 	[DllImport("winmm.dll")]
 	private static extern uint waveOutClose(IntPtr handle);
 
-	public WaveOut()
+	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+	private struct WaveOutCaps
+	{
+		public ushort Manufacturer;
+		public ushort Product;
+		public uint DriverVersion;
+		[MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+		public string Name;
+		public uint Formats;
+		public ushort Channels;
+		public ushort Reserved;
+		public uint Support;
+	}
+
+	public static List<KeyValuePair<string, string>> Devices()
+	{
+		var result = new List<KeyValuePair<string, string>>();
+		uint count = Math.Min(64u, waveOutGetNumDevs());
+		uint size = (uint)Marshal.SizeOf(typeof(WaveOutCaps));
+		for (uint i = 0u; i < count; i++)
+		{
+			if (waveOutGetDevCapsW(new UIntPtr(i), out WaveOutCaps caps, size) == 0u)
+			{
+				result.Add(new KeyValuePair<string, string>(DeviceKey((int)i), caps.Name ?? ("Device " + i)));
+			}
+		}
+		return result;
+	}
+
+	public static string DeviceKey(int index)
+	{
+		byte[] hash = System.Security.Cryptography.SHA256.Create()
+			.ComputeHash(System.Text.Encoding.UTF8.GetBytes("waveout:" + index));
+		string text = BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+		return text.Substring(0, 24);
+	}
+
+	public static int IndexFor(string key)
+	{
+		if (string.IsNullOrEmpty(key))
+		{
+			return -1;
+		}
+		uint count = Math.Min(64u, waveOutGetNumDevs());
+		for (uint i = 0u; i < count; i++)
+		{
+			if (DeviceKey((int)i) == key)
+			{
+				return (int)i;
+			}
+		}
+		return -1;
+	}
+
+	public WaveOut(int device = -1)
 	{
 		WaveFormat format = new WaveFormat
 		{
@@ -161,16 +218,29 @@ internal sealed class WaveOut : IDisposable
 			Bits = 16,
 			Extra = 0
 		};
-		uint code = waveOutOpen(ref _handle, WaveMapper, ref format, IntPtr.Zero, IntPtr.Zero, 0u);
-		var attempts = new List<string> { "mapper=" + code };
+		var attempts = new List<string>();
+		uint code = 0u;
+		if (device >= 0)
+		{
+			code = waveOutOpen(ref _handle, (uint)device, ref format, IntPtr.Zero, IntPtr.Zero, 0u);
+			attempts.Add(device + "=" + code);
+			if (code == 0u)
+			{
+				OpenAttempts = string.Join(",", attempts);
+				return;
+			}
+		}
+		_handle = IntPtr.Zero;
+		code = waveOutOpen(ref _handle, WaveMapper, ref format, IntPtr.Zero, IntPtr.Zero, 0u);
+		attempts.Add("mapper=" + code);
 		if (code != 0u)
 		{
 			uint count = waveOutGetNumDevs();
-			for (uint device = 0u; device < count; device++)
+			for (uint index = 0u; index < count; index++)
 			{
 				_handle = IntPtr.Zero;
-				code = waveOutOpen(ref _handle, device, ref format, IntPtr.Zero, IntPtr.Zero, 0u);
-				attempts.Add(device + "=" + code);
+				code = waveOutOpen(ref _handle, index, ref format, IntPtr.Zero, IntPtr.Zero, 0u);
+				attempts.Add(index + "=" + code);
 				if (code == 0u)
 				{
 					break;

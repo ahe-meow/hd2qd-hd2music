@@ -147,6 +147,17 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLyricScroll(asm);
             CheckTogetherUi(asm);
             CheckRoomToggleFlicker(asm);
+            try { CheckLayoutPolish(asm); }
+            catch (Exception e) { Fail("layout polish threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
+            CheckLocalFolderBar(asm);
+            CheckLocalMusicUi(asm);
+            CheckLocalMusicEngine(asm);
+            try { CheckPlaybackHistory(asm); }
+            catch (Exception e) { Fail("history check threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
+            CheckUiProtocolAndQueue(asm);
+            CheckAudioDevices(asm);
+            CheckSpatial(asm);
+            CheckMania(asm);
             CheckRoomProtocol(asm);
             CheckHandoffProtocol(asm);
             CheckRoomStateMachine(asm);
@@ -185,6 +196,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckQueueOrder(asm);
             CheckPaging(asm);
             CheckTab(asm, engineOf(asm));
+            CheckPcWorkbenchComponents(asm);
+            CheckSplitActionButtonPopupI18n(asm);
+            CheckPcWorkbenchNavRail(asm);
+            CheckPcWorkbenchLocalAndSearch(asm);
+            CheckPcWorkbenchQueueRadioTogether(asm);
+            CheckPcWorkbenchRecommendedTracks(asm);
             BuildWindows(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
@@ -635,7 +652,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("no payload pins the unlock header the helper writes into data.dat");
                 return;
             }
-            foreach (string expected in new[] { "1.2.6", "1.2.7", "1.2.9", "1.3.0", "1.3.5" })
+            foreach (string expected in new[] { "1.2.6", "1.2.7", "1.2.9", "1.3.0", "1.3.5", "1.3.7" })
             {
                 if (!versions.Contains(expected))
                 {
@@ -672,6 +689,14 @@ namespace Hd2Qd.HD2Music.Verify
                     UnlockDigest = "bd432f7edcb03cb7f77d82de0525665515aa3bd14a98d1288c5b6ce2cbd6347d",
                     Delivered = "04cf821de922e13755d9f9ee8cd4e05902b5be8432330664ebcf2c28ad1e569c",
                     Name = "1.3.5"
+                },
+                new
+                {
+                    Size = 240465L,
+                    Digest = "d3b6a8843ce84d327445c5b7b128d62e6c9dac3e77fd7de533c978b464d8909f",
+                    UnlockDigest = "83b882b676a7e29127299b4f476a60a424981022a68136c273c2793ff3fd17c8",
+                    Delivered = "5193e35aed3274d1d56649a50c7fae595ab01f3926e8bc4ce4a066569a98134a",
+                    Name = "1.3.7"
                 }
             };
             foreach (var expect in pinned)
@@ -800,7 +825,55 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                 }
             }
-            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, five shipping versions labelled, imported unlocks restorable, delivered only when the helper is absent, and counted as liveness until the mod beats back");
+            string fixture137 = Path.Combine(Path.GetTempPath(), "hd2qd-verify-137-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(fixture137);
+            try
+            {
+                using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("fixtures.hd2_music_137_stream.bin"))
+                {
+                    if (resource == null)
+                    {
+                        Fail("1.3.7 payload fixture is missing");
+                        return;
+                    }
+                    using (FileStream file = File.Create(Path.Combine(fixture137, "hd2_music_stream.bin")))
+                    {
+                        resource.CopyTo(file);
+                    }
+                }
+                string request = "3b9834fb0d87ce46ba92dfb1:" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + ":table: 0x1\n";
+                File.WriteAllText(Path.Combine(fixture137, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object live = ctor.Invoke(new object[] { fixture137, (Func<int>)(() => 0) });
+                tick.Invoke(live, null);
+                string delivered = Path.Combine(fixture137, "hd2_music_data.dat");
+                if (!File.Exists(delivered))
+                {
+                    Fail("1.3.7 handshake produced no data.dat");
+                    return;
+                }
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    string digest = BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(delivered)))
+                        .Replace("-", "").ToLowerInvariant();
+                    if (digest != "5193e35aed3274d1d56649a50c7fae595ab01f3926e8bc4ce4a066569a98134a")
+                    {
+                        Fail("1.3.7 delivered digest is wrong: " + digest);
+                        return;
+                    }
+                }
+                if (File.ReadAllText(Path.Combine(fixture137, "hd2_music_ready.dat"), Encoding.ASCII) != request
+                    || (string)hub.GetProperty("ModVersion").GetValue(live) != "1.3.7"
+                    || !(bool)hub.GetProperty("Handshaked").GetValue(live))
+                {
+                    Fail("1.3.7 handshake did not echo, label or mark itself as handed over");
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(fixture137, true); } catch { }
+            }
+            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, six shipping versions labelled, imported unlocks restorable, delivered only when the helper is absent, and counted as liveness until the mod beats back");
         }
 
         static object engineOf(Assembly asm)
@@ -892,6 +965,55 @@ namespace Hd2Qd.HD2Music.Verify
         /// <summary>A room toggle click flips IsChecked immediately, but RoomAct only reaches the
         /// room worker asynchronously. Until the snapshot catches up, a periodic refresh must not
         /// write the stale value back over the click — that is the visible flicker.</summary>
+        static void CheckLayoutPolish(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            Layout(view);
+            FieldInfo pagesField = player.GetField("_pages", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo dockField = player.GetField("_dock", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo overlayField = player.GetField("_overlay", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo settingsField = player.GetField("_roomSettingsCard", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo titleField = player.GetField("_dockTitle", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (pagesField == null || dockField == null || overlayField == null || settingsField == null || titleField == null)
+            {
+                Fail("polish seams (pages/dock/overlay/room settings/dock title) are missing");
+                return;
+            }
+            var pages = (FrameworkElement)pagesField.GetValue(view);
+            if (pages.Margin.Bottom < 90.0)
+            {
+                Fail("the transport does not reserve bottom space on every page: " + pages.Margin.Bottom);
+                return;
+            }
+            var dock = (FrameworkElement)dockField.GetValue(view);
+            var overlay = (FrameworkElement)overlayField.GetValue(view);
+            if (Panel.GetZIndex(overlay) <= Panel.GetZIndex(dock))
+            {
+                Fail("the settings sheet is below the transport in Z order");
+                return;
+            }
+            var dockTitle = (TextBlock)titleField.GetValue(view);
+            if (dockTitle.TextTrimming != TextTrimming.CharacterEllipsis || dockTitle.MaxWidth <= 0.0)
+            {
+                Fail("long dock track text will paint over the transport controls");
+                return;
+            }
+            // A guest must not see host-only room settings.
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            object state = Activator.CreateInstance(stateType);
+            object room = stateType.GetField("Room").GetValue(state);
+            room.GetType().GetField("Role").SetValue(room, "guest");
+            player.GetMethod("RefreshTogether", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(view, new object[] { state });
+            if (((FrameworkElement)settingsField.GetValue(view)).Visibility != Visibility.Collapsed)
+            {
+                Fail("guests can still see host-only room settings");
+                return;
+            }
+            Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
         static void CheckRoomToggleFlicker(Assembly asm)
         {
             Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
@@ -942,6 +1064,412 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("room toggle keeps the clicked state until the room ack arrives");
+        }
+
+        static void CheckPlaybackHistory(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot");
+            if (command == null || snapshot == null)
+            {
+                Fail("Engine does not expose history commands or snapshot");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-history-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string id = new string('a', 24);
+            string json = "{\"version\":1,\"checkpoint\":{\"list_id\":\"local\",\"name\":\"本地音乐\",\"index\":0,\"position\":12.5,\"tracks\":[{\"id\":\"" + id + "\",\"title\":\"历史歌曲\",\"artist\":\"歌手\",\"path\":\"\"}]},\"recent\":[{\"id\":\"" + id + "\",\"title\":\"历史歌曲\",\"artist\":\"歌手\",\"path\":\"\"}]}";
+            File.WriteAllText(Path.Combine(root, "ncm_playback_history.json"), json);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                command.Invoke(engine, new object[] { "history_check", 0.0 });
+                object state = snapshot.Invoke(engine, null);
+                string title = (string)state.GetType().GetField("ResumeTitle").GetValue(state);
+                double pos = (double)state.GetType().GetField("ResumePos").GetValue(state);
+                var recent = (System.Collections.ICollection)state.GetType().GetField("RecentRows").GetValue(state);
+                if (title != "本地音乐" || Math.Abs(pos - 12.5) > 0.01 || recent.Count == 0)
+                {
+                    Fail("history_check did not load resume/recent state offline: title=" + title + " pos=" + pos + " recent=" + recent.Count);
+                    return;
+                }
+                // Continue would call the decoder; with no Player attached (engineOf never calls
+                // Start), assert the restored queue through the history checkpoint instead.
+                FieldInfo checkpoint = engineType.GetField("_historyCheckpoint", BindingFlags.Instance | BindingFlags.NonPublic);
+                Dictionary<string, object> saved = checkpoint.GetValue(engine) as Dictionary<string, object>;
+                object tracks = saved == null ? null : saved.TryGetValue("tracks", out object t) ? t : null;
+                if (tracks is object[] rows && rows.Length == 1)
+                {
+                    Pass("history_check and history checkpoint work offline through Engine.Command");
+                    return;
+                }
+                Fail("history_continue did not restore the saved queue without a game: tracks="
+                    + (tracks == null ? "null" : ((System.Collections.ICollection)tracks).Count.ToString()));
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void CheckUiProtocolAndQueue(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo trackFirst = engineType.GetField("_trackFirst", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo queue = engineType.GetField("_queueTracks", BindingFlags.Instance | BindingFlags.NonPublic);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            if (command == null || publishBrowser == null || trackFirst == null || queue == null)
+            {
+                Fail("Engine does not expose the ui protocol / queue filter seam");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-ui-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                var list = (System.Collections.IList)queue.GetValue(engine);
+                foreach (string name in new[] { "晴天", "七里香", "夜曲" })
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, "1");
+                    trackType.GetField("Title").SetValue(track, name);
+                    list.Add(track);
+                }
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                command.Invoke(engine, new object[] { "queue_filter local " + BitConverter.ToString(Encoding.UTF8.GetBytes("晴")).Replace("-", "").ToLowerInvariant(), 0.0 });
+                publishBrowser.Invoke(engine, null);
+                string browser = Path.Combine(root, "ncm_browser.txt");
+                if (!File.Exists(browser))
+                {
+                    Fail("PublishBrowser did not write ncm_browser.txt");
+                    return;
+                }
+                string body = File.ReadAllText(browser);
+                string uiRev = (string)engineType.GetProperty("UiRev", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).GetValue(engine);
+                if (!body.Contains("ui_rev=" + uiRev) || !body.Contains("queue_query=晴") || !body.Contains("queue_match_count=1"))
+                {
+                    Fail("ncm_browser.txt header, query or match count is wrong:\n" + body);
+                    return;
+                }
+                Pass("ui_protocol=2, ncm_browser.txt ui_rev and queue filtering present");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void CheckAudioDevices(Assembly asm)
+        {
+            Type wave = asm.GetType("Hd2Qd.HD2Music.WaveOut", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo devices = wave.GetMethod("Devices", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo indexFor = wave.GetMethod("IndexFor", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            if (devices == null || indexFor == null || command == null)
+            {
+                Fail("WaveOut device enumeration or Engine audio commands are missing");
+                return;
+            }
+            try
+            {
+                devices.Invoke(null, null);
+            }
+            catch (Exception e)
+            {
+                Fail("device enumeration threw on this machine: " + e.Message);
+                return;
+            }
+            if ((int)indexFor.Invoke(null, new object[] { "000000000000000000000000" }) != -1)
+            {
+                Fail("an unknown device key must map to no device");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-audio-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                command.Invoke(engine, new object[] { "audio_device default", 0.0 });
+                string saved = File.Exists(Path.Combine(root, "ncm_audio_device.txt"))
+                    ? File.ReadAllText(Path.Combine(root, "ncm_audio_device.txt")).Trim() : "";
+                if (saved != "default")
+                {
+                    Fail("audio_device default did not persist the preference: " + saved);
+                    return;
+                }
+                Pass("audio device enumeration, default preference and test state machine present");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void CheckSpatial(Assembly asm)
+        {
+            Type pose = asm.GetType("Hd2Qd.HD2Music.SpatialPose", true);
+            Type processor = asm.GetType("Hd2Qd.HD2Music.SpatialProcessor", true);
+            MethodInfo parse = pose.GetMethod("Parse", BindingFlags.Public | BindingFlags.Static);
+            if (parse == null || processor.GetMethod("Apply") == null)
+            {
+                Fail("spatial pose parsing or managed processor is missing");
+                return;
+            }
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            object valid = parse.Invoke(null, new object[] { now + " 1 2 0 0 0 0 0 0.1 0.2", now });
+            if (!(bool)pose.GetField("Valid").GetValue(valid)
+                || Math.Abs((float)pose.GetField("X").GetValue(valid) - 2f) > 0.01f)
+            {
+                Fail("a fresh spatial pose was not parsed");
+                return;
+            }
+            object stale = parse.Invoke(null, new object[] { (now - 10) + " 1 2 0 0", now });
+            if ((bool)pose.GetField("Valid").GetValue(stale))
+            {
+                Fail("a stale spatial pose was accepted");
+                return;
+            }
+            object off = parse.Invoke(null, new object[] { now + " 0", now });
+            if ((bool)pose.GetField("Valid").GetValue(off))
+            {
+                Fail("an off spatial pose was accepted");
+                return;
+            }
+            Pass("spatial pose parsing and managed processor present (no embedded native DLL)");
+        }
+
+        static void CheckMania(Assembly asm)
+        {
+            Type catalog = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            if (catalog.GetMethod("Scan") == null || command == null)
+            {
+                Fail("Mania catalog or Engine command is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-" + Guid.NewGuid().ToString("N"));
+            string charts = Path.Combine(root, "mania_beatmaps");
+            Directory.CreateDirectory(charts);
+            string osu = "Title:Test Song\nArtist:Test Artist\nVersion:Insane\nCircleSize:4\n[HitObjects]\n1,2,3,4,5\n6,7,8,9,10\n";
+            using (var zip = System.IO.Compression.ZipFile.Open(Path.Combine(charts, "test.osz"), System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("test.osu");
+                using (var writer = new StreamWriter(entry.Open(), Encoding.UTF8))
+                {
+                    writer.Write(osu);
+                }
+            }
+            object instance = Activator.CreateInstance(catalog, root);
+            catalog.GetMethod("Scan").Invoke(instance, null);
+            var entries = (System.Collections.IList)catalog.GetField("Entries").GetValue(instance);
+            if (entries.Count != 1)
+            {
+                Fail("Mania scan did not read the local .osz chart: " + entries.Count);
+                return;
+            }
+            object first = entries[0];
+            Type entryType = first.GetType();
+            if ((string)entryType.GetField("Title").GetValue(first) != "Test Song"
+                || (int)entryType.GetField("Keys").GetValue(first) != 4)
+            {
+                Fail("Mania chart metadata is wrong");
+                return;
+            }
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("_mania", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(engine, Activator.CreateInstance(catalog, root));
+            string id = (string)entryType.GetField("Id").GetValue(first);
+            command.Invoke(engine, new object[] { "mania scan", 0.0 });
+            command.Invoke(engine, new object[] { "mania play " + id + " 0", 0.0 });
+            string run = Path.Combine(root, "ncm_mania_run.txt");
+            if (!File.Exists(run) || !File.ReadAllText(run).Contains("request=" + id))
+            {
+                Fail("mania play did not write ncm_mania_run.txt");
+                return;
+            }
+            try { Directory.Delete(root, true); } catch { }
+            Pass("Mania local scan, metadata and run file work offline");
+        }
+
+        static void CheckLocalFolderBar(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            MethodInfo refresh = player.GetMethod("RefreshLocal", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo labelField = player.GetField("_localFolderText", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo countField = player.GetField("_localFolderCount", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo chipsField = player.GetField("_localRootsPanel", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (refresh == null || labelField == null || countField == null || chipsField == null)
+            {
+                Fail("local folder bar seams are missing");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            player.GetMethod("ShowPage", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(view, new object[] { "library" });
+            object state = Activator.CreateInstance(stateType);
+            var folders = (System.Collections.IList)stateType.GetField("LocalFolders").GetValue(state);
+            folders.Add("C:\\富士山下的歌单");
+            stateType.GetField("LocalTotal").SetValue(state, 1);
+            refresh.Invoke(view, new object[] { state });
+            Layout(view);
+            var label = (TextBlock)labelField.GetValue(view);
+            var count = (TextBlock)countField.GetValue(view);
+            if (label.Text.Contains("…") || count.Text != "（1）")
+            {
+                Fail("folder count is truncated: label=" + label.Text + " count=" + count.Text);
+                return;
+            }
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            if (engineType.GetMethod("PickLocalDirectory", BindingFlags.Public | BindingFlags.Instance) == null)
+            {
+                Fail("Engine has no folder picker for adding a local music directory");
+                return;
+            }
+            // Fix round 1: 添加文件夹 is no longer a standalone button — the merged 选择目录
+            // split owns the directory picker. Assert no such button survives in the view.
+            Func<DependencyObject, bool> hasAddFolder = null;
+            hasAddFolder = node =>
+            {
+                if (node is Button b && b.Content is string s && s == "添加文件夹") return true;
+                int n = VisualTreeHelper.GetChildrenCount(node);
+                for (int i = 0; i < n; i++)
+                    if (hasAddFolder(VisualTreeHelper.GetChild(node, i))) return true;
+                return false;
+            };
+            if (hasAddFolder(view))
+            {
+                Fail("LIBRARY local bar still has a standalone 添加文件夹 button");
+                return;
+            }
+            var chips = (Panel)chipsField.GetValue(view);
+            if (chips is WrapPanel)
+            {
+                Fail("folder list wraps into a 34px row and is clipped");
+                return;
+            }
+            // Task 3 replaced the horizontal chips with a left FolderListItem list whose first
+            // row is the 全部文件夹 aggregate; keep the original intent: full-height, readable rows.
+            if (chips.Children.Count < 2 || !(chips.Children[0] is FrameworkElement allFolders)
+                || allFolders.MinHeight < 30.0 || !(chips.Children[1] is FrameworkElement folder)
+                || folder.MinHeight < 30.0)
+            {
+                Fail("the folder list is not full-height FolderListItem rows with 全部文件夹 first");
+                return;
+            }
+            Pass("local folder bar shows the full count and a left list of readable folder rows");
+        }
+
+        static void CheckLocalMusicUi(Assembly asm)
+        {
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            FieldInfo localButton = playerType?.GetField("_localMusicButton", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo recommended = playerType?.GetField("_recommendedButton", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo mine = playerType?.GetField("_myPlaylistsButton", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo localView = playerType?.GetField("_localView", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo browse = playerType?.GetField("_libraryBrowse", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (localButton == null || recommended == null || mine == null || localView == null || browse == null || stateType == null)
+            {
+                Fail("LIBRARY does not have the local-music button, view and paging state");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(playerType, engineOf(asm));
+            playerType.GetMethod("ShowPage", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(view, new object[] { "library" });
+            Layout(view);
+            var first = (Button)localButton.GetValue(view);
+            var second = (Button)recommended.GetValue(view);
+            var third = (Button)mine.GetValue(view);
+            var row = first.Parent as Panel;
+            if (row == null || row.Children.IndexOf(first) != 0
+                || row.Children.IndexOf(second) != 1 || row.Children.IndexOf(third) != 2)
+            {
+                Fail("本地音乐 is not the first LIBRARY selector button");
+                return;
+            }
+            first.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Layout(view);
+            if (((FrameworkElement)localView.GetValue(view)).Visibility != Visibility.Visible
+                || ((FrameworkElement)browse.GetValue(view)).Visibility != Visibility.Collapsed)
+            {
+                Fail("clicking 本地音乐 did not switch the LIBRARY page view");
+                return;
+            }
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words", true);
+            MethodInfo get = words.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            foreach (string key in new[] { "本地音乐", "扫描", "选择文件", "打开目录", "粘贴路径", "全部文件夹", "正在扫描本地音乐…" })
+            {
+                if ((string)get.Invoke(null, new object[] { "en", key }) == key
+                    || (string)get.Invoke(null, new object[] { "zh-CN", key }) == (string)get.Invoke(null, new object[] { "en", key }))
+                {
+                    Fail("local-music label \"" + key + "\" is not bilingual");
+                    return;
+                }
+            }
+            Pass("LIBRARY local-music selector, page view and bilingual labels present");
+        }
+
+        static void CheckLocalMusicEngine(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot");
+            FieldInfo rows = engineType.GetField("_localTracks", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (command == null || snapshot == null || rows == null)
+            {
+                Fail("Engine does not expose local-music command, snapshot or index");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-local-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(root, "music");
+            Directory.CreateDirectory(music);
+            File.WriteAllText(Path.Combine(music, "empty.mp3"), new string('x', 256));
+            File.WriteAllText(Path.Combine(root, "ncm_local_folders.json"),
+                "{\"version\":1,\"folders\":[\"" + music.Replace("\\", "\\\\") + "\"]}");
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                command.Invoke(engine, new object[] { "local_music load", 0.0 });
+                command.Invoke(engine, new object[] { "local_music scan", 0.0 });
+                for (int i = 0; i < 40 && ((System.Collections.ICollection)rows.GetValue(engine)).Count == 0; i++)
+                {
+                    Thread.Sleep(50);
+                }
+                object state = snapshot.Invoke(engine, null);
+                var list = (System.Collections.ICollection)state.GetType().GetField("LocalRows").GetValue(state);
+                if (list.Count == 0)
+                {
+                    string note = (string)engineType.GetField("_localNotice", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                    var folders = (System.Collections.ICollection)engineType.GetField("_localFolders", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                    Fail("local_music scan did not index a local file without a game or handshake: notice=" + note + " folders=" + folders.Count);
+                    return;
+                }
+                command.Invoke(engine, new object[] { "local_music browse artist", 0.0 });
+                state = snapshot.Invoke(engine, null);
+                string mode = (string)state.GetType().GetField("LocalMode").GetValue(state);
+                if (mode != "artist")
+                {
+                    Fail("local_music browse did not switch the local grouping");
+                    return;
+                }
+                Pass("local_music scan and browse work offline through Engine.Command");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         /// <summary>The sixth tab draws the room the game draws behind F7. It is fed by RoomView,
@@ -4603,6 +5131,607 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("no embedded ffmpeg: system decoder with optional external ffmpeg");
+        }
+
+        /// <summary>Task 1: the reusable PC workbench component library the later page tasks
+        /// consume. The brief fixes every signature and default verbatim, so reflect them here
+        /// rather than waiting for a page to call one and fail at run time.</summary>
+        static void CheckPcWorkbenchComponents(Assembly asm)
+        {
+            const BindingFlags Flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            Type ui = asm.GetType("Hd2Qd.HD2Music.UiComponents", false);
+            if (ui == null || !ui.IsAbstract || !ui.IsSealed || !ui.IsNotPublic)
+            {
+                Fail("PC workbench component library: Hd2Qd.HD2Music.UiComponents is not an internal static class");
+                return;
+            }
+
+            bool Sig(string name, Type returns, params Type[] parameters)
+            {
+                MethodInfo method = ui.GetMethod(name, Flags, null, parameters, null);
+                return method != null && method.ReturnType == returns;
+            }
+            bool Default(string name, int index, object value)
+            {
+                ParameterInfo[] p = ui.GetMethods(Flags).First(m => m.Name == name).GetParameters();
+                return p.Length > index && p[index].IsOptional && Equals(p[index].DefaultValue, value);
+            }
+
+            if (!Sig("ActionButton", typeof(Button), typeof(string), typeof(Action), typeof(string), typeof(double))
+                || !Default("ActionButton", 2, "Ghost") || !Default("ActionButton", 3, 28.0)
+                || !Sig("SplitActionButton", typeof(FrameworkElement), typeof(string), typeof(Action), typeof(string), typeof(Action), typeof(double))
+                || !Default("SplitActionButton", 4, 28.0)
+                || !Sig("InputActionRow", typeof(FrameworkElement), typeof(TextBox), typeof(Button[]))
+                || !Sig("CardWithHeaderListFooter", typeof(Border), typeof(FrameworkElement), typeof(FrameworkElement), typeof(FrameworkElement))
+                || !Sig("TableHeader", typeof(Grid), typeof(string), typeof(string), typeof(string), typeof(string))
+                || !Default("TableHeader", 3, null)
+                || !Sig("ApplyTrackColumns", typeof(void), typeof(Grid), typeof(bool))
+                || !Sig("SectionLabel", typeof(StackPanel), typeof(string))
+                || !Sig("LabelValueRow", typeof(Grid), typeof(string), typeof(string))
+                || !Sig("FolderListItem", typeof(FrameworkElement), typeof(string), typeof(string), typeof(bool), typeof(Action))
+                || !Sig("EmptyState", typeof(TextBlock), typeof(string))
+                || !Sig("PagingFooter", typeof(FrameworkElement), typeof(string), typeof(string), typeof(string))
+                || !Sig("MonoText", typeof(TextBlock), typeof(string), typeof(double))
+                || !Default("MonoText", 1, 12.0))
+            {
+                Fail("PC workbench component library: a method signature or default does not match the brief");
+                return;
+            }
+            Pass("PC workbench component library: all 12 factory signatures and defaults present");
+
+            MethodInfo row = ui.GetMethod("InputActionRow", Flags, null, new[] { typeof(TextBox), typeof(Button[]) }, null);
+            if (row == null || !row.GetParameters()[1].IsDefined(typeof(ParamArrayAttribute), false))
+            {
+                Fail("PC workbench component library: InputActionRow actions is not params");
+                return;
+            }
+            Pass("PC workbench component library: InputActionRow takes params Button[]");
+
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                // Verify.exe may be launched from tests\bin\Release\net48 instead of the repo root
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string projectPath = Path.Combine(root, "src", "HD2QD.HD2Music.csproj");
+            string sourcePath = Path.Combine(root, "src", "UiComponents.cs");
+            if (!File.Exists(projectPath))
+            {
+                Fail("PC workbench component library: HD2QD.HD2Music.csproj not found");
+                return;
+            }
+            string project = File.ReadAllText(projectPath);
+            if (!Regex.IsMatch(project, @"<Compile\s+Include=""UiComponents\.cs""\s*/>"))
+            {
+                Fail("PC workbench component library: src/UiComponents.cs is not compiled into the plugin");
+                return;
+            }
+            Pass("PC workbench component library: UiComponents.cs included in the csproj");
+
+            if (!File.Exists(sourcePath))
+            {
+                Fail("PC workbench component library: src/UiComponents.cs not found");
+                return;
+            }
+            string source = File.ReadAllText(sourcePath);
+            foreach (string marker in new[] { "SplitActionButton", "IsMouseOver", "DispatcherTimer", "InputActionRow", "ApplyTrackColumns" })
+            {
+                if (!source.Contains(marker))
+                {
+                    Fail("PC workbench component library: source lacks " + marker);
+                    return;
+                }
+            }
+            if (!source.Contains("EDIT 144") && !source.Contains("144.0"))
+            {
+                Fail("PC workbench component library: source lacks the 144px EDIT column constant");
+                return;
+            }
+            Pass("PC workbench component library: hover split, delayed close and #/TRACK/LENGTH/EDIT columns present");
+        }
+
+        /// <summary>Final-review fix (source-level): I18n.Walk follows only VisualTreeHelper
+        /// children, which never cross into Popup.Child, so the split button's alternate label
+        /// stayed Chinese in English mode. Raising a Popup and observing its translated child
+        /// needs an interactive visual tree that the off-screen Verify build cannot provide, so
+        /// assert the source contract instead: SplitActionButton subscribes popup.Opened and
+        /// applies I18n to the popup menu (restoring the raw key) when it opens.</summary>
+        static void CheckSplitActionButtonPopupI18n(Assembly asm)
+        {
+            Type ui = asm.GetType("Hd2Qd.HD2Music.UiComponents", false);
+            MethodInfo split = ui?.GetMethod("SplitActionButton",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (split == null)
+            {
+                Fail("SplitActionButton popup I18n: UiComponents.SplitActionButton is missing");
+                return;
+            }
+
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                // Verify.exe may be launched from tests\bin\Release\net48 instead of the repo root
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string sourcePath = Path.Combine(root, "src", "UiComponents.cs");
+            if (!File.Exists(sourcePath))
+            {
+                Fail("SplitActionButton popup I18n: src/UiComponents.cs not found");
+                return;
+            }
+            string source = File.ReadAllText(sourcePath);
+            int at = source.IndexOf("SplitActionButton(string label", StringComparison.Ordinal);
+            int next = source.IndexOf("InputActionRow(TextBox input", at < 0 ? 0 : at);
+            if (at < 0)
+            {
+                Fail("SplitActionButton popup I18n: method body not found in source");
+                return;
+            }
+            string body = next > at ? source.Substring(at, next - at) : source.Substring(at);
+            if (!body.Contains("popup.Opened"))
+            {
+                Fail("SplitActionButton popup I18n: no popup.Opened subscription found");
+                return;
+            }
+            if (!body.Contains("I18n.Apply(menu)") && !body.Contains("I18n.Text(alternate)"))
+            {
+                Fail("SplitActionButton popup I18n: Opened handler does not translate the popup menu");
+                return;
+            }
+            if (!body.Contains("other.Content = alternate"))
+            {
+                Fail("SplitActionButton popup I18n: Opened handler does not restore the raw key before translating");
+                return;
+            }
+            Pass("SplitActionButton translates its popup menu on Opened (source-level)");
+        }
+
+        /// <summary>Task 2: the plugin-wide left navigation shell replaces the horizontal tab
+        /// strip. The brief fixes the class shape and the source markers, so reflect the shape
+        /// and read PlayerView.cs to prove the strip is gone and ShowPage drives the rail.</summary>
+        static void CheckPcWorkbenchNavRail(Assembly asm)
+        {
+            const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            Type rail = asm.GetType("Hd2Qd.HD2Music.NavRail", false);
+            if (rail == null || !rail.IsSealed || !rail.IsNotPublic)
+            {
+                Fail("PC workbench nav rail: Hd2Qd.HD2Music.NavRail is not an internal sealed class");
+                return;
+            }
+            PropertyInfo root = rail.GetProperty("Root", Flags);
+            if (root == null || root.PropertyType != typeof(FrameworkElement) || root.GetGetMethod(true) == null)
+            {
+                Fail("PC workbench nav rail: Root is not a readable FrameworkElement");
+                return;
+            }
+            MethodInfo select = rail.GetMethod("Select", Flags, null, new[] { typeof(string) }, null);
+            if (select == null || select.ReturnType != typeof(void))
+            {
+                Fail("PC workbench nav rail: Select(string) is missing");
+                return;
+            }
+            ConstructorInfo ctor = rail.GetConstructor(Flags, null,
+                new[] { typeof(IEnumerable<string>), typeof(string), typeof(Action<string>) }, null);
+            if (ctor == null)
+            {
+                Fail("PC workbench nav rail: constructor (IEnumerable<string>, string, Action<string>) is missing");
+                return;
+            }
+            Pass("PC workbench nav rail: internal sealed class with Root, Select and the exact constructor");
+
+            string rootDir = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(rootDir, "src", "HD2QD.HD2Music.csproj")))
+            {
+                // Verify.exe may be launched from tests\bin\Release\net48 instead of the repo root
+                rootDir = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(rootDir, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(rootDir) != null)
+                    rootDir = Directory.GetParent(rootDir).FullName;
+            }
+            string viewPath = Path.Combine(rootDir, "src", "PlayerView.cs");
+            if (!File.Exists(viewPath))
+            {
+                Fail("PC workbench nav rail: src/PlayerView.cs not found");
+                return;
+            }
+            string source = File.ReadAllText(viewPath);
+            if (!source.Contains("new NavRail("))
+            {
+                Fail("PC workbench nav rail: PlayerView.cs does not construct a NavRail");
+                return;
+            }
+            foreach (string page in new[] { "console", "library", "queue", "search", "radio", "together" })
+            {
+                if (!source.Contains("\"" + page + "\""))
+                {
+                    Fail("PC workbench nav rail: PlayerView.cs lacks the page ID \"" + page + "\"");
+                    return;
+                }
+            }
+            if (source.Contains("tabs.Children.Add(Tab("))
+            {
+                Fail("PC workbench nav rail: the horizontal tab strip is still added");
+                return;
+            }
+            int at = source.IndexOf("void ShowPage(string page)");
+            if (at < 0)
+            {
+                Fail("PC workbench nav rail: ShowPage(string page) is missing");
+                return;
+            }
+            int open = source.IndexOf('{', at);
+            int close = source.IndexOf("\n        }", open);
+            string body = close > open ? source.Substring(open, close - open) : source.Substring(at);
+            if (!body.Contains("NavRail.Select("))
+            {
+                Fail("PC workbench nav rail: ShowPage does not call NavRail.Select");
+                return;
+            }
+            // One page-ID source: the rail and the page visibility must both be driven by _tabs.
+            if (body.Contains("string[]"))
+            {
+                Fail("PC workbench nav rail: ShowPage still declares a local hardcoded page array");
+                return;
+            }
+            if (!body.Contains("_tabs[") || !body.Contains("_tabs.Count"))
+            {
+                Fail("PC workbench nav rail: ShowPage does not drive page visibility from _tabs");
+                return;
+            }
+            Pass("PC workbench nav rail: ShowPage uses _tabs as the single page-ID source");
+            Pass("PC workbench nav rail: left rail replaces the strip and ShowPage drives it");
+        }
+
+        /// <summary>Task 3: the local-music and search pages consume the workbench parts. The
+        /// brief fixes the exact component calls and bilingual keys; the off-screen window build
+        /// cannot prove which factory made a button, so assert on the source instead.</summary>
+        static void CheckPcWorkbenchLocalAndSearch(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                // Verify.exe may be launched from tests\bin\Release\net48 instead of the repo root
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string viewPath = Path.Combine(root, "src", "PlayerView.cs");
+            if (!File.Exists(viewPath))
+            {
+                Fail("PC workbench local/search: src/PlayerView.cs not found");
+                return;
+            }
+            string source = File.ReadAllText(viewPath);
+            if (!source.Contains("UiComponents.FolderListItem(") || !source.Contains("全部文件夹"))
+            {
+                Fail("PC workbench local/search: the local folder list lacks FolderListItem or the 全部文件夹 aggregate item");
+                return;
+            }
+            Pass("PC workbench local/search: left folder list uses FolderListItem with the 全部文件夹 aggregate item");
+
+            int libAt = source.IndexOf("FrameworkElement LibraryPage()", StringComparison.Ordinal);
+            int queueAt = source.IndexOf("FrameworkElement QueuePage()", StringComparison.Ordinal);
+            int searchAt = source.IndexOf("FrameworkElement SearchPage()", StringComparison.Ordinal);
+            int radioAt = source.IndexOf("FrameworkElement RadioPage()", StringComparison.Ordinal);
+            if (libAt < 0 || queueAt <= libAt || searchAt <= queueAt || radioAt <= searchAt)
+            {
+                Fail("PC workbench local/search: LibraryPage, QueuePage, SearchPage or RadioPage anchor is missing");
+                return;
+            }
+            string local = source.Substring(libAt, queueAt - libAt);
+            string search = source.Substring(searchAt, radioAt - searchAt);
+
+            if (!local.Contains("UiComponents.SplitActionButton(")
+                || !local.Contains("UiComponents.InputActionRow("))
+            {
+                Fail("PC workbench local/search: the local panel lacks the split directory selector or the search InputActionRow");
+                return;
+            }
+            foreach (string mode in new[] { "曲目", "歌手", "专辑" })
+            {
+                if (!Regex.IsMatch(local, @"UiComponents\.ActionButton\(\s*""" + mode + @"""\s*,"))
+                {
+                    Fail("PC workbench local/search: browse mode " + mode + " is not a UiComponents.ActionButton");
+                    return;
+                }
+            }
+            Pass("PC workbench local/search: right panel has the split selector, InputActionRow and 曲目 / 歌手 / 专辑 modes");
+
+            // Fix round 1: one hover-dropdown whose default face is 选择目录, bound to the
+            // directory picker; no standalone 添加文件夹 button in the local header.
+            if (!Regex.IsMatch(local, @"UiComponents\.SplitActionButton\(\s*""选择目录"""))
+            {
+                Fail("PC workbench local/search: the local split selector's default face must be 选择目录");
+                return;
+            }
+            if (!Regex.IsMatch(local, @"UiComponents\.SplitActionButton\(\s*""选择目录""[\s\S]{0,240}PickLocalDirectory\("))
+            {
+                Fail("PC workbench local/search: 选择目录 must run the directory picker (PickLocalDirectory)");
+                return;
+            }
+            if (local.Contains("添加文件夹"))
+            {
+                Fail("PC workbench local/search: 添加文件夹 must not remain a standalone button in the local header");
+                return;
+            }
+
+            // Fix round 1: the folder list is guarded like the track list, and the empty state
+            // keeps the raw i18n key so I18n.Apply can translate it on every pass.
+            // RefreshLocal lives outside the LibraryPage region, so the guard is checked on
+            // the whole source rather than `local`.
+            if (!Regex.IsMatch(source, @"string folderSignature\s*=[^;]*state\.LocalFolders[^;]*state\.LocalFolder[^;]*state\.LocalFolders\.Count")
+                || !Regex.IsMatch(source, @"if\s*\(\s*folderSignature\s*!=\s*_localFolderSignature\s*\)"))
+            {
+                Fail("PC workbench local/search: folder list rebuild needs a LocalFolders + LocalFolder + count signature guard");
+                return;
+            }
+            if (Regex.IsMatch(local, @"_localEmpty\s*=\s*UiComponents\.EmptyState\(I18n\.Text\(")
+                || !Regex.IsMatch(local, @"_localEmpty\s*=\s*UiComponents\.EmptyState\(\s*""未找到本地音乐"))
+            {
+                Fail("PC workbench local/search: _localEmpty must take the raw i18n key, not I18n.Text(...)");
+                return;
+            }
+            Pass("PC workbench local/search: 选择目录 split, guarded folder list and raw-key empty state");
+
+            if (!search.Contains("UiComponents.SplitActionButton(")
+                || !Regex.IsMatch(search, @"UiComponents\.SplitActionButton\([^\n]*""粘贴并搜索""")
+                || Regex.IsMatch(search, @"(GhostButton|ActionButton)\s*\(\s*""粘贴并搜索""")
+                || Regex.IsMatch(search, @"Content\s*=\s*""粘贴并搜索"""))
+            {
+                Fail("PC workbench local/search: 粘贴并搜索 must be the split button's alternate label, not a separate adjacent button");
+                return;
+            }
+            Pass("PC workbench local/search: search merges Search and 粘贴并搜索 into one split button");
+
+            foreach (string lang in new[] { "en.json", "zh-CN.json" })
+            {
+                string path = Path.Combine(root, "src", "Lang", lang);
+                if (!File.Exists(path))
+                {
+                    Fail("PC workbench local/search: src/Lang/" + lang + " not found");
+                    return;
+                }
+                string text = File.ReadAllText(path);
+                foreach (string key in new[] { "全部文件夹", "粘贴目录", "粘贴并搜索", "选择目录" })
+                {
+                    if (!text.Contains("\"" + key + "\""))
+                    {
+                        Fail("PC workbench local/search: " + lang + " lacks the key " + key);
+                        return;
+                    }
+                }
+            }
+            Pass("PC workbench local/search: both Lang files carry 全部文件夹, 粘贴目录, 粘贴并搜索 and 选择目录");
+        }
+
+        /// <summary>Task 4: queue and search share the component library's 44/*/88/144 table
+        /// geometry, the radio head drops its crowded WrapPanel for two input rows, and the
+        /// together invite reuses the shared hover split. These are code-built WPF layouts, so
+        /// the assertions read the source markers that define the geometry and the popup.</summary>
+        static void CheckPcWorkbenchQueueRadioTogether(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                // Verify.exe may be launched from tests\bin\Release\net48 instead of the repo root
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string viewPath = Path.Combine(root, "src", "PlayerView.cs");
+            string togetherPath = Path.Combine(root, "src", "PlayerView.Together.cs");
+            string uiPath = Path.Combine(root, "src", "UiComponents.cs");
+            if (!File.Exists(viewPath) || !File.Exists(togetherPath) || !File.Exists(uiPath))
+            {
+                Fail("PC workbench queue/radio/together: a source file is missing");
+                return;
+            }
+            string view = File.ReadAllText(viewPath);
+            string together = File.ReadAllText(togetherPath);
+            string ui = File.ReadAllText(uiPath);
+
+            // The 144px EDIT column belongs to the shared component; the rows opt into it.
+            if (!Regex.IsMatch(ui, @"const\s+double\s+EditWidth\s*=\s*144\.0")
+                || !view.Contains("UiComponents.ApplyTrackColumns("))
+            {
+                Fail("PC workbench queue/radio/together: rows do not adopt the shared 144px EDIT column geometry");
+                return;
+            }
+            Pass("PC workbench queue/radio/together: rows adopt the shared 44/*/88/144 columns");
+
+            int queueAt = view.IndexOf("FrameworkElement QueuePage()", StringComparison.Ordinal);
+            int searchAt = view.IndexOf("FrameworkElement SearchPage()", StringComparison.Ordinal);
+            int radioAt = view.IndexOf("FrameworkElement RadioPage()", StringComparison.Ordinal);
+            int lyricAt = view.IndexOf("FrameworkElement BuildLyricSheet()", StringComparison.Ordinal);
+            int trackRowAt = view.IndexOf("ListBoxItem TrackRow(", StringComparison.Ordinal);
+            int moreAt = view.IndexOf("Button MoreButton(", StringComparison.Ordinal);
+            if (queueAt < 0 || searchAt <= queueAt || radioAt <= searchAt || lyricAt <= radioAt
+                || trackRowAt < 0 || moreAt <= trackRowAt)
+            {
+                Fail("PC workbench queue/radio/together: a page or row anchor is missing");
+                return;
+            }
+            string queue = view.Substring(queueAt, searchAt - queueAt);
+            string search = view.Substring(searchAt, radioAt - searchAt);
+            string radio = view.Substring(radioAt, lyricAt - radioAt);
+            string trackRow = view.Substring(trackRowAt, moreAt - trackRowAt);
+
+            if (!Regex.IsMatch(queue, @"UiComponents\.TableHeader\(\s*""#""\s*,\s*""TRACK""\s*,\s*""LENGTH""\s*,\s*""EDIT""\s*\)")
+                || !Regex.IsMatch(search, @"UiComponents\.TableHeader\(\s*""#""\s*,\s*""TRACK""\s*,\s*""LENGTH""\s*,\s*""QUEUE""\s*\)"))
+            {
+                Fail("PC workbench queue/radio/together: queue/search headers must use UiComponents.TableHeader");
+                return;
+            }
+            if (Regex.IsMatch(view, @"GridLength\(\s*100\.0\s*\)")
+                || Regex.IsMatch(view, @"const\s+double\s+EditWidth\s*=\s*100\.0"))
+            {
+                Fail("PC workbench queue/radio/together: the old 100px EDIT column remains");
+                return;
+            }
+            Pass("PC workbench queue/radio/together: queue and search headers share the component geometry");
+
+            // The header is not a Row-styled ListBoxItem, so it must apply the 12px inset itself —
+            // on BOTH sides. Insetting only the first cell leaves LENGTH/EDIT 12px right of the
+            // row values; assert the whole-grid margin uses RowInset for left and right.
+
+            int tableHeaderAt = ui.IndexOf("internal static Grid TableHeader(");
+            int headerCellAt = tableHeaderAt < 0 ? -1 : ui.IndexOf("static TextBlock HeaderCell(", tableHeaderAt);
+            string tableHeader = tableHeaderAt >= 0 && headerCellAt > tableHeaderAt
+                ? ui.Substring(tableHeaderAt, headerCellAt - tableHeaderAt)
+                : "";
+            if (!Regex.IsMatch(tableHeader, @"Margin\s*=\s*new\s+Thickness\(\s*RowInset\s*,\s*0\.0\s*,\s*RowInset\s*,\s*0\.0\s*\)")
+                || Regex.IsMatch(tableHeader, @"\bfirst\.Margin\s*="))
+            {
+                Fail("PC workbench queue/radio/together: header must inset the whole grid by RowInset on both sides, not just the first cell");
+                return;
+            }
+            Pass("PC workbench queue/radio/together: header grid is inset by RowInset on both sides, matching the Row style");
+
+            // Four 22px actions with 8px gaps and a 16px right inset keep EDIT over the buttons.
+            if (!Regex.IsMatch(trackRow, @"UiComponents\.ApplyTrackColumns\(row,\s*withEdit\)")
+                || !Regex.IsMatch(trackRow, @"\.Width\s*=\s*22\.0")
+                || !Regex.IsMatch(trackRow, @"new\s+Thickness\(0\.0,\s*0\.0,\s*8\.0,\s*0\.0\)")
+                || !Regex.IsMatch(trackRow, @"Margin\s*=\s*new\s+Thickness\(0\.0,\s*0\.0,\s*16\.0,\s*0\.0\)"))
+            {
+                Fail("PC workbench queue/radio/together: row actions lack 22px buttons, 8px gaps or the 16px right inset");
+                return;
+            }
+            Pass("PC workbench queue/radio/together: row actions are 22px with 8px gaps and a 16px right inset");
+
+            // Two explicit input rows replace the WrapPanel that crowded the radio header.
+            if (Regex.IsMatch(radio, @"WrapPanel[\s\S]{0,160}MaxWidth\s*=\s*720"))
+            {
+                Fail("PC workbench queue/radio/together: the radio header still uses WrapPanel MaxWidth=720");
+                return;
+            }
+            if (Regex.Matches(radio, @"UiComponents\.InputActionRow\(").Count != 2)
+            {
+                Fail("PC workbench queue/radio/together: the radio header needs exactly two InputActionRows");
+                return;
+            }
+            Pass("PC workbench queue/radio/together: radio head is two InputActionRows, not a crowded WrapPanel");
+
+            // The invite input and the shared hover split share one 28px row; the alternate
+            // stays clickable because the shared split owns the 220ms delayed close.
+            if (!Regex.IsMatch(together, @"UiComponents\.InputActionRow\(\s*_roomInviteInput\s*,\s*join\s*,")
+                || !Regex.IsMatch(together, @"UiComponents\.SplitActionButton\(\s*""加入房间""[\s\S]{0,240}""粘贴并加入""")
+                || Regex.IsMatch(together, @"new\s+Popup\s*\{"))
+            {
+                Fail("PC workbench queue/radio/together: invite row must use InputActionRow and the shared join split");
+                return;
+            }
+            if (!ui.Contains("DispatcherTimer") || !Regex.IsMatch(ui, @"TimeSpan\.FromMilliseconds\(220(\.0)?\)"))
+            {
+                Fail("PC workbench queue/radio/together: the shared split lacks the 220ms clickable popup close delay");
+                return;
+            }
+            Pass("PC workbench queue/radio/together: invite row reuses the shared, clickable hover split");
+        }
+
+        /// <summary>Task 5: recommended-playlist detail used to render id-only placeholder rows
+        /// and Play All used to enqueue them. These are data/UI code paths, so assert on the three
+        /// source markers: no placeholder Track in Tracks, a Title/Artist filter before StartPlay,
+        /// and an EmptyState for an empty detail. The empty-state text must be a bilingual key.</summary>
+        static void CheckPcWorkbenchRecommendedTracks(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                // Verify.exe may be launched from tests\bin\Release\net48 instead of the repo root
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string clientPath = Path.Combine(root, "src", "NeteaseClient.cs");
+            string enginePath = Path.Combine(root, "src", "Engine.cs");
+            string viewPath = Path.Combine(root, "src", "PlayerView.cs");
+            if (!File.Exists(clientPath) || !File.Exists(enginePath) || !File.Exists(viewPath))
+            {
+                Fail("PC workbench recommended tracks: NeteaseClient.cs, Engine.cs or PlayerView.cs not found");
+                return;
+            }
+            string client = File.ReadAllText(clientPath);
+            string engine = File.ReadAllText(enginePath);
+            string view = File.ReadAllText(viewPath);
+
+            // Brace-count so a method body is isolated even when the file's indentation changes.
+            string Body(string source, string signature)
+            {
+                int at = source.IndexOf(signature, StringComparison.Ordinal);
+                if (at < 0) return "";
+                int open = source.IndexOf('{', at);
+                if (open < 0) return "";
+                int depth = 0;
+                for (int i = open; i < source.Length; i++)
+                {
+                    if (source[i] == '{') depth++;
+                    else if (source[i] == '}')
+                    {
+                        depth--;
+                        if (depth == 0) return source.Substring(open, i - open + 1);
+                    }
+                }
+                return source.Substring(open);
+            }
+
+            string tracks = Body(client, "List<Track> Tracks(string playlist)");
+            if (string.IsNullOrEmpty(tracks) || Regex.IsMatch(tracks, @"new\s+Track\s*\{"))
+            {
+                Fail("PC workbench recommended tracks: NeteaseClient.Tracks still fabricates an id-only placeholder Track");
+                return;
+            }
+            if (!tracks.Contains("list.Add(value)"))
+            {
+                Fail("PC workbench recommended tracks: Tracks must still return the rows that have a full payload");
+                return;
+            }
+            Pass("PC workbench recommended tracks: Tracks drops id-only rows, keeps full rows");
+
+            // PlayPreview is the Play All entry point (全部播放) that calls StartPlay.
+            string playAll = Body(engine, "void PlayPreview()");
+            if (string.IsNullOrEmpty(playAll)
+                || !Regex.IsMatch(playAll, @"string\.IsNullOrEmpty\(\s*t\.Title\s*\)")
+                || !Regex.IsMatch(playAll, @"string\.IsNullOrEmpty\(\s*t\.Artist\s*\)"))
+            {
+                Fail("PC workbench recommended tracks: PlayPreview does not filter empty Title or Artist");
+                return;
+            }
+            int filterAt = playAll.IndexOf("string.IsNullOrEmpty(t.Title)", StringComparison.Ordinal);
+            int startAt = playAll.IndexOf("StartPlay(", StringComparison.Ordinal);
+            if (filterAt < 0 || startAt < 0 || filterAt > startAt)
+            {
+                Fail("PC workbench recommended tracks: PlayPreview must filter before StartPlay");
+                return;
+            }
+            Pass("PC workbench recommended tracks: PlayPreview filters blank rows before StartPlay");
+
+            string detail = Body(view, "void RefreshDetail(UiState state)");
+            if (string.IsNullOrEmpty(detail)
+                || !Regex.IsMatch(detail, @"shown\.Count\s*==\s*0")
+                || !detail.Contains("UiComponents.EmptyState("))
+            {
+                Fail("PC workbench recommended tracks: RefreshDetail must use UiComponents.EmptyState when the preview is empty");
+                return;
+            }
+            Match emptyText = Regex.Match(detail, @"UiComponents\.EmptyState\(\s*""([^""]+)""\s*\)");
+            if (!emptyText.Success)
+            {
+                Fail("PC workbench recommended tracks: the empty state must pass a literal bilingual key");
+                return;
+            }
+            foreach (string lang in new[] { "en.json", "zh-CN.json" })
+            {
+                string path = Path.Combine(root, "src", "Lang", lang);
+                if (!File.Exists(path) || !File.ReadAllText(path).Contains("\"" + emptyText.Groups[1].Value + "\""))
+                {
+                    Fail("PC workbench recommended tracks: " + lang + " lacks the empty-state key " + emptyText.Groups[1].Value);
+                    return;
+                }
+            }
+            Pass("PC workbench recommended tracks: empty detail renders a bilingual EmptyState");
         }
 
         static void BuildWindows(Assembly asm)

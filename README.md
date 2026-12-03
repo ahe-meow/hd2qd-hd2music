@@ -12,7 +12,7 @@ This project is only a port and improvement of that work, not an official compan
 are bundled. **Lyrics inside the game require the same author's HD2 Music Mod**, available from
 [127_MU's Bilibili page](https://space.bilibili.com/283469182).
 
-![The player as a tab: tab strip above, now playing, lyrics, spectrum, next up, and the player's state](docs/window.png)
+![The HD2 Music workbench: a 176px left rail of six views with the console page open in an idle, signed-out session](docs/window.png)
 
 ## What it does
 

@@ -307,14 +307,13 @@ public sealed class NeteaseClient
 			if (dictionary5 != null)
 			{
 				string text = Util.IdOf(dictionary5.ContainsKey("id") ? dictionary5["id"] : null);
-				if (!dictionary3.TryGetValue(text, out var value))
+				// trackIds can be longer than the partial tracks payload. A row with only an
+				// id has no title or artist: fabricating a Track here produced the blank detail
+				// rows that Play All then enqueued. Keep only rows we actually have data for.
+				if (dictionary3.TryGetValue(text, out var value))
 				{
-					value = new Track
-					{
-						Id = text
-					};
+					list.Add(value);
 				}
-				list.Add(value);
 			}
 		}
 		return list;

@@ -2,11 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Threading;
 
 namespace Hd2Qd.HD2Music
 {
@@ -63,6 +61,7 @@ namespace Hd2Qd.HD2Music
 
         Border _roomReconnectBar;
         FrameworkElement _hostOnly;
+        FrameworkElement _roomSettingsCard;
         Border _roomPendingCard;
         TranslateTransform _roomPendingSlide;
         bool _roomPendingShown;
@@ -102,7 +101,7 @@ namespace Hd2Qd.HD2Music
         /// <summary>The transport is a floating card in the same grid row as every page, so a
         /// page has to reserve its own bottom space. Without this the chat entry lands under
         /// the dock: it is laid out, but the player can never click it.</summary>
-        const double RoomDockReserve = 88.0;
+        const double RoomDockReserve = 0.0;
 
         Grid BuildRoomIdle()
         {
@@ -113,24 +112,14 @@ namespace Hd2Qd.HD2Music
             body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
 
-            Grid head = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 12.0) };
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 12.0), LastChildFill = false };
             head.Children.Add(SectionLabel("TOGETHER / LOBBY"));
 
             _roomInviteInput = new TextBox
             {
-                Height = RoomBarHeight,
-                MinHeight = RoomBarHeight,
                 Style = Theme.S("Input"),
                 Tag = "粘贴 96 位邀请码",
                 ToolTip = "好友码是一串 96 位十六进制字符",
-                Width = 360.0,
-                Margin = new Thickness(16.0, 0.0, 8.0, 0.0),
-                HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -141,35 +130,27 @@ namespace Hd2Qd.HD2Music
                     _engine.RoomAct("join", _roomInviteInput.Text);
                 }
             };
-            Grid.SetColumn(_roomInviteInput, 1);
-            head.Children.Add(_roomInviteInput);
 
             FrameworkElement join = BuildJoinButton();
-            join.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
-            Grid.SetColumn(join, 2);
-            head.Children.Add(join);
-
             Button create = new Button
             {
                 Content = "创建房间",
                 Style = Theme.S("Ghost"),
                 Foreground = Theme.Yellow,
                 BorderBrush = Theme.Yellow,
-                Height = RoomBarHeight,
-                MinHeight = RoomBarHeight,
                 Padding = new Thickness(16.0, 0.0, 16.0, 0.0),
                 FontSize = 11.0,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0.0, 0.0, 8.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             create.Click += delegate { _engine.RoomAct("create"); };
-            Grid.SetColumn(create, 3);
-            head.Children.Add(create);
-
             Button refresh = RoomBarButton("刷新", delegate { _engine.RoomAct("lobby"); });
-            Grid.SetColumn(refresh, 4);
-            head.Children.Add(refresh);
+
+            // Invite, both ways in and the page actions share one 28px line, 8px apart.
+            FrameworkElement inviteRow = UiComponents.InputActionRow(_roomInviteInput, join, create, refresh);
+            inviteRow.Width = 660.0;
+            DockPanel.SetDock(inviteRow, Dock.Right);
+            head.Children.Add(inviteRow);
             body.Children.Add(head);
 
             Grid nick = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 12.0) };
@@ -310,68 +291,14 @@ namespace Hd2Qd.HD2Music
             return button;
         }
 
-        /// <summary>One button, two ways in: the face joins with the pasted code, hovering
-        /// folds out the clipboard shortcut instead of spending a second button on the row.</summary>
+        /// <summary>One button, two ways in: the shared hover split puts 粘贴并加入 behind the
+        /// face and keeps the pop-up clickable with its 220ms delayed close.</summary>
         FrameworkElement BuildJoinButton()
         {
-            Grid group = new Grid { VerticalAlignment = VerticalAlignment.Center };
-            Button face = RoomBarButton("加入房间", delegate { _engine.RoomAct("join", _roomInviteInput.Text); });
-            StackPanel content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            content.Children.Add(new TextBlock
-            {
-                Text = "加入房间",
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            content.Children.Add(new TextBlock
-            {
-                Text = "▾",
-                FontSize = 9.0,
-                Margin = new Thickness(6.0, 1.0, 0.0, 0.0),
-                Foreground = Theme.Muted,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            face.Content = content;
-            group.Children.Add(face);
-
-            Button paste = RoomBarButton("粘贴并加入", delegate { _engine.RoomAct("join_clipboard"); });
-            paste.MinWidth = 128.0;
-            Border menu = Theme.Card(paste, 6);
-            Popup popup = new Popup
-            {
-                PlacementTarget = face,
-                Placement = PlacementMode.Bottom,
-                VerticalOffset = 4.0,
-                StaysOpen = true,
-                AllowsTransparency = true,
-                PopupAnimation = PopupAnimation.Fade,
-                Child = menu
-            };
-            // hover opens it; it closes only once the pointer has left both the face and the
-            // menu, so moving down into the menu does not dismiss it on the way
-            var closer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
-            closer.Tick += delegate
-            {
-                if (!face.IsMouseOver && !menu.IsMouseOver)
-                {
-                    popup.IsOpen = false;
-                    closer.Stop();
-                }
-            };
-            face.MouseEnter += delegate
-            {
-                closer.Stop();
-                popup.IsOpen = true;
-            };
-            face.MouseLeave += delegate { closer.Start(); };
-            menu.MouseEnter += delegate { closer.Stop(); };
-            menu.MouseLeave += delegate { closer.Start(); };
-            face.Click += delegate { popup.IsOpen = false; };
-            paste.Click += delegate { popup.IsOpen = false; };
-            return group;
+            return UiComponents.SplitActionButton("加入房间",
+                delegate { _engine.RoomAct("join", _roomInviteInput.Text); },
+                "粘贴并加入",
+                delegate { _engine.RoomAct("join_clipboard"); }, RoomBarHeight);
         }
 
         // ------------------------------------------------------------------ in a room
@@ -725,8 +652,8 @@ namespace Hd2Qd.HD2Music
             };
             settings.Children.Add(_roomTitleInput);
 
-            Border settingsCard = Theme.Card(settings, 14);
-            rail.Children.Add(settingsCard);
+            _roomSettingsCard = Theme.Card(settings, 14);
+            rail.Children.Add(_roomSettingsCard);
             return rail;
         }
 
@@ -844,6 +771,7 @@ namespace Hd2Qd.HD2Music
                 : "已加入房间";
             _roomCopy.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
             _hostOnly.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
+            _roomSettingsCard.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
             _roomConfirm.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
 
             _roomSync = true;
@@ -904,7 +832,10 @@ namespace Hd2Qd.HD2Music
             _roomMembers.Children.Clear();
             foreach (RoomMember member in members)
             {
-                DockPanel row = new DockPanel { Height = 24.0 };
+                Grid row = new Grid { Height = 24.0 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14.0) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 Border dot = new Border
                 {
                     Width = 6.0,
@@ -922,12 +853,13 @@ namespace Hd2Qd.HD2Music
                     VerticalAlignment = VerticalAlignment.Center,
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
+                Grid.SetColumn(name, 1);
                 row.Children.Add(name);
                 if (member.Role == "host")
                 {
                     TextBlock badge = Mono(I18n.Text("HOST"), 8.5, Theme.Yellow);
                     badge.Margin = new Thickness(6.0, 0.0, 0.0, 0.0);
-                    DockPanel.SetDock(badge, Dock.Right);
+                    Grid.SetColumn(badge, 2);
                     row.Children.Add(badge);
                 }
                 _roomMembers.Children.Add(row);
@@ -962,7 +894,8 @@ namespace Hd2Qd.HD2Music
                 {
                     Text = item.Name,
                     FontSize = 9.5,
-                    Foreground = Theme.Muted
+                    Foreground = Theme.Muted,
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 });
                 StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 4.0, 0.0, 0.0) };
                 string nonce = item.Nonce;
@@ -997,6 +930,22 @@ namespace Hd2Qd.HD2Music
             }
             _roomQueueSignature = signature;
             _roomQueueList.Items.Clear();
+            if (rows.Count == 0 && room.QueueError)
+            {
+                TextBlock failed = new TextBlock
+                {
+                    Text = "队列读取失败，请稍后重试",
+                    FontSize = 11.0,
+                    Foreground = Theme.Muted,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                _roomQueueList.Items.Add(ReadyRow(new ListBoxItem
+                {
+                    Content = failed, Height = 34.0, MinHeight = 34.0
+                }));
+                return;
+            }
             for (int i = 0; i < rows.Count; i++)
             {
                 int number = room.QueueFirst + i;
@@ -1016,11 +965,6 @@ namespace Hd2Qd.HD2Music
                 };
                 Grid.SetColumn(title, 1);
                 row.Children.Add(title);
-                if (room.QueuePending == 0 && rows.Count == 0 && room.QueueError)
-                {
-                    title.Text = "队列读取失败，请稍后重试";
-                    title.Foreground = Theme.Muted;
-                }
                 _roomQueueList.Items.Add(ReadyRow(new ListBoxItem
                 {
                     Tag = number,
@@ -1049,7 +993,7 @@ namespace Hd2Qd.HD2Music
             {
                 Grid row = new Grid { MinHeight = 22.0, Margin = new Thickness(0.0, 0.0, 0.0, 4.0) };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3.0) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110.0) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
                 row.Children.Add(new Border
                 {
@@ -1062,7 +1006,8 @@ namespace Hd2Qd.HD2Music
                     FontSize = 10.5,
                     Foreground = line.Mine ? Theme.Yellow : Theme.Muted,
                     Margin = new Thickness(8.0, 0.0, 8.0, 0.0),
-                    VerticalAlignment = VerticalAlignment.Top
+                    VerticalAlignment = VerticalAlignment.Top,
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 };
                 Grid.SetColumn(who, 1);
                 row.Children.Add(who);

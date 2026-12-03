@@ -14,6 +14,9 @@ public sealed class Track
 
 	public string CoverUrl = "";
 
+	/// <summary>Non-empty for local-library tracks: the file path handed to the decoder.</summary>
+	public string LocalPath = "";
+
 	public override string ToString()
 	{
 		return Title + (string.IsNullOrEmpty(Artist) ? "" : (" - " + Artist));

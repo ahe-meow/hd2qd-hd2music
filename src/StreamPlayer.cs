@@ -95,6 +95,8 @@ public sealed class StreamPlayer
 
 	public int? LastDecoderExit;
 
+	public SpatialProcessor Spatial;
+
 	public double EndedPosition;
 
 	public double Started;
@@ -594,7 +596,7 @@ public sealed class StreamPlayer
 				_output.Pause();
 			}
 		}
-		_output.Enqueue(pcm);
+		_output.Enqueue(Spatial != null ? Spatial.Apply(pcm) : pcm);
 		LastPcmAt = Now();
 		int num = 8820;
 		for (int i = 0; i < pcm.Length; i += num)

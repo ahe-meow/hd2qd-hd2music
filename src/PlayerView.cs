@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -25,7 +26,12 @@ namespace Hd2Qd.HD2Music
         readonly Engine _engine;
         readonly DispatcherTimer _tick;
         readonly DispatcherTimer _spectrumTick;
-        readonly List<TabRef> _tabs = new List<TabRef>();
+        // The six page IDs feed the left rail; ShowPage is their one selection source.
+        readonly List<string> _tabs = new List<string>
+        {
+            "console", "library", "queue", "search", "radio", "together"
+        };
+        readonly NavRail NavRail;
 
         Grid _pages;
         string _page = "console";
@@ -94,11 +100,8 @@ namespace Hd2Qd.HD2Music
         TextBlock _libraryEmpty;
         Button _recommendedButton;
         bool _showRecommended;
+        string _libraryView = "recommended";
         string _librarySignature = "";
-
-        /// <summary>Width the queue rows give their action column; the header uses the same,
-        /// or the two columns drift apart.</summary>
-        const double EditWidth = 100.0;
 
         ListBox _queue;
         TextBlock _queueCount;
@@ -117,13 +120,42 @@ namespace Hd2Qd.HD2Music
 
         Grid _libraryDetail;
 
+        StackPanel _recentPanel;
+        Button _continueButton;
+        string _recentSignature = "";
+        TextBlock _faultBar;
+        Button _faultRetry;
+        TextBox _queueFilter;
+        StackPanel _audioPanel;
+        string _audioSignature = "";
+        Button _spatialButton;
+        StackPanel _localRootsPanel;
+        StackPanel _maniaPanel;
+        TextBlock _maniaNotice;
+        string _maniaSignature = "";
+
         ListBox _detailTracks;
+        TextBlock _detailEmpty;
 
         TextBlock _detailTitle;
 
         TextBox _detailSearch;
 
         string _detailFilter = "";
+
+        // 本地音乐页内视图：三按钮选择器中的一个，不新增顶层页签。
+        Button _localMusicButton;
+        Grid _localView;
+        TextBlock _localFolderText;
+        TextBlock _localFolderCount;
+        TextBlock _localCount;
+        TextBlock _localNotice;
+        TextBox _localSearch;
+        ListBox _localTracks;
+        TextBlock _localEmpty;
+        Button[] _localModeButtons;
+        string _localSignature = "";
+        string _localFolderSignature = "";
 
         string _detailSignature = "";
 
@@ -214,29 +246,44 @@ namespace Hd2Qd.HD2Music
                     new RowDefinition { Height = new GridLength(26.0) }
                 }
             };
-            root.Children.Add(BuildTopBar());
+            FrameworkElement top = BuildTopBar();
+            Grid.SetColumnSpan(top, 2);
+            root.Children.Add(top);
+            NavRail = new NavRail(_tabs, "console", delegate (string page) { ShowPage(page); });
+            // The rail owns its 176px width; the content column takes what is left.
+            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(NavRail.Root.Width) });
+            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            Grid.SetRow(NavRail.Root, 1);
+            Grid.SetColumn(NavRail.Root, 0);
+            root.Children.Add(NavRail.Root);
             _pages = BuildPages();
             Grid.SetRow(_pages, 1);
+            Grid.SetColumn(_pages, 1);
             root.Children.Add(_pages);
             FrameworkElement status = BuildStatusBar();
             Grid.SetRow(status, 2);
+            Grid.SetColumnSpan(status, 2);
             root.Children.Add(status);
 
-            // one transport for every tab: a floating card over the page area
+            // one transport for every page: a floating card over the content area
             _dock = BuildDock();
             Grid.SetRow(_dock, 1);
+            Grid.SetColumn(_dock, 1);
             Panel.SetZIndex(_dock, 5);
             root.Children.Add(_dock);
 
             // a sibling of the transport, above it in Z order: the room's pending-decision
-            // card slides in over the page area rather than being clipped inside one tab
+            // card slides in over the page area rather than being clipped inside one page
             _roomPendingCard = BuildRoomPendingCard();
             Grid.SetRow(_roomPendingCard, 1);
+            Grid.SetColumn(_roomPendingCard, 1);
             Panel.SetZIndex(_roomPendingCard, 6);
             root.Children.Add(_roomPendingCard);
 
             _overlay = BuildSettingsSheet();
             Grid.SetRowSpan(_overlay, 3);
+            Grid.SetColumnSpan(_overlay, 2);
+            Panel.SetZIndex(_overlay, 10);
             root.Children.Add(_overlay);
 
             Content = root;
@@ -332,17 +379,17 @@ namespace Hd2Qd.HD2Music
                     Content = content,
                     Background = Theme.Ground900,
                     Foreground = Theme.Ink,
-                    WindowStartupLocation = (owner != null) ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen
+                    WindowStartupLocation = (owner != null) ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                    Width = 1180.0,
+                    Height = 780.0,
+                    MinWidth = 980.0,
+                    MinHeight = 640.0
                 };
                 if (owner != null)
                 {
                     window.Owner = owner;
                 }
             }
-            window.Width = 1180.0;
-            window.Height = 780.0;
-            window.MinWidth = 980.0;
-            window.MinHeight = 640.0;
             window.Show();
             window.Activate();
             return window;
@@ -405,21 +452,6 @@ namespace Hd2Qd.HD2Music
             brand.Children.Add(brandWords);
             grid.Children.Add(brand);
 
-            StackPanel tabs = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(34.0, 0.0, 0.0, 0.0)
-            };
-            tabs.Children.Add(Tab("console", "CONSOLE", "控制台：正在播放"));
-            tabs.Children.Add(Tab("library", "LIBRARY", "音乐库：歌单与推荐"));
-            tabs.Children.Add(Tab("queue", "QUEUE", "播放队列"));
-            tabs.Children.Add(Tab("search", "SEARCH", "搜索歌曲"));
-            tabs.Children.Add(Tab("radio", "RADIO", "电台与播客"));
-            tabs.Children.Add(Tab("together", "TOGETHER", "一起听：房间与大厅"));
-            Grid.SetColumn(tabs, 1);
-            grid.Children.Add(tabs);
-
             StackPanel right = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -481,55 +513,6 @@ namespace Hd2Qd.HD2Music
             return bar;
         }
 
-        sealed class TabRef
-        {
-            public string Page;
-            public Button Button;
-            public Border Line;
-        }
-
-        FrameworkElement Tab(string page, string label, string tip)
-        {
-            Grid host = new Grid { Height = 58.0, ToolTip = tip, Margin = new Thickness(0.0, 0.0, 2.0, 0.0) };
-            Button button = new Button
-            {
-                Content = label,
-                Style = Theme.S("Ghost"),
-                BorderThickness = new Thickness(0.0),
-                Background = Brushes.Transparent,
-                Padding = new Thickness(13.0, 0.0, 13.0, 0.0),
-                FontSize = 11.0,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.Muted,
-                VerticalAlignment = VerticalAlignment.Stretch
-            };
-            Border line = new Border
-            {
-                Height = 2.0,
-                Background = Brushes.Transparent,
-                VerticalAlignment = VerticalAlignment.Bottom
-            };
-            button.Click += delegate { ShowPage(page); };
-            button.MouseEnter += delegate
-            {
-                if (_page != page)
-                {
-                    button.Foreground = Theme.Ink;
-                }
-            };
-            button.MouseLeave += delegate
-            {
-                if (_page != page)
-                {
-                    button.Foreground = Theme.Muted;
-                }
-            };
-            host.Children.Add(button);
-            host.Children.Add(line);
-            _tabs.Add(new TabRef { Page = page, Button = button, Line = line });
-            return host;
-        }
-
         FrameworkElement BuildStatusBar()
         {
             Border bar = new Border
@@ -543,26 +526,31 @@ namespace Hd2Qd.HD2Music
             {
                 Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.4.0",
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 9.0,
+                FontSize = 12.0,
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             };
             DockPanel.SetDock(version, Dock.Right);
             dock.Children.Add(version);
 
-            StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 820.0 };
             _statusNotice = StatusPart(left, "STATUS —");
-            _statusNotice.MaxWidth = 420.0;
+            _statusNotice.MaxWidth = 300.0;
             _statusNotice.FontSize = 12.0;
             _statusNotice.FontWeight = FontWeights.SemiBold;
             _statusNotice.TextTrimming = TextTrimming.CharacterEllipsis;
             _statusAccount = StatusPart(left, "ACCOUNT —");
+            _statusAccount.MaxWidth = 180.0;
             _statusQueue = StatusPart(left, "QUEUE 0");
             _statusQuality = StatusPart(left, "QUALITY —");
             _statusFfmpeg = StatusPart(left, "FFMPEG —");
+            _statusFfmpeg.MaxWidth = 140.0;
             _statusModVersion = StatusPart(left, "MODVERSION —");
-            _statusModVersion.MaxWidth = 260.0;
-            _statusModVersion.TextTrimming = TextTrimming.CharacterEllipsis;
+            _statusModVersion.MaxWidth = 220.0;
+            foreach (TextBlock part in new[] { _statusAccount, _statusQueue, _statusQuality, _statusFfmpeg, _statusModVersion })
+            {
+                part.TextTrimming = TextTrimming.CharacterEllipsis;
+            }
             _statusModVersion.ToolTip = I18n.Text("Mod版本未知，完整说明见诊断页");
             _statusModVersion.MouseLeftButtonUp += delegate { OnModVersionClick(); };
             dock.Children.Add(left);
@@ -621,7 +609,7 @@ namespace Hd2Qd.HD2Music
 
         Grid BuildPages()
         {
-            Grid pages = new Grid { Margin = new Thickness(18.0, 16.0, 18.0, 14.0) };
+            Grid pages = new Grid { Margin = new Thickness(18.0, 16.0, 18.0, 104.0) };
             pages.Children.Add(ConsolePage());
             pages.Children.Add(LibraryPage());
             pages.Children.Add(QueuePage());
@@ -841,6 +829,8 @@ namespace Hd2Qd.HD2Music
             _dockTitle = Theme.Words("", 13.0, Theme.Ink);
             _dockArtist = Theme.Words("", 11.0, Theme.Muted);
             _dockSource = Mono("", 9.0, Theme.Muted);
+            _dockTitle.MaxWidth = _dockArtist.MaxWidth = _dockSource.MaxWidth = 300.0;
+            _dockTitle.TextTrimming = _dockArtist.TextTrimming = _dockSource.TextTrimming = TextTrimming.CharacterEllipsis;
             trackWords.Children.Add(_dockTitle);
             trackWords.Children.Add(_dockArtist);
             trackWords.Children.Add(_dockSource);
@@ -1173,7 +1163,141 @@ namespace Hd2Qd.HD2Music
             diagnostics.ToolTip = "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件";
             body.Children.Add(diagnostics);
             card.Child = body;
-            return card;
+
+            Border recentCard = Card(null);
+            StackPanel recent = new StackPanel { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
+            recent.Children.Add(SectionLabel("最近播放"));
+            _continueButton = GhostButton("继续上次播放", delegate { LocalCmd("history_continue"); });
+            _continueButton.Margin = new Thickness(0.0, 8.0, 0.0, 0.0);
+            recent.Children.Add(_continueButton);
+            _faultBar = new TextBlock
+            {
+                Text = "", FontSize = 10.0, Foreground = Theme.Yellow,
+                Margin = new Thickness(0.0, 8.0, 0.0, 0.0), Visibility = Visibility.Collapsed,
+                TextWrapping = TextWrapping.Wrap
+            };
+            recent.Children.Add(_faultBar);
+            _faultRetry = GhostButton("重试播放", delegate { LocalCmd("play_retry"); });
+            _faultRetry.Visibility = Visibility.Collapsed;
+            recent.Children.Add(_faultRetry);
+            recent.Children.Add(SectionLabel("音频输出"));
+            _audioPanel = new StackPanel();
+            recent.Children.Add(_audioPanel);
+            recent.Children.Add(SectionLabel("Mania 谱面"));
+            _maniaNotice = Mono("", 8.5, Theme.Muted);
+            recent.Children.Add(_maniaNotice);
+            StackPanel maniaActions = new StackPanel { Orientation = Orientation.Horizontal };
+            maniaActions.Children.Add(TinyButton("扫描", "扫描本地谱面", delegate { LocalCmd("mania scan"); }));
+            maniaActions.Children.Add(TinyButton("打开目录", "打开谱面目录", delegate { LocalCmd("mania folder"); }));
+            maniaActions.Children.Add(TinyButton("搜索", "按标题/歌手搜索", delegate { LocalCmd("mania search " + HexText("")); }));
+            recent.Children.Add(maniaActions);
+            _maniaPanel = new StackPanel();
+            recent.Children.Add(_maniaPanel);
+            _recentPanel = new StackPanel();
+            recent.Children.Add(_recentPanel);
+            recentCard.Child = new ScrollViewer
+            {
+                Content = recent,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                MaxHeight = 360.0
+            };
+            var host = new Grid();
+            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            host.Children.Add(card);
+            Grid.SetRow(recentCard, 1);
+            recentCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
+            host.Children.Add(recentCard);
+            return host;
+        }
+
+        void RefreshRecent(UiState state)
+        {
+            string signature = state.ResumeTitle + "|" + state.PlaybackFault + "|" + string.Join("|", state.RecentRows);
+            if (signature == _recentSignature)
+            {
+                return;
+            }
+            _recentSignature = signature;
+            bool fault = !string.IsNullOrEmpty(state.PlaybackFault);
+            _faultBar.Visibility = fault ? Visibility.Visible : Visibility.Collapsed;
+            _faultBar.Text = fault ? I18n.Text("播放失败") + "：" + I18n.Text(state.PlaybackFault) : "";
+            _faultRetry.Visibility = fault ? Visibility.Visible : Visibility.Collapsed;
+            _continueButton.IsEnabled = !string.IsNullOrEmpty(state.ResumeTitle);
+            _continueButton.Content = string.IsNullOrEmpty(state.ResumeTitle)
+                ? I18n.Text("继续上次播放")
+                : I18n.Text("继续播放") + " " + state.ResumeTitle;
+            _recentPanel.Children.Clear();
+            foreach (string row in state.RecentRows)
+            {
+                string[] parts = row.Split('\t');
+                string id = parts.Length > 0 ? parts[0] : "";
+                string text = parts.Length > 1 ? parts[1] : id;
+                string artist = parts.Length > 2 ? parts[2] : "";
+                Button button = TinyButton(text, text + " - " + artist, delegate { LocalCmd("history_play " + id); });
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _recentPanel.Children.Add(button);
+            }
+        }
+
+        void RefreshAudio(UiState state)
+        {
+            string signature = state.AudioPreference + "|" + state.AudioTest + "|" + state.SpatialAudio + "|" + string.Join("|", state.AudioDeviceRows);
+            if (signature == _audioSignature)
+            {
+                return;
+            }
+            _audioSignature = signature;
+            _audioPanel.Children.Clear();
+            _audioPanel.Children.Add(TinyButton("跟随系统默认", "跟随系统默认", delegate { LocalCmd("audio_device default"); }));
+            foreach (string row in state.AudioDeviceRows)
+            {
+                string[] parts = row.Split('\t');
+                string key = parts.Length > 0 ? parts[0] : "";
+                string name = parts.Length > 1 ? parts[1] : key;
+                Button device = TinyButton(name, name, delegate { LocalCmd("audio_device " + key); });
+                device.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _audioPanel.Children.Add(device);
+            }
+            StackPanel tests = new StackPanel { Orientation = Orientation.Horizontal };
+            tests.Children.Add(TinyButton("左", "左声道测试", delegate { LocalCmd("audio_test left"); }));
+            tests.Children.Add(TinyButton("右", "右声道测试", delegate { LocalCmd("audio_test right"); }));
+            tests.Children.Add(TinyButton("前", "前方测试", delegate { LocalCmd("audio_test front"); }));
+            tests.Children.Add(TinyButton("后", "后方测试", delegate { LocalCmd("audio_test back"); }));
+            _audioPanel.Children.Add(tests);
+            _spatialButton = TinyButton("空间音频", "Windows 空间音频（managed 近似）", delegate
+            {
+                LocalCmd("spatial " + (_spatialButton.Tag as string == "1" ? "0" : "1"));
+            });
+            _spatialButton.Tag = state.SpatialAudio == "off" ? "0" : "1";
+            _spatialButton.Content = I18n.Text("空间音频") + " · " + I18n.Text(state.SpatialAudio);
+            _audioPanel.Children.Add(_spatialButton);
+            TextBlock status = Mono(I18n.Text(state.AudioTest), 8.5, Theme.Muted);
+            _audioPanel.Children.Add(status);
+        }
+
+        void RefreshMania(UiState state)
+        {
+            string signature = state.ManiaNotice + "|" + state.ManiaRun + "|" + string.Join("|", state.ManiaRows);
+            if (signature == _maniaSignature)
+            {
+                return;
+            }
+            _maniaSignature = signature;
+            _maniaNotice.Text = string.IsNullOrEmpty(state.ManiaNotice) ? I18n.Text(state.ManiaRun) : state.ManiaNotice;
+            _maniaPanel.Children.Clear();
+            foreach (string row in state.ManiaRows)
+            {
+                string[] parts = row.Split('\t');
+                string id = parts.Length > 0 ? parts[0] : "";
+                string title = parts.Length > 1 ? parts[1] : id;
+                string artist = parts.Length > 2 ? parts[2] : "";
+                string detail = parts.Length > 4 ? parts[3] + " · " + parts[4] + " notes" : "";
+                Button entry = TinyButton(title, title + " - " + artist + " " + detail, delegate { LocalCmd("mania play " + id + " 0"); });
+                entry.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _maniaPanel.Children.Add(entry);
+            }
         }
 
         static FrameworkElement SysSegmentRow(string label, UIElement control)
@@ -1241,16 +1365,20 @@ namespace Hd2Qd.HD2Music
                 FontSize = 8.5,
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(12.0, 0.0, 0.0, 0.0)
+                Margin = new Thickness(12.0, 0.0, 0.0, 0.0),
+                MaxWidth = 180.0,
+                TextTrimming = TextTrimming.CharacterEllipsis
             };
             title.Children.Add(libraryHint);
             header.Children.Add(title);
 
             StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal };
+            _localMusicButton = GhostButton("本地音乐", delegate { SelectLibraryView("local"); });
+            actions.Children.Add(_localMusicButton);
             // a two-state switch, not a button that shows the *other* state as its label
-            _recommendedButton = GhostButton("推荐歌单", delegate { SelectPlaylists(true); });
+            _recommendedButton = GhostButton("推荐歌单", delegate { SelectLibraryView("recommended"); });
             actions.Children.Add(_recommendedButton);
-            _myPlaylistsButton = GhostButton("我的歌单", delegate { SelectPlaylists(false); });
+            _myPlaylistsButton = GhostButton("我的歌单", delegate { SelectLibraryView("mine"); });
             actions.Children.Add(_myPlaylistsButton);
             actions.Children.Add(GhostButton("刷新", delegate
             {
@@ -1369,7 +1497,7 @@ namespace Hd2Qd.HD2Music
             _libraryDetail.Children.Add(new Border
             {
                 Child = detailHead,
-                Padding = new Thickness(22.0, 0.0, 14.0, 0.0),
+                Padding = new Thickness(14.0, 0.0, 14.0, 0.0),
                 BorderBrush = Theme.Grid,
                 BorderThickness = new Thickness(0.0, 0.0, 0.0, 1.0)
             });
@@ -1386,6 +1514,132 @@ namespace Hd2Qd.HD2Music
             Grid.SetRow(_detailTracks, 1);
             _libraryDetail.Children.Add(_detailTracks);
             body.Children.Add(_libraryDetail);
+
+            // 本地音乐：同一 LIBRARY 页内的第三个视图。左侧文件夹列表，右侧歌曲卡片。
+            _localView = new Grid { Visibility = Visibility.Collapsed, Background = Theme.Ground900 };
+            _localView.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220.0) });
+            _localView.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+
+            // 左列：文件夹列表。首项「全部文件夹」回到聚合视图，其余项由 RefreshLocal 补齐。
+            Border folderPane = new Border
+            {
+                Background = Theme.Ground700,
+                BorderBrush = Theme.Grid,
+                BorderThickness = new Thickness(0.0, 0.0, 1.0, 0.0)
+            };
+            Grid folderPaneBody = new Grid();
+            folderPaneBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            folderPaneBody.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            DockPanel folderHead = new DockPanel
+            {
+                Margin = new Thickness(12.0, 12.0, 12.0, 6.0), LastChildFill = false
+            };
+            _localFolderText = UiComponents.MonoText("全部文件夹", 12.0);
+            _localFolderCount = UiComponents.MonoText("（0）", 9.0);
+            _localFolderCount.Margin = new Thickness(8.0, 0.0, 0.0, 0.0);
+            folderHead.Children.Add(_localFolderText);
+            folderHead.Children.Add(_localFolderCount);
+            Grid.SetRow(folderHead, 0);
+            folderPaneBody.Children.Add(folderHead);
+            var folderScroller = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            _localRootsPanel = new StackPanel();
+            folderScroller.Content = _localRootsPanel;
+            Grid.SetRow(folderScroller, 1);
+            folderPaneBody.Children.Add(folderScroller);
+            folderPane.Child = folderPaneBody;
+            Grid.SetColumn(folderPane, 0);
+            _localView.Children.Add(folderPane);
+
+            // 右列：卡片页头承载与列表同属的操作，搜索、浏览模式、表格与翻页各占一行。
+            StackPanel cardHeader = new StackPanel();
+            DockPanel headLine = new DockPanel { LastChildFill = false };
+            headLine.Children.Add(UiComponents.SectionLabel("本地音乐"));
+            StackPanel localActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            // 一个悬停下拉：默认「选择目录」走目录选择，悬停展开「粘贴目录」，不再多占一行。
+            localActions.Children.Add(UiComponents.SplitActionButton("选择目录",
+                delegate { _engine.PickLocalDirectory(); }, "粘贴目录",
+                delegate { LocalCmd("local_music paste"); }));
+            localActions.Children.Add(UiComponents.ActionButton("扫描", delegate { LocalCmd("local_music scan"); }));
+            localActions.Children.Add(UiComponents.ActionButton("打开目录", delegate { LocalCmd("local_music open"); }));
+            localActions.Children.Add(UiComponents.ActionButton("移除当前",
+                delegate { LocalCmd("local_music remove_folder " + HexText(_engine.LocalSelectedRoot)); }));
+            DockPanel.SetDock(localActions, Dock.Right);
+            headLine.Children.Add(localActions);
+            cardHeader.Children.Add(headLine);
+
+            _localSearch = new TextBox
+            {
+                Style = Theme.S("Input"), FontSize = 11.0,
+                Tag = "搜索歌名 / 歌手 / 专辑", ToolTip = "搜索歌名 / 歌手 / 专辑"
+            };
+            _localSearch.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Return)
+                {
+                    LocalCmd("local_music search " + HexText(_localSearch.Text ?? ""));
+                }
+            };
+            FrameworkElement localSearchRow = UiComponents.InputActionRow(_localSearch,
+                UiComponents.ActionButton("SEARCH",
+                    delegate { LocalCmd("local_music search " + HexText(_localSearch.Text ?? "")); }, "Primary"));
+            localSearchRow.Margin = new Thickness(0.0, 10.0, 0.0, 10.0);
+            cardHeader.Children.Add(localSearchRow);
+
+            StackPanel modes = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _localModeButtons = new[]
+            {
+                UiComponents.ActionButton("曲目", delegate { LocalCmd("local_music browse tracks"); }),
+                UiComponents.ActionButton("歌手", delegate { LocalCmd("local_music browse artist"); }),
+                UiComponents.ActionButton("专辑", delegate { LocalCmd("local_music browse album"); })
+            };
+            foreach (Button mode in _localModeButtons)
+            {
+                modes.Children.Add(mode);
+            }
+            cardHeader.Children.Add(modes);
+
+            Grid list = new Grid();
+            list.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            list.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            Grid tableHeader = UiComponents.TableHeader("#", "TRACK", "LENGTH");
+            Grid.SetRow(tableHeader, 0);
+            list.Children.Add(tableHeader);
+            _localTracks = new ListBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0.0),
+                ItemContainerStyle = Theme.S("Row")
+            };
+            ScrollViewer.SetVerticalScrollBarVisibility(_localTracks, ScrollBarVisibility.Auto);
+            ScrollViewer.SetHorizontalScrollBarVisibility(_localTracks, ScrollBarVisibility.Disabled);
+            Grid.SetRow(_localTracks, 1);
+            list.Children.Add(_localTracks);
+            _localEmpty = UiComponents.EmptyState("未找到本地音乐。\n点「扫描」建立索引，或「选择文件」添加目录。");
+            Grid.SetRow(_localEmpty, 1);
+            list.Children.Add(_localEmpty);
+
+            DockPanel footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0.0, 8.0, 0.0, 0.0) };
+            _localCount = UiComponents.MonoText("0 / 0", 9.0);
+            _localNotice = UiComponents.MonoText("", 9.0);
+            _localNotice.MaxWidth = 320.0;
+            _localNotice.TextTrimming = TextTrimming.CharacterEllipsis;
+            footer.Children.Add(_localCount);
+            footer.Children.Add(_localNotice);
+            StackPanel pager = new StackPanel { Orientation = Orientation.Horizontal };
+            pager.Children.Add(UiComponents.ActionButton("上一页", delegate { LocalCmd("local_music prev"); }));
+            pager.Children.Add(UiComponents.ActionButton("下一页", delegate { LocalCmd("local_music next"); }));
+            DockPanel.SetDock(pager, Dock.Right);
+            footer.Children.Add(pager);
+
+            Border localCard = UiComponents.CardWithHeaderListFooter(cardHeader, list, footer);
+            localCard.Margin = new Thickness(14.0, 10.0, 14.0, 10.0);
+            Grid.SetColumn(localCard, 1);
+            _localView.Children.Add(localCard);
+            body.Children.Add(_localView);
 
             _libraryBrowse = scroll;
             Grid.SetRow(body, 1);
@@ -1408,16 +1662,28 @@ namespace Hd2Qd.HD2Music
             title.Children.Add(_queueCount);
             header.Children.Add(title);
             StackPanel queueActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            TextBlock hint = new TextBlock
+            _queueFilter = new TextBox
             {
-                Text = "单击播放",
-                FontFamily = Theme.Font("Mono"),
-                FontSize = 8.5,
-                Foreground = Theme.Muted,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0.0, 0.0, 12.0, 0.0)
+                Style = Theme.S("Input"), Width = 140.0, Height = 28.0, MinHeight = 28.0,
+                FontSize = 11.0, Tag = "筛选队列", ToolTip = "筛选队列", Margin = new Thickness(0.0, 0.0, 6.0, 0.0)
             };
-            queueActions.Children.Add(hint);
+            _queueFilter.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Return)
+                {
+                    LocalCmd("queue_filter local " + HexText(_queueFilter.Text ?? ""));
+                }
+            };
+            queueActions.Children.Add(_queueFilter);
+            Button locate = GhostButton("定位当前", delegate
+            {
+                LocalCmd("queue_locate local");
+                LocateQueue();
+            });
+            locate.Height = 28.0;
+            locate.MinHeight = 28.0;
+            locate.Margin = new Thickness(0.0, 0.0, 6.0, 0.0);
+            queueActions.Children.Add(locate);
             Button playAll = GhostButton("播放全部", delegate { _engine.Play(0); });
             playAll.Height = 28.0;
             playAll.MinHeight = 28.0;
@@ -1432,7 +1698,7 @@ namespace Hd2Qd.HD2Music
             header.Children.Add(queueActions);
             page.Children.Add(header);
 
-            Grid tableHeader = TableHeader("#", "TRACK", "LENGTH", "EDIT");
+            Grid tableHeader = UiComponents.TableHeader("#", "TRACK", "LENGTH", "EDIT");
             Grid.SetRow(tableHeader, 1);
             page.Children.Add(tableHeader);
 
@@ -1470,7 +1736,6 @@ namespace Hd2Qd.HD2Music
             Grid bar = new Grid();
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             _search = new TextBox
             {
                 Style = Theme.S("Input"),
@@ -1488,24 +1753,10 @@ namespace Hd2Qd.HD2Music
                 }
             };
             bar.Children.Add(_search);
-            Button go = new Button
-            {
-                Content = "SEARCH",
-                Style = Theme.S("Primary"),
-                Height = 40.0,
-                MinHeight = 40.0,
-                Padding = new Thickness(26.0, 0.0, 26.0, 0.0),
-                FontSize = 11.0,
-                Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
-            };
-            go.Click += delegate { _engine.Search(_search.Text); };
+            // 搜索与「粘贴并搜索」共用一个悬停分裂按钮，回车仍走同一处搜索入口。
+            FrameworkElement go = UiComponents.SplitActionButton("SEARCH", delegate { _engine.Search(_search.Text); }, "粘贴并搜索", delegate { _engine.SearchClipboard(); }, 40.0);
             Grid.SetColumn(go, 1);
             bar.Children.Add(go);
-            Button paste = GhostButton("粘贴并搜索", delegate { _engine.SearchClipboard(); });
-            paste.Height = 40.0;
-            paste.MinHeight = 40.0;
-            Grid.SetColumn(paste, 2);
-            bar.Children.Add(paste);
             page.Children.Add(bar);
 
             _searchHint = new TextBlock
@@ -1513,12 +1764,13 @@ namespace Hd2Qd.HD2Music
                 Text = "输入关键词后回车；结果会按歌曲列出。",
                 FontSize = 11.0,
                 Foreground = Theme.Muted,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
             };
             Grid.SetRow(_searchHint, 1);
             page.Children.Add(_searchHint);
 
-            Grid tableHeader = TableHeader("#", "TRACK", "LENGTH", "QUEUE");
+            Grid tableHeader = UiComponents.TableHeader("#", "TRACK", "LENGTH", "QUEUE");
             Grid.SetRow(tableHeader, 2);
             page.Children.Add(tableHeader);
 
@@ -1553,29 +1805,21 @@ namespace Hd2Qd.HD2Music
 
             DockPanel header = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 16.0), LastChildFill = false };
             header.Children.Add(SectionLabel("RADIO / PODCAST"));
+
+            // Two explicit 28px rows instead of one WrapPanel: every input and button keeps the
+            // same height, baseline and 8px gap, and the head can never reflow into three lines.
             StackPanel actions = new StackPanel
             {
-                Orientation = Orientation.Horizontal,
+                Orientation = Orientation.Vertical,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            Button refresh = GhostButton("刷新电台", delegate { _engine.RadioDirectory(); });
-            refresh.Margin = new Thickness(0.0, 0.0, 14.0, 0.0);
-            actions.Children.Add(refresh);
 
-            StackPanel radioSearchGroup = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
             _radioSearch = new TextBox
             {
-                Width = 148.0,
-                Height = 28.0,
-                VerticalContentAlignment = VerticalAlignment.Center,
                 Style = Theme.S("Input"),
                 Tag = "搜索电台",
                 ToolTip = "按名称搜索电台，回车执行",
-                Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
+                VerticalContentAlignment = VerticalAlignment.Center
             };
             _radioSearch.KeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -1584,39 +1828,21 @@ namespace Hd2Qd.HD2Music
                     _engine.RadioSearch(_radioSearch.Text);
                 }
             };
-            radioSearchGroup.Children.Add(_radioSearch);
             _radioSearchButton = GhostButton("搜索电台", delegate { _engine.RadioSearch(_radioSearch.Text); });
-            _radioSearchButton.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
-            radioSearchGroup.Children.Add(_radioSearchButton);
             Button radioPaste = GhostButton("粘贴电台", delegate { _engine.RadioClipboard(); });
             radioPaste.ToolTip = "从剪贴板粘贴电台关键词";
-            radioPaste.Margin = new Thickness(0.0, 0.0, 14.0, 0.0);
-            radioSearchGroup.Children.Add(radioPaste);
-            actions.Children.Add(radioSearchGroup);
+            Button refresh = GhostButton("刷新电台", delegate { _engine.RadioDirectory(); });
+            FrameworkElement radioRow = UiComponents.InputActionRow(_radioSearch, _radioSearchButton, radioPaste, refresh);
+            radioRow.Width = 520.0;
+            radioRow.Margin = new Thickness(0.0, 0.0, 0.0, 8.0);
+            actions.Children.Add(radioRow);
 
-            actions.Children.Add(new Border
-            {
-                Width = 1.0,
-                Height = 18.0,
-                Background = Theme.Grid,
-                Margin = new Thickness(0.0, 0.0, 16.0, 0.0),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-
-            StackPanel podcastFilterGroup = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
             _podcastFilter = new TextBox
             {
-                Width = 126.0,
-                Height = 28.0,
-                VerticalContentAlignment = VerticalAlignment.Center,
                 Style = Theme.S("Input"),
                 Tag = "筛选播客节目",
                 ToolTip = "筛选当前播客节目，回车执行",
-                Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
+                VerticalContentAlignment = VerticalAlignment.Center
             };
             _podcastFilter.KeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -1625,15 +1851,12 @@ namespace Hd2Qd.HD2Music
                     _engine.PodcastFilter(_podcastFilter.Text);
                 }
             };
-            podcastFilterGroup.Children.Add(_podcastFilter);
             _podcastFilterButton = GhostButton("筛选", delegate { _engine.PodcastFilter(_podcastFilter.Text); });
-            _podcastFilterButton.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
-            podcastFilterGroup.Children.Add(_podcastFilterButton);
             Button filterPaste = GhostButton("粘贴筛选", delegate { _engine.PodcastFilterClipboard(); });
             filterPaste.ToolTip = "从剪贴板粘贴节目筛选词";
-            filterPaste.Margin = new Thickness(0.0);
-            podcastFilterGroup.Children.Add(filterPaste);
-            actions.Children.Add(podcastFilterGroup);
+            FrameworkElement filterRow = UiComponents.InputActionRow(_podcastFilter, _podcastFilterButton, filterPaste);
+            filterRow.Width = 520.0;
+            actions.Children.Add(filterRow);
 
             DockPanel.SetDock(actions, Dock.Right);
             header.Children.Add(actions);
@@ -2021,49 +2244,6 @@ namespace Hd2Qd.HD2Music
             return null;
         }
 
-        Grid TableHeader(string a, string b, string c, string d = null)
-        {
-            Grid row = new Grid { Height = 30.0 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36.0) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70.0) });
-            row.Children.Add(HeaderCell(a, 0));
-            row.Children.Add(HeaderCell(b, 1));
-            row.Children.Add(HeaderCell(c, 2));
-            int columns = 3;
-            if (d != null)
-            {
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(EditWidth) });
-                TextBlock cell = HeaderCell(d, 3);
-                cell.TextAlignment = TextAlignment.Right;
-                row.Children.Add(cell);
-                columns = 4;
-            }
-            Border line = new Border
-            {
-                Height = 1.0,
-                Background = Theme.Grid,
-                VerticalAlignment = VerticalAlignment.Bottom
-            };
-            Grid.SetColumnSpan(line, columns);
-            row.Children.Add(line);
-            return row;
-        }
-
-        static TextBlock HeaderCell(string text, int column)
-        {
-            TextBlock block = new TextBlock
-            {
-                Text = text,
-                FontFamily = Theme.Font("Mono"),
-                FontSize = 8.5,
-                Foreground = Theme.Muted,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(block, column);
-            return block;
-        }
-
         // ---------------------------------------------------------------- settings sheet
 
         Grid BuildSettingsSheet()
@@ -2366,16 +2546,10 @@ namespace Hd2Qd.HD2Music
         void ShowPage(string page)
         {
             _page = page;
-            string[] pages = { "console", "library", "queue", "search", "radio", "together" };
-            for (int i = 0; i < pages.Length && i < _pages.Children.Count; i++)
+            NavRail.Select(page);
+            for (int i = 0; i < _tabs.Count && i < _pages.Children.Count; i++)
             {
-                _pages.Children[i].Visibility = pages[i] == page ? Visibility.Visible : Visibility.Collapsed;
-            }
-            foreach (TabRef tab in _tabs)
-            {
-                bool active = tab.Page == page;
-                tab.Button.Foreground = active ? Theme.Ink : Theme.Muted;
-                tab.Line.Background = active ? Theme.Yellow : Brushes.Transparent;
+                _pages.Children[i].Visibility = _tabs[i] == page ? Visibility.Visible : Visibility.Collapsed;
             }
             if (page == "library")
             {
@@ -2696,6 +2870,9 @@ namespace Hd2Qd.HD2Music
             }
 
             RefreshPeek(state);
+            RefreshRecent(state);
+            RefreshAudio(state);
+            RefreshMania(state);
             RefreshLibrary(state);
             RefreshQueue(state);
             RefreshSearch(state);
@@ -2801,27 +2978,60 @@ namespace Hd2Qd.HD2Music
             }
         }
 
-        void SelectPlaylists(bool recommended)
+        void LocalCmd(string text)
         {
-            if (_showRecommended == recommended)
+            _engine.Command(text, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
+        }
+
+        static string HexText(string text)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(text ?? "");
+            var builder = new StringBuilder(bytes.Length * 2);
+            foreach (byte value in bytes)
+            {
+                builder.Append(value.ToString("x2", CultureInfo.InvariantCulture));
+            }
+            return builder.ToString();
+        }
+
+        void SelectLibraryView(string view)
+        {
+            if (_libraryView == view)
             {
                 return;
             }
-            _showRecommended = recommended;
+            _libraryView = view;
+            _showRecommended = view == "recommended";
+            _libraryDetail.Visibility = Visibility.Collapsed;
             _librarySignature = "";
-            if (recommended)
+            if (_showRecommended)
             {
                 _engine.LoadRecommendations();
             }
             Refresh();
         }
 
+        void SelectPlaylists(bool recommended)
+        {
+            SelectLibraryView(recommended ? "recommended" : "mine");
+        }
+
         void RefreshLibrary(UiState state)
         {
+            bool local = _libraryView == "local";
+            _localView.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+            _libraryBrowse.Visibility = local ? Visibility.Collapsed : Visibility.Visible;
+            _localMusicButton.Style = Theme.S(local ? "Primary" : "Ghost");
+            _recommendedButton.Style = Theme.S(_libraryView == "recommended" ? "Primary" : "Ghost");
+            _myPlaylistsButton.Style = Theme.S(_libraryView == "mine" ? "Primary" : "Ghost");
+            if (local)
+            {
+                _libraryCount.Text = state.LocalTotal.ToString();
+                RefreshLocal(state);
+                return;
+            }
             List<Playlist> source = _showRecommended ? state.Recommended : state.Lists;
             _libraryCount.Text = source.Count.ToString();
-            _recommendedButton.Style = Theme.S(_showRecommended ? "Primary" : "Ghost");
-            _myPlaylistsButton.Style = Theme.S(_showRecommended ? "Ghost" : "Primary");
             // the detail pane has its own signature: refreshing the card grid early must not
             // starve it of the fetched tracks
             if (_libraryDetail.Visibility == Visibility.Visible)
@@ -2842,6 +3052,74 @@ namespace Hd2Qd.HD2Music
             _libraryEmpty.Visibility = source.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        void RefreshLocal(UiState state)
+        {
+            _localFolderText.Text = string.IsNullOrEmpty(state.LocalFolder)
+                ? I18n.Text("全部文件夹")
+                : I18n.Text("已选目录");
+            _localFolderCount.Text = string.IsNullOrEmpty(state.LocalFolder)
+                ? "（" + state.LocalFolders.Count + "）"
+                : "";
+            string folderSignature = string.Join("|", state.LocalFolders) + "|" + state.LocalFolder + "|" + state.LocalFolders.Count;
+            if (folderSignature != _localFolderSignature)
+            {
+                _localFolderSignature = folderSignature;
+                _localRootsPanel.Children.Clear();
+                // 首项不传目录：引擎把 LocalFolder 清空，回到全部文件夹的聚合视图。
+                _localRootsPanel.Children.Add(UiComponents.FolderListItem("全部文件夹", "",
+                    string.IsNullOrEmpty(state.LocalFolder),
+                    delegate { LocalCmd("local_music folder "); }));
+                foreach (string root in state.LocalFolders)
+                {
+                    string name = Directory.Exists(root) ? Path.GetFileName(root.TrimEnd('\\', '/')) : Path.GetFileName(root);
+                    if (string.IsNullOrEmpty(name))
+                    {
+                        name = root;
+                    }
+                    string folder = root;
+                    _localRootsPanel.Children.Add(UiComponents.FolderListItem(name, folder,
+                        string.Equals(folder, state.LocalFolder, StringComparison.OrdinalIgnoreCase),
+                        delegate { LocalCmd("local_music folder " + HexText(folder)); }));
+                }
+            }
+            // 浏览模式高亮取自 LocalMode，切换后不会留下两个 Primary。
+            if (_localModeButtons != null)
+            {
+                string[] modes = { "tracks", "artist", "album" };
+                for (int i = 0; i < _localModeButtons.Length; i++)
+                {
+                    _localModeButtons[i].Style = Theme.S(string.Equals(modes[i], state.LocalMode,
+                        StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
+                }
+            }
+            _localCount.Text = state.LocalTotal == 0 ? "0 / 0"
+                : (state.LocalFirst + "-" + Math.Min(state.LocalTotal, state.LocalFirst + state.LocalRows.Count - 1))
+                  + " / " + state.LocalTotal;
+            _localNotice.Text = string.IsNullOrEmpty(state.LocalNotice)
+                ? state.LocalBusy ? I18n.Text("正在扫描本地音乐…") : ""
+                : state.LocalNotice;
+            string signature = state.LocalMode + "|" + state.LocalGroup + "|" + state.LocalQuery + "|"
+                + state.LocalFirst + "|" + string.Join("|", state.LocalRows.Select(x => x.Id + x.Title + x.Artist));
+            if (signature == _localSignature)
+            {
+                return;
+            }
+            _localSignature = signature;
+            _localTracks.Items.Clear();
+            for (int i = 0; i < state.LocalRows.Count; i++)
+            {
+                LocalTrackView item = state.LocalRows[i];
+                string id = item.Id;
+                Track track = new Track
+                {
+                    Id = item.Id, Title = item.Title, Artist = item.Artist,
+                    Album = item.Album, Duration = item.Duration, LocalPath = item.Path
+                };
+                _localTracks.Items.Add(TrackRow(i, track, false, delegate { LocalCmd("local_music play " + id); }));
+            }
+            _localEmpty.Visibility = state.LocalRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         void RefreshDetail(UiState state)
         {
             List<Track> shown = state.PlaylistTracks;
@@ -2858,6 +3136,22 @@ namespace Hd2Qd.HD2Music
             }
             _detailSignature = signature;
             _detailTracks.Items.Clear();
+            // An id-only placeholder is dropped before it gets here, so a short list means the
+            // playlist really has no usable tracks. Centre the empty state in the detail cell
+            // instead of painting blank rows to hold the height.
+            bool empty = shown.Count == 0;
+            if (_detailEmpty == null)
+            {
+                _detailEmpty = UiComponents.EmptyState("歌单中没有可播放的歌曲");
+                Grid.SetRow(_detailEmpty, 1);
+                _libraryDetail.Children.Add(_detailEmpty);
+            }
+            _detailEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            _detailTracks.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+            if (empty)
+            {
+                return;
+            }
             foreach (Track track in shown)
             {
                 Grid row = new Grid { Cursor = Cursors.Hand };
@@ -3008,6 +3302,29 @@ namespace Hd2Qd.HD2Music
             _engine.Play(index);
         }
 
+        void LocateQueue()
+        {
+            UiState state = _engine.Snapshot();
+            int index = state.Index;
+            if (index < 0 || index >= _queue.Items.Count)
+            {
+                return;
+            }
+            _queue.SelectedIndex = index;
+            _queue.UpdateLayout();
+            FrameworkElement item = _queue.ItemContainerGenerator.ContainerFromIndex(index) as FrameworkElement;
+            ScrollViewer viewer = FindScrollViewer(_queue);
+            if (item == null || viewer == null)
+            {
+                _queue.ScrollIntoView(_queue.Items[index]);
+                return;
+            }
+            Point at = item.TransformToAncestor(viewer).Transform(new Point(0.0, 0.0));
+            double target = viewer.VerticalOffset + at.Y - (viewer.ViewportHeight - item.ActualHeight) / 2.0;
+            viewer.ScrollToVerticalOffset(Math.Max(0.0, target));
+        }
+
+
         void RefreshQueue(UiState state)
         {
             _queueCount.Text = state.Count.ToString();
@@ -3030,7 +3347,7 @@ namespace Hd2Qd.HD2Music
                     TinyButton("✕", "移出队列", delegate { _engine.QueueEdit(at, "remove"); }),
                     TinyButton("⇢", "设为下一首", delegate { _engine.QueueEdit(at, "next"); })
                 };
-                _queue.Items.Add(ReadyRow(TrackRow(i, state.Queue[i], current, delegate { PlayQueueAt(at); }, actions)));
+                _queue.Items.Add(ReadyRow(TrackRow(i, state.Queue[i], current, delegate { PlayQueueAt(at); }, actions, true)));
             }
             _queueEmpty.Visibility = state.Queue.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -3051,9 +3368,7 @@ namespace Hd2Qd.HD2Music
             {
                 int at = i;
                 Button enqueue = TinyButton("⇢", "加入下一首", delegate { _engine.SearchEnqueue(at); });
-                enqueue.Width = 24.0;
-                enqueue.MinWidth = 24.0;
-                _results.Items.Add(TrackRow(i, state.SearchResults[i], false, delegate { _engine.SearchPlay(at); }, new FrameworkElement[] { enqueue }));
+                _results.Items.Add(TrackRow(i, state.SearchResults[i], false, delegate { _engine.SearchPlay(at); }, new FrameworkElement[] { enqueue }, true));
             }
             _searchEmpty.Visibility = state.SearchResults.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             _searchEmpty.Text = state.SearchState == "loading" ? "正在搜索…" : "输入关键词，结果会按歌曲列出。";
@@ -3137,12 +3452,14 @@ namespace Hd2Qd.HD2Music
             _episodeTitle.Text = state.PodcastTracks.Count > 0 ? state.PodcastTracks.Count + " 期" : "";
         }
 
-        ListBoxItem TrackRow(int index, Track track, bool current, Action play, FrameworkElement[] trailing = null)
+        /// <summary>One track line. withEdit reserves the shared 144px EDIT column so the LENGTH
+        /// value never shifts when the playing row has no actions; the local list passes false
+        /// because its header has only three columns.</summary>
+        ListBoxItem TrackRow(int index, Track track, bool current, Action play, FrameworkElement[] trailing = null, bool withEdit = false)
         {
             Grid row = new Grid { Background = Brushes.Transparent };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36.0) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70.0) });
+            // The header and every row must be cut from the same column geometry.
+            UiComponents.ApplyTrackColumns(row, withEdit);
             TextBlock number = Mono(current ? "▶" : (index + 1).ToString("00"), 9.0, current ? Theme.Yellow : Theme.Muted);
             number.VerticalAlignment = VerticalAlignment.Center;
             number.LineHeight = 16.0;
@@ -3173,19 +3490,29 @@ namespace Hd2Qd.HD2Music
             length.LineHeight = 16.0;
             Grid.SetColumn(length, 2);
             row.Children.Add(length);
-            // the column is reserved even when it stays empty, or the length column would
-            // shift on the one row that has no actions
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(EditWidth) });
-            if (trailing != null && trailing.Length > 0)
+            // EDIT stays reserved even for the row being decoded: a missing action column
+            // would pull its LENGTH out of line with the header and every other row.
+            if (withEdit && trailing != null && trailing.Length > 0)
             {
                 StackPanel actions = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
                     HorizontalAlignment = HorizontalAlignment.Right,
-                    VerticalAlignment = VerticalAlignment.Center
+                    VerticalAlignment = VerticalAlignment.Center,
+                    // Match the header's 16px EDIT inset.
+                    Margin = new Thickness(0.0, 0.0, 16.0, 0.0)
                 };
-                foreach (FrameworkElement item in trailing)
+                for (int i = 0; i < trailing.Length; i++)
                 {
+                    FrameworkElement item = trailing[i];
+                    item.Width = 22.0;
+                    item.MinWidth = 22.0;
+                    item.Height = 22.0;
+                    item.MinHeight = 22.0;
+                    // 8px between actions, nothing after the last: the panel owns the edge.
+                    item.Margin = i == trailing.Length - 1
+                        ? new Thickness(0.0)
+                        : new Thickness(0.0, 0.0, 8.0, 0.0);
                     actions.Children.Add(item);
                 }
                 Grid.SetColumn(actions, 3);

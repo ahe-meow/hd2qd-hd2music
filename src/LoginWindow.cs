@@ -94,15 +94,15 @@ namespace Hd2Qd.HD2Music
             {
                 Text = "登录状态只保存在本机。扫码、Cookie、短信验证码任选一种。",
                 FontSize = 11.0,
-                Foreground = Theme.Muted
+                Foreground = Theme.Muted,
+                TextWrapping = TextWrapping.Wrap
             });
             root.Children.Add(header);
 
             StackPanel tabs = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(0.0, 10.0, 0.0, 0.0)
+                VerticalAlignment = VerticalAlignment.Center
             };
             tabs.Children.Add(Tab("qr", "扫码"));
             tabs.Children.Add(Tab("cookie", "COOKIE"));
@@ -110,7 +110,7 @@ namespace Hd2Qd.HD2Music
             Grid.SetRow(tabs, 1);
             root.Children.Add(tabs);
 
-            Grid content = new Grid { Margin = new Thickness(0.0, 14.0, 0.0, 0.0), MinHeight = 250.0 };
+            Grid content = new Grid { Margin = new Thickness(0.0, 14.0, 0.0, 0.0), Height = 300.0 };
             _qrPanel = BuildQrPanel();
             _cookiePanel = BuildCookiePanel();
             _smsPanel = BuildSmsPanel();

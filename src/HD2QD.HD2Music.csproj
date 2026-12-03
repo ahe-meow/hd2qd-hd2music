@@ -44,6 +44,7 @@
     <Compile Include="LyricLine.cs" />
     <Compile Include="Lyrics.cs" />
     <Compile Include="LyricWord.cs" />
+    <Compile Include="Mania.cs" />
     <Compile Include="NeteaseClient.cs" />
     <Compile Include="OSError.cs" />
     <Compile Include="PcmSource.cs" />
@@ -64,9 +65,11 @@
     <Compile Include="RoomTransport.cs" />
     <Compile Include="Session.cs" />
     <Compile Include="SmsLoginError.cs" />
+    <Compile Include="SpatialAudio.cs" />
     <Compile Include="StreamPlayer.cs" />
     <Compile Include="Theme.cs" />
     <Compile Include="Track.cs" />
+    <Compile Include="UiComponents.cs" />
     <Compile Include="UiState.cs" />
     <Compile Include="Util.cs" />
     <Compile Include="WaveOut.cs" />

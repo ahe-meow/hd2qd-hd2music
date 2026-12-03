@@ -15,6 +15,24 @@ namespace Hd2Qd.HD2Music;
 
 public sealed partial class Engine : IDisposable, IRoomHost
 {
+	private sealed class RecentEntry
+	{
+		public string Id = "";
+		public string Title = "";
+		public string Artist = "";
+		public string Path = "";
+	}
+
+	private sealed class LocalTrack
+	{
+		public string Id = "";
+		public string Path = "";
+		public string Title = "";
+		public string Artist = "";
+		public string Album = "";
+		public double Duration;
+	}
+
 	private sealed class PasswordCredentials
 	{
 		public string Country;
@@ -237,6 +255,50 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private readonly List<Playlist> _recommended = new List<Playlist>();
 
 	private readonly List<Track> _queueTracks = new List<Track>();
+
+	// 本地音乐：索引与选择只存在于 Engine，UiState 只收快照；无游戏/无握手也能扫描与播放。
+	private readonly List<string> _localFolders = new List<string>();
+	private readonly List<LocalTrack> _localTracks = new List<LocalTrack>();
+	private readonly object _localGate = new object();
+	private string _localFolder = "";
+	private string _localQuery = "";
+	private string _localMode = "tracks";
+	private string _localGroup = "";
+	private string _localNotice = "";
+	private int _localFirst = 1;
+	private bool _localBusy;
+	private bool _localReady;
+	private bool _localIndexing;
+	private bool _localPlaying;
+	private bool _localRescan;
+	private readonly List<RecentEntry> _recent = new List<RecentEntry>();
+	private readonly List<string> _recentMissing = new List<string>();
+	private string _resumeTitle = "";
+	private double _resumePos;
+	private Dictionary<string, object> _historyCheckpoint;
+	private DateTime _historyAt = DateTime.MinValue;
+
+	// 1.3.7 UI 协议：单独推送 ncm_browser.txt，游戏只有在 ui_rev 一致时才读取。
+	string BrowserFile => Path.Combine(Root, "ncm_browser.txt");
+	string _uiSession = Guid.NewGuid().ToString("N").Substring(0, 16);
+	int _uiRevision;
+	string _browserSignature = "";
+	DateTime _browserAt = DateTime.MinValue;
+	string _playbackFault = "";
+	string _queueQuery = "";
+	int _queueMatchFirst = 1;
+	int _queueMatchCount;
+	bool _uiOpen;
+	bool _postFaultRetry;
+	string _audioDeviceKey = "";
+	string _audioOutput = "";
+	bool _audioFallback;
+	string _audioTest = "idle";
+	string _audioTestDirection = "";
+	readonly SpatialProcessor _spatial = new SpatialProcessor();
+	bool _spatialEnabled;
+	string _spatialState = "off";
+	ManiaCatalog _mania;
 
 	// personal FM is a station, not a fixed playlist: /api/v1/radio/get returns one track at a
 	// time and the queue has to be refilled as it runs out. This guards against double fetches.
@@ -700,6 +762,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		FfmpegPath = ffmpegPath;
 		_roomName = RoomDisplayName(_roomNickname);
 		_session = new RoomSession(this);
+		_mania = new ManiaCatalog(Root);
 	}
 
 	private static readonly string OwnerPath = Path.Combine(Util.Root, "ncm_plugin_owner.txt");
@@ -784,6 +847,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	public void Start()
 	{
 		Directory.CreateDirectory(Root);
+		LoadLocalFolders();
+		LoadLocalIndex();
+		LoadHistory();
+		LoadAudioDevice();
+		_mania = new ManiaCatalog(Root);
+		_mania.Scan();
 		// one shot was the bug: a helper that was merely shutting down, or a second manager
 		// window, left this instance with the lock refusal it could never retry, and it spent
 		// the rest of the session doing nothing at all while its notice stayed stale
@@ -797,6 +866,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		Util.Log("start version=" + typeof(Engine).Assembly.GetName().Version + " locked_out=" + (_lockedOut ? "yes" : "no") + " holder=" + (_lockHolder > 0 ? _lockHolder.ToString(CultureInfo.InvariantCulture) : "-"));
 		Api = new NeteaseClient(new Session(Path.Combine(Root, "ncm_session.json")));
 		Player = new StreamPlayer(FfmpegPath, Path.Combine(Root, "ncm_game_alive.txt"));
+		Player.Spatial = _spatial;
+		_spatialEnabled = Util.ReadText(Path.Combine(Root, "ncm_spatial.txt"))?.Trim() == "1";
+		_spatial.Enabled = _spatialEnabled;
 		Player.GameWatch.Start();
 		_dataHub = new DataHub(Root, delegate
 		{
@@ -1020,6 +1092,1169 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	// --- local music -------------------------------------------------------------------
+
+	string LocalFolderFile => Path.Combine(Root, "ncm_local_folders.json");
+	string LocalIndexFile => Path.Combine(Root, "ncm_local_index.json");
+	string LocalDefaultFolder => Path.Combine(Root, "本地音乐");
+	static readonly HashSet<string> LocalExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+		{ ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac" };
+	const int LocalMaxTracks = 5000;
+	const int LocalMaxFolders = 16;
+	const int LocalPageSize = 10;
+	const long LocalMaxBytes = 1024L * 1024 * 1024;
+
+	public string LocalSelectedRoot
+	{
+		get { lock (_localGate) { return _localFolder; } }
+	}
+
+	static string LocalKey(string path)	{
+		string normalized = (path ?? "").Replace('/', '\\').ToLowerInvariant();
+		byte[] hash = System.Security.Cryptography.SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(normalized));
+		return RoomHex.Lower(hash).Substring(0, 24);
+	}
+
+	/// <summary>WPF has no folder dialog; the file dialog with name/path validation off lets the
+	/// player choose a directory without pulling System.Windows.Forms into the single DLL.</summary>
+	public bool PickLocalDirectory()
+	{
+		if (_lockedOut)
+		{
+			return false;
+		}
+		var dialog = new Microsoft.Win32.OpenFileDialog
+		{
+			Title = I18n.Text("选择本地音乐文件夹"),
+			FileName = I18n.Text("选择文件夹"),
+			ValidateNames = false,
+			CheckFileExists = false,
+			CheckPathExists = true,
+			Multiselect = false
+		};
+		if (dialog.ShowDialog() != true || string.IsNullOrEmpty(dialog.FileName))
+		{
+			return false;
+		}
+		string folder = Path.GetDirectoryName(dialog.FileName);
+		if (string.IsNullOrEmpty(folder))
+		{
+			folder = dialog.FileName;
+		}
+		if (!Directory.Exists(folder))
+		{
+			return false;
+		}
+		AddLocalFolder(folder);
+		return true;
+	}
+
+	/// <summary>Directory picker runs on the UI thread only; the worker never blocks on a dialog.</summary>
+	public bool PickLocalFolder()
+	{
+		if (_lockedOut)
+		{
+			return false;
+		}
+		var dialog = new Microsoft.Win32.OpenFileDialog
+		{
+			Title = "选择本地音乐文件",
+			Filter = "音乐文件|*.mp3;*.flac;*.wav;*.ogg;*.opus;*.m4a;*.aac"
+		};
+		if (dialog.ShowDialog() != true || string.IsNullOrEmpty(dialog.FileName))
+		{
+			return false;
+		}
+		lock (_localGate)
+		{
+			_localFolders.Clear();
+			_localTracks.Clear();
+			_localFolder = "";
+			_localQuery = "";
+			_localMode = "tracks";
+			_localGroup = "";
+			_localFirst = 1;
+			_localRescan = _localBusy;
+		}
+		AddLocalFolder(dialog.FileName);
+		return true;
+	}
+
+	void AddLocalFolder(string path)
+	{
+		if (string.IsNullOrWhiteSpace(path) || (!Directory.Exists(path) && !File.Exists(path)))
+		{
+			return;
+		}
+		lock (_localGate)
+		{
+			if (_localFolders.Any(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase)) || _localFolders.Count >= LocalMaxFolders)
+			{
+				return;
+			}
+			_localFolders.Add(path);
+		}
+		SaveLocalFolders();
+		ScanLocal();
+	}
+
+	void LoadLocalFolders()
+	{
+		lock (_localGate)
+		{
+			_localFolders.Clear();
+		}
+		try
+		{
+			Dictionary<string, object> saved = Util.Obj(Util.Parse(Util.ReadText(LocalFolderFile)));
+			if (saved != null && saved.TryGetValue("folders", out object rows) && rows is IEnumerable<object> list)
+			{
+				foreach (object row in list)
+				{
+					if (row is string path && (Directory.Exists(path) || File.Exists(path)))
+					{
+						AddLocalFolderSilent(path);
+					}
+				}
+			}
+			else
+			{
+				string legacy = Util.ReadText(Path.Combine(Util.Root, "ncm_local_folder.txt"));
+				if (!string.IsNullOrWhiteSpace(legacy) && Directory.Exists(legacy.Trim()))
+				{
+					AddLocalFolderSilent(legacy.Trim());
+				}
+			}
+		}
+		catch
+		{
+		}
+		if (_localFolders.Count == 0 && Directory.Exists(LocalDefaultFolder))
+		{
+			AddLocalFolderSilent(LocalDefaultFolder);
+		}
+	}
+
+	void AddLocalFolderSilent(string path)
+	{
+		if (!_localFolders.Any(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase)) && _localFolders.Count < LocalMaxFolders)
+		{
+			_localFolders.Add(path);
+		}
+	}
+
+	void SaveLocalFolders()
+	{
+		try
+		{
+			string[] folders;
+			lock (_localGate)
+			{
+				folders = _localFolders.ToArray();
+			}
+			var body = new Dictionary<string, object> { { "version", 1 }, { "folders", folders } };
+			Util.AtomicWrite(LocalFolderFile, Util.Serialize(body));
+		}
+		catch
+		{
+		}
+	}
+
+	static void AddFound(string path, List<LocalTrack> found)
+	{
+		if (!LocalExtensions.Contains(Path.GetExtension(path)))
+		{
+			return;
+		}
+		var info = new FileInfo(path);
+		if (!info.Exists || info.Length <= 0 || info.Length > LocalMaxBytes)
+		{
+			return;
+		}
+		if (found.Any(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase)))
+		{
+			return;
+		}
+		string title = Path.GetFileNameWithoutExtension(path);
+		string artist = Path.GetFileName(Path.GetDirectoryName(path)) ?? "";
+		ReadLocalTags(path, ref title, ref artist);
+		found.Add(new LocalTrack
+		{
+			Id = LocalKey(path), Path = path, Title = RoomHex.Text(title, 96),
+			Artist = RoomHex.Text(artist, 64), Album = RoomHex.Text(Path.GetFileName(Path.GetDirectoryName(path)) ?? "", 64)
+		});
+	}
+
+	void ScanLocal()
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		lock (_localGate)
+		{
+			if (_localBusy)
+			{
+				return;
+			}
+			_localBusy = true;
+			_localIndexing = true;
+			_localNotice = I18n.Text("正在扫描本地音乐…");
+		}
+		ThreadPool.QueueUserWorkItem(delegate
+		{
+			var found = new List<LocalTrack>();
+			try
+			{
+				string[] folders;
+				lock (_localGate)
+				{
+					folders = _localFolders.ToArray();
+				}
+				foreach (string folder in folders)
+				{
+					if (File.Exists(folder))
+					{
+						AddFound(folder, found);
+						continue;
+					}
+					foreach (string path in Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories))
+					{
+						AddFound(path, found);
+						if (found.Count >= LocalMaxTracks)
+						{
+							break;
+						}
+					}
+					if (found.Count >= LocalMaxTracks)
+					{
+						break;
+					}
+				}
+				lock (_localGate)
+				{
+					_localTracks.Clear();
+					_localTracks.AddRange(found.OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase));
+					_localReady = true;
+					_localIndexing = false;
+					_localNotice = I18n.Text("本地音乐索引就绪");
+				}
+				SaveLocalIndex();
+			}
+			catch (Exception error)
+			{
+				lock (_localGate)
+				{
+					_localIndexing = false;
+					_localNotice = "本地音乐扫描失败：" + error.Message;
+				}
+			}
+			finally
+			{
+				bool rescan;
+				lock (_localGate)
+				{
+					_localBusy = false;
+					rescan = _localRescan;
+					_localRescan = false;
+				}
+				if (rescan)
+				{
+					ScanLocal();
+				}
+			}
+		});
+	}
+
+	static void ReadLocalTags(string path, ref string title, ref string artist)
+	{
+		try
+		{
+			using (FileStream stream = File.OpenRead(path))
+			{
+				if (stream.Length < 128)
+				{
+					return;
+				}
+				stream.Seek(-128, SeekOrigin.End);
+				byte[] tag = new byte[128];
+				stream.Read(tag, 0, tag.Length);
+				if (Encoding.ASCII.GetString(tag, 0, 3) != "TAG")
+				{
+					return;
+				}
+				string t = Encoding.Default.GetString(tag, 3, 30).Trim('\0', ' ');
+				string a = Encoding.Default.GetString(tag, 33, 30).Trim('\0', ' ');
+				if (!string.IsNullOrEmpty(t)) title = t;
+				if (!string.IsNullOrEmpty(a)) artist = a;
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	void SaveLocalIndex()
+	{
+		try
+		{
+			LocalTrack[] rows;
+			lock (_localGate)
+			{
+				rows = _localTracks.ToArray();
+			}
+			var body = new Dictionary<string, object>
+			{
+				{ "version", 1 },
+				{ "tracks", rows.Select(x => new Dictionary<string, object>
+				{
+					{ "id", x.Id }, { "path", x.Path }, { "title", x.Title },
+					{ "artist", x.Artist }, { "album", x.Album }, { "duration", x.Duration }
+				}).ToArray() }
+			};
+			Util.AtomicWrite(LocalIndexFile, Util.Serialize(body));
+		}
+		catch
+		{
+		}
+	}
+
+	void LoadLocalIndex()
+	{
+		try
+		{
+			Dictionary<string, object> saved = Util.Parse<Dictionary<string, object>>(Util.ReadText(LocalIndexFile));
+			if (saved == null || !saved.TryGetValue("tracks", out object rows) || !(rows is object[] list))
+			{
+				return;
+			}
+			lock (_localGate)
+			{
+				_localTracks.Clear();
+				foreach (object row in list)
+				{
+					if (!(row is Dictionary<string, object> item))
+					{
+						continue;
+					}
+					string path = Util.Str(item, "path");
+					if (!File.Exists(path))
+					{
+						continue;
+					}
+					_localTracks.Add(new LocalTrack
+					{
+						Id = Util.Str(item, "id"), Path = path, Title = Util.Str(item, "title"),
+						Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
+						Duration = Util.Double(item, "duration")
+					});
+				}
+				_localReady = _localTracks.Count > 0;
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	List<LocalTrack> LocalVisible()
+	{
+		LocalTrack[] all;
+		string folder, query, mode, group;
+		int first;
+		lock (_localGate)
+		{
+			all = _localTracks.ToArray();
+			folder = _localFolder; query = _localQuery; mode = _localMode; group = _localGroup; first = _localFirst;
+		}
+		IEnumerable<LocalTrack> rows = all;
+		if (!string.IsNullOrEmpty(folder))
+		{
+			rows = rows.Where(x => string.Equals(LocalKey(Path.GetDirectoryName(x.Path)), folder, StringComparison.OrdinalIgnoreCase)
+				|| x.Path.StartsWith(folder, StringComparison.OrdinalIgnoreCase));
+		}
+		if (!string.IsNullOrEmpty(query))
+		{
+			rows = rows.Where(x => (x.Title ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (x.Artist ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (x.Album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+		}
+		if (!string.IsNullOrEmpty(group) && (mode == "artist" || mode == "album"))
+		{
+			rows = rows.Where(x => string.Equals(mode == "artist" ? x.Artist : x.Album, group, StringComparison.OrdinalIgnoreCase));
+		}
+		return rows.Skip(Math.Max(0, first - 1) * LocalPageSize).Take(LocalPageSize).ToList();
+	}
+
+	void LocalPlay(string id)
+	{
+		LocalTrack track;
+		lock (_localGate)
+		{
+			track = _localTracks.FirstOrDefault(x => x.Id == id);
+		}
+		if (track == null)
+		{
+			Notice("本地歌曲不存在");
+			return;
+		}
+		LocalTrack[] all;
+		lock (_localGate)
+		{
+			all = _localTracks.OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase).ToArray();
+		}
+		lock (_lock)
+		{
+			_queueTracks.Clear();
+			foreach (LocalTrack item in all)
+			{
+				_queueTracks.Add(new Track
+				{
+					Id = item.Id, Title = item.Title, Artist = item.Artist, Album = item.Album,
+					Duration = item.Duration, LocalPath = item.Path
+				});
+			}
+			_index = Math.Max(0, all.ToList().FindIndex(x => x.Id == id));
+			_currentListId = "local";
+			_currentList = I18n.Text("本地音乐");
+			_queueRevision++;
+			_localPlaying = true;
+		}
+		StartPlayAt(_index, 0.0);
+	}
+
+	void LocalCommand(string value)
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		int at = value.IndexOf(' ');
+		string action = (at < 0 ? value : value.Substring(0, at)).ToLowerInvariant();
+		string arg = at < 0 ? "" : value.Substring(at + 1);
+		switch (action)
+		{
+		case "scan":
+			ScanLocal();
+			break;
+		case "load":
+			LoadLocalFolders();
+			LoadLocalIndex();
+			break;
+		case "folder":
+			{
+				string path = arg;
+				try
+				{
+					if (arg.Length > 0 && arg.Length % 2 == 0)
+					{
+						path = Encoding.UTF8.GetString(Hex(arg));
+					}
+				}
+				catch
+				{
+				}
+				lock (_localGate)
+				{
+					_localFolder = path;
+					_localFirst = 1;
+				}
+			}
+			break;
+		case "remove_folder":
+			{
+				string path = arg;
+				try
+				{
+					if (arg.Length > 0 && arg.Length % 2 == 0)
+					{
+						path = Encoding.UTF8.GetString(Hex(arg));
+					}
+				}
+				catch
+				{
+				}
+				lock (_localGate)
+				{
+					_localFolders.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
+					if (string.Equals(_localFolder, path, StringComparison.OrdinalIgnoreCase))
+					{
+						_localFolder = "";
+					}
+					_localFirst = 1;
+					_localTracks.Clear();
+					_localReady = false;
+				}
+				SaveLocalFolders();
+				ScanLocal();
+			}
+			break;
+		case "browse":
+			lock (_localGate)
+			{
+				_localMode = arg == "artist" || arg == "album" ? arg : "tracks";
+				_localGroup = "";
+				_localFirst = 1;
+			}
+			break;
+		case "group":
+			lock (_localGate)
+			{
+				_localGroup = arg;
+				_localFirst = 1;
+			}
+			break;
+		case "search":
+			try
+			{
+				string query = arg.Length % 2 == 0 ? Encoding.UTF8.GetString(Hex(arg)) : arg;
+				lock (_localGate)
+				{
+					_localQuery = query;
+					_localFirst = 1;
+				}
+			}
+			catch
+			{
+			}
+			break;
+		case "paste":
+			try
+			{
+				string text = System.Windows.Application.Current == null ? "" :
+					System.Windows.Application.Current.Dispatcher.Invoke(() => Clipboard.GetText());
+				if (!string.IsNullOrWhiteSpace(text))
+				{
+					AddLocalFolder(text.Trim());
+				}
+			}
+			catch
+			{
+			}
+			break;
+		case "open":
+			try
+			{
+				string folder = string.IsNullOrEmpty(_localFolder) ? LocalDefaultFolder : _localFolder;
+				if (File.Exists(folder))
+				{
+					folder = Path.GetDirectoryName(folder) ?? LocalDefaultFolder;
+				}
+				Directory.CreateDirectory(folder);
+				Process.Start(new ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = true });
+			}
+			catch
+			{
+			}
+			break;
+		case "prev":
+			lock (_localGate)
+			{
+				_localFirst = Math.Max(1, _localFirst - LocalPageSize);
+			}
+			break;
+		case "next":
+			lock (_localGate)
+			{
+				_localFirst += LocalPageSize;
+			}
+			break;
+		case "play":
+			if (RoomHex.Hex(arg, 24, 24))
+			{
+				LocalPlay(arg);
+			}
+			break;
+		}
+	}
+
+	// --- playback history ------------------------------------------------------------------
+
+	string HistoryFile => Path.Combine(Root, "ncm_playback_history.json");
+
+	void LoadHistory()
+	{
+		try
+		{
+			Dictionary<string, object> body = Util.Obj(Util.Parse(Util.ReadText(HistoryFile)));
+			if (body == null)
+			{
+				return;
+			}
+			_historyCheckpoint = Util.Obj(body.TryGetValue("checkpoint", out object checkpoint) ? checkpoint : null);
+			_resumeTitle = _historyCheckpoint == null ? "" : Util.Str(_historyCheckpoint, "name");
+			_resumePos = _historyCheckpoint == null ? 0.0 : Util.Double(_historyCheckpoint, "position");
+			_recent.Clear();
+			if (body.TryGetValue("recent", out object rows) && rows is IEnumerable<object> list)
+			{
+				foreach (object row in list)
+				{
+					Dictionary<string, object> item = Util.Obj(row);
+					if (item == null)
+					{
+						continue;
+					}
+					_recent.Add(new RecentEntry
+					{
+						Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
+						Artist = Util.Str(item, "artist"), Path = Util.Str(item, "path")
+					});
+				}
+			}
+			while (_recent.Count > 40)
+			{
+				_recent.RemoveAt(_recent.Count - 1);
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	void WriteHistory(bool force = false)
+	{
+		if (_lockedOut || (!force && DateTime.UtcNow - _historyAt < TimeSpan.FromSeconds(5.0)))
+		{
+			return;
+		}
+		_historyAt = DateTime.UtcNow;
+		try
+		{
+			Dictionary<string, object> checkpoint;
+			lock (_lock)
+			{
+				checkpoint = new Dictionary<string, object>
+				{
+					{ "list_id", _currentListId }, { "name", _currentList }, { "index", _index },
+					{ "position", Player == null ? 0.0 : Math.Max(0.0, Player.Status.Pos) },
+					{ "tracks", _queueTracks.Select(t => new Dictionary<string, object>
+					{
+						{ "id", t.Id }, { "title", t.Title }, { "artist", t.Artist },
+						{ "album", t.Album }, { "duration", t.Duration }, { "path", t.LocalPath }
+					}).ToArray() }
+				};
+			}
+			_historyCheckpoint = checkpoint;
+			_resumeTitle = Util.Str(checkpoint, "name");
+			_resumePos = Util.Double(checkpoint, "position");
+			var body = new Dictionary<string, object>
+			{
+				{ "version", 1 }, { "checkpoint", checkpoint },
+				{ "recent", _recent.Take(40).Select(x => new Dictionary<string, object>
+				{
+					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path }
+				}).ToArray() }
+			};
+			Util.AtomicWrite(HistoryFile, Util.Serialize(body));
+		}
+		catch
+		{
+		}
+	}
+
+	void RecordHistory(Track track)
+	{
+		if (track == null || string.IsNullOrEmpty(track.Id))
+		{
+			return;
+		}
+		RecentEntry existing = _recent.FirstOrDefault(x => x.Id == track.Id);
+		if (existing != null)
+		{
+			_recent.Remove(existing);
+		}
+		_recent.Insert(0, new RecentEntry
+		{
+			Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath
+		});
+		while (_recent.Count > 40)
+		{
+			_recent.RemoveAt(_recent.Count - 1);
+		}
+		WriteHistory();
+	}
+
+	void HistoryCommand(string text)
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		int at = text.IndexOf(' ');
+		string action = (at < 0 ? text : text.Substring(0, at)).ToLowerInvariant();
+		string arg = at < 0 ? "" : text.Substring(at + 1);
+		if (action == "check")
+		{
+			LoadHistory();
+			_recentMissing.Clear();
+			foreach (RecentEntry item in _recent)
+			{
+				if (!string.IsNullOrEmpty(item.Path) && !File.Exists(item.Path))
+				{
+					_recentMissing.Add(item.Id);
+				}
+			}
+			Notice(_recentMissing.Count == 0 ? I18n.Text("最近播放检查完成") : I18n.Text("部分本地歌曲已移动或删除"));
+			return;
+		}
+		if (action == "continue")
+		{
+			LoadHistory();
+			if (_historyCheckpoint == null || !_historyCheckpoint.TryGetValue("tracks", out object rows) || !(rows is IEnumerable<object> list))
+			{
+				Notice(I18n.Text("没有可继续的播放记录"));
+				return;
+			}
+			var tracks = new List<Track>();
+			foreach (object row in list)
+			{
+				Dictionary<string, object> item = Util.Obj(row);
+				if (item == null)
+				{
+					continue;
+				}
+				string path = Util.Str(item, "path");
+				if (!string.IsNullOrEmpty(path) && !File.Exists(path))
+				{
+					continue;
+				}
+				tracks.Add(new Track
+				{
+					Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
+					Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
+					Duration = Util.Double(item, "duration"), LocalPath = path
+				});
+			}
+			if (tracks.Count == 0)
+			{
+				Notice(I18n.Text("没有可继续的播放记录"));
+				return;
+			}
+			int index = Math.Max(0, Math.Min(tracks.Count - 1, _historyCheckpoint.ContainsKey("index") ? (int)Util.Long(_historyCheckpoint, "index", 0) : 0));
+			lock (_lock)
+			{
+				_queueTracks.Clear();
+				_queueTracks.AddRange(tracks);
+				_currentListId = Util.Str(_historyCheckpoint, "list_id");
+				_currentList = Util.Str(_historyCheckpoint, "name");
+				_queueRevision++;
+			}
+			StartPlayAt(index, Math.Max(0.0, _resumePos));
+			return;
+		}
+		if (action == "play" && RoomHex.Hex(arg, 24, 24, null))
+		{
+			LoadHistory();
+			RecentEntry item = _recent.FirstOrDefault(x => x.Id == arg);
+			if (item == null)
+			{
+				Notice(I18n.Text("最近播放里没有这首歌"));
+				return;
+			}
+			if (!string.IsNullOrEmpty(item.Path) && File.Exists(item.Path))
+			{
+				LocalPlay(item.Id);
+				return;
+			}
+			Track[] found;
+			try
+			{
+				found = Api.TrackNames(new[] { item.Id }).Values.ToArray();
+			}
+			catch
+			{
+				found = new Track[0];
+			}
+			if (found.Length == 0)
+			{
+				Notice(I18n.Text("最近播放里没有这首歌"));
+				return;
+			}
+			lock (_lock)
+			{
+				_queueTracks.Clear();
+				_queueTracks.AddRange(found);
+				_currentListId = "recent";
+				_currentList = I18n.Text("最近播放");
+				_index = 0;
+				_queueRevision++;
+			}
+			StartPlayAt(0, 0.0);
+		}
+	}
+
+	// --- 1.3.7 UI protocol ----------------------------------------------------------------
+
+	string UiRev => _uiSession + "-" + _uiRevision.ToString(CultureInfo.InvariantCulture);
+
+	void UiCommand(string text)
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		int at = text.IndexOf(' ');
+		string action = (at < 0 ? text : text.Substring(0, at)).ToLowerInvariant();
+		string arg = at < 0 ? "" : text.Substring(at + 1);
+		if (action == "view")
+		{
+			_uiOpen = arg == "1";
+			NotebookBump();
+		}
+		else if (action == "retry")
+		{
+			RetryFault();
+		}
+		else if (action == "filter" || action == "filter_page" || action == "locate")
+		{
+			// arg is "<list_id> <hex>" for filter and "<list_id> <n>" for page.
+			string[] parts = arg.Split(new[] { ' ' }, 2);
+			string tail = parts.Length > 1 ? parts[1] : "";
+			if (action == "filter")
+			{
+				try
+				{
+					_queueQuery = Encoding.UTF8.GetString(Hex(tail));
+				}
+				catch
+				{
+					return;
+				}
+				_queueMatchFirst = 1;
+			}
+			else if (action == "filter_page" && int.TryParse(tail, out int first))
+			{
+				_queueMatchFirst = Math.Max(1, first);
+			}
+			else if (action == "locate")
+			{
+				lock (_lock)
+				{
+					_trackFirst = Math.Max(1, _index + 1);
+				}
+			}
+			NotebookBump();
+		}
+	}
+
+	void NotebookBump()
+	{
+		_uiRevision++;
+		_browserSignature = "";
+	}
+
+	void RetryFault()
+	{
+		int attempts;
+		lock (_lock)
+		{
+			attempts = _resumeAttempts;
+		}
+		if (attempts >= 3)
+		{
+			_playbackFault = "";
+			NotebookBump();
+			return;
+		}
+		_postFaultRetry = true;
+		Post(delegate
+		{
+			lock (_lock)
+			{
+				_resumeAttempts++;
+			}
+			StartPlayAt(Math.Max(0, _index), 0.0, keepResumeAttempts: true);
+			_playbackFault = "";
+			NotebookBump();
+		});
+	}
+
+	List<string> BrowserRows()
+	{
+		var rows = new List<string> { "ui_rev=" + UiRev };
+		lock (_lock)
+		{
+			rows.Add("list_id=" + Util.Clean(_currentListId));
+			rows.Add("track_first=" + _trackFirst.ToString(CultureInfo.InvariantCulture));
+			rows.Add("queue_revision=" + _queueRevision.ToString(CultureInfo.InvariantCulture));
+			rows.Add("queue_query=" + Util.Clean(_queueQuery));
+			_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t =>
+				(t.Title ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (t.Artist ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (t.Album ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0);
+			rows.Add("queue_match_first=" + _queueMatchFirst.ToString(CultureInfo.InvariantCulture));
+			rows.Add("queue_match_count=" + _queueMatchCount.ToString(CultureInfo.InvariantCulture));
+			for (int i = 0; i < _queueTracks.Count && i < 15; i++)
+			{
+				Track track = _queueTracks[i];
+				rows.Add("track=" + track.Id + "\t" + Util.Clean(track.Title) + "\t" + Util.Clean(track.Artist) + "\t" + Util.Clean(track.Album));
+			}
+		}
+		return rows;
+	}
+
+	void PublishBrowser()
+	{
+		if (_lockedOut || DateTime.UtcNow - _browserAt < TimeSpan.FromMilliseconds(250.0))
+		{
+			return;
+		}
+		List<string> rows = BrowserRows();
+		string signature = string.Join("\n", rows);
+		if (signature == _browserSignature)
+		{
+			return;
+		}
+		_browserSignature = signature;
+		_browserAt = DateTime.UtcNow;
+		try
+		{
+			Util.AtomicWrite(BrowserFile, signature + "\n");
+		}
+		catch
+		{
+		}
+	}
+
+	// --- output device ---------------------------------------------------------------------
+
+	string AudioDeviceFile => Path.Combine(Root, "ncm_audio_device.txt");
+
+	void LoadAudioDevice()
+	{
+		try
+		{
+			string text = (Util.ReadText(AudioDeviceFile) ?? "").Trim();
+			_audioDeviceKey = text == "default" ? "" : text;
+			int index = WaveOut.IndexFor(_audioDeviceKey);
+			_audioOutput = index >= 0 ? _audioDeviceKey : "";
+			_audioFallback = _audioDeviceKey.Length > 0 && index < 0;
+		}
+		catch
+		{
+		}
+	}
+
+	void SaveAudioDevice()
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		try
+		{
+			Util.AtomicWrite(AudioDeviceFile, string.IsNullOrEmpty(_audioDeviceKey) ? "default" : _audioDeviceKey);
+		}
+		catch
+		{
+		}
+	}
+
+	void AudioCommand(string text)
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		int at = text.IndexOf(' ');
+		string action = (at < 0 ? text : text.Substring(0, at)).ToLowerInvariant();
+		string arg = at < 0 ? "" : text.Substring(at + 1);
+		if (action == "device")
+		{
+			if (arg == "default")
+			{
+				_audioDeviceKey = "";
+				_audioOutput = "";
+				_audioFallback = false;
+				SaveAudioDevice();
+				NotebookBump();
+				return;
+			}
+			if (RoomHex.Hex(arg, 24, 24))
+			{
+				int index = WaveOut.IndexFor(arg);
+				_audioDeviceKey = arg;
+				_audioOutput = index >= 0 ? arg : "";
+				_audioFallback = index < 0;
+				SaveAudioDevice();
+				NotebookBump();
+			}
+		}
+		else if (action == "test")
+		{
+			_audioTestDirection = arg;
+			_audioTest = "running";
+			NotebookBump();
+			ThreadPool.QueueUserWorkItem(delegate
+			{
+				try
+				{
+					int index = WaveOut.IndexFor(_audioDeviceKey);
+					using (var output = new WaveOut(index))
+					{
+						output.SetVolume(80);
+						output.Enqueue(TestTone(arg));
+						Thread.Sleep(520);
+					}
+					_audioTest = "done";
+				}
+				catch (AudioOutputError)
+				{
+					_audioTest = "fallback";
+				}
+				catch
+				{
+					_audioTest = "error";
+				}
+				NotebookBump();
+			});
+		}
+	}
+
+	static byte[] TestTone(string direction)
+	{
+		const int rate = 44100;
+		int frames = rate * 450 / 1000;
+		byte[] pcm = new byte[frames * 4];
+		bool left = direction != "right";
+		bool right = direction != "left";
+		for (int i = 0; i < frames; i++)
+		{
+			double t = (double)i / rate;
+			double envelope = Math.Min(1.0, Math.Min(t * 40.0, (0.45 - t) * 40.0));
+			double sample = (Math.Sin(2.0 * Math.PI * 530.0 * t) + 0.4 * Math.Sin(2.0 * Math.PI * 1330.0 * t)) * envelope * 0.35;
+			short value = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, sample * short.MaxValue));
+			int at = i * 4;
+			if (left)
+			{
+				pcm[at] = (byte)(value & 0xff);
+				pcm[at + 1] = (byte)((value >> 8) & 0xff);
+			}
+			if (right)
+			{
+				pcm[at + 2] = (byte)(value & 0xff);
+				pcm[at + 3] = (byte)((value >> 8) & 0xff);
+			}
+		}
+		return pcm;
+	}
+
+	// --- spatial audio ---------------------------------------------------------------------
+
+	void SpatialTick()
+	{
+		if (!_spatialEnabled)
+		{
+			_spatialState = "off";
+			return;
+		}
+		long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+		SpatialPose pose = SpatialProcessor.ReadPose(Path.Combine(Root, "ncm_spatial_pose.txt"), now);
+		_spatial.Pose = pose;
+		_spatialState = pose.Valid ? "active" : "fallback";
+	}
+
+	void SpatialCommand(string text)
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		_spatialEnabled = text.Trim() == "1";
+		_spatial.Enabled = _spatialEnabled;
+		try
+		{
+			Util.AtomicWrite(Path.Combine(Root, "ncm_spatial.txt"), _spatialEnabled ? "1" : "0");
+		}
+		catch
+		{
+		}
+		NotebookBump();
+	}
+
+	// --- mania charts ----------------------------------------------------------------------
+
+	void ManiaCommand(string text)
+	{
+		if (_lockedOut || _mania == null)
+		{
+			return;
+		}
+		int at = text.IndexOf(' ');
+		string action = (at < 0 ? text : text.Substring(0, at)).ToLowerInvariant();
+		string arg = at < 0 ? "" : text.Substring(at + 1);
+		switch (action)
+		{
+		case "scan":
+			_mania.Scan();
+			break;
+		case "search":
+			try
+			{
+				_mania.Query = arg.Length % 2 == 0 ? Encoding.UTF8.GetString(Hex(arg)) : arg;
+			}
+			catch
+			{
+			}
+			break;
+		case "paste":
+			try
+			{
+				string textValue = System.Windows.Application.Current == null ? "" :
+					System.Windows.Application.Current.Dispatcher.Invoke(() => Clipboard.GetText());
+				_mania.Query = textValue ?? "";
+			}
+			catch
+			{
+			}
+			break;
+		case "folder":
+			try
+			{
+				Directory.CreateDirectory(_mania.Folder);
+				Process.Start(new ProcessStartInfo("explorer.exe", _mania.Folder) { UseShellExecute = true });
+			}
+			catch
+			{
+			}
+			break;
+		case "website":
+			try
+			{
+				Process.Start(new ProcessStartInfo("https://sayobot.cn") { UseShellExecute = true });
+			}
+			catch
+			{
+			}
+			break;
+		case "play":
+			{
+				string[] parts = arg.Split(' ');
+				ManiaEntry entry = parts.Length > 0 ? _mania.Find(parts[0]) : null;
+				if (entry == null)
+				{
+					_mania.Notice = "请选择本地谱面";
+					break;
+				}
+				bool auto = parts.Length > 1 && parts[parts.Length - 1] == "1";
+				_mania.WriteRun(auto ? "auto" : "play", entry.Id, 0, entry.Keys, 1, false, _mania.Folder);
+				_mania.Notice = auto ? "自动演奏准备中" : "谱面准备中";
+			}
+			break;
+		case "ready":
+			_mania.WriteRun("ready", _mania.Selected, 0, 4, 1, false, _mania.Folder);
+			break;
+		case "keep":
+			_mania.WriteRun("keep", _mania.Selected, 0, 4, 1, false, _mania.Folder);
+			break;
+		case "leave":
+			_mania.WriteRun("leave", _mania.Selected, 0, 4, 1, true, _mania.Folder);
+			_mania.Notice = "已离开谱面";
+			break;
+		}
+		NotebookBump();
+	}
+
 	Dictionary<string, string> HelperState()
 	{
 		var values = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1162,6 +2397,40 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		obj.NextLyric = Value(state, "next_lyric");
 		obj.Translation = Value(state, "lyric_translation");
 		obj.Notice = string.IsNullOrEmpty(Value(state, "notice")) ? "在线助手已接管播放" : Value(state, "notice");
+		obj.Source = Value(state, "source");
+		obj.LocalNotice = Value(state, "local_notice");
+		obj.LocalBusy = Value(state, "local_busy") == "1";
+		obj.LocalReady = Value(state, "local_ready") == "1";
+		obj.LocalFolder = Value(state, "local_folder");
+		obj.LocalRoot = Value(state, "local_root");
+		obj.LocalSerial = Value(state, "local_serial");
+		obj.LocalFirst = Math.Max(1, IntValue(state, "local_first"));
+		obj.LocalTotal = IntValue(state, "local_total");
+		obj.LocalQuery = Value(state, "local_query");
+		obj.LocalMode = string.IsNullOrEmpty(Value(state, "local_mode")) ? "tracks" : Value(state, "local_mode");
+		obj.LocalGroup = Value(state, "local_group");
+		obj.LocalIndexing = Value(state, "local_indexing") == "1";
+		obj.LocalPlaying = Value(state, "local_playing") == "1";
+		obj.LocalRows = new List<LocalTrackView>();
+		obj.ResumeTitle = Value(state, "resume_title");
+		obj.ResumePos = DoubleValue(state, "resume_pos");
+		obj.RecentRows = new List<string>();
+		if (!string.IsNullOrEmpty(Value(state, "recent_track")))
+		{
+			obj.RecentRows.Add(Value(state, "recent_track"));
+		}
+		obj.RecentMissing = string.IsNullOrEmpty(Value(state, "recent_missing"))
+			? new List<string>() : Value(state, "recent_missing").Split('\t').ToList();
+		obj.AudioPreference = Value(state, "audio_preference");
+		obj.AudioOutput = Value(state, "audio_output");
+		obj.AudioFallback = Value(state, "audio_fallback") == "1";
+		obj.AudioTest = Value(state, "audio_test");
+		obj.AudioTestDirection = Value(state, "audio_test_direction");
+		obj.AudioDeviceRows = new List<string>();
+		obj.ManiaNotice = Value(state, "mania_notice");
+		obj.ManiaQuery = Value(state, "mania_pasted_text");
+		obj.ManiaRun = Value(state, "mania_local");
+		obj.ManiaRows = new List<string>();
 		MirrorRoom(obj);
 	}
 
@@ -1239,6 +2508,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			try
 			{
 				Publish();
+				PublishBrowser();
 			}
 			catch
 			{
@@ -1364,6 +2634,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return;
 		}
 		ProcessCommands();
+		SpatialTick();
 		if (Player != null)
 		{
 			Player.Tick();
@@ -1726,8 +2997,50 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				SearchResults = new List<Track>(_searchResults),
 				Radios = new List<RadioChannel>(_radios),
 				PodcastTracks = new List<Track>(_podcastTracks),
-				Room = SnapshotRoom()
+				Room = SnapshotRoom(),
+				Source = string.IsNullOrEmpty(_currentListId) ? "" : _currentListId,
+				LocalNotice = _localNotice
 			};
+			lock (_localGate)
+			{
+				obj.LocalBusy = _localBusy;
+				obj.LocalReady = _localReady;
+				obj.LocalFolder = _localFolder;
+				obj.LocalRoot = _localFolders.FirstOrDefault() ?? LocalDefaultFolder;
+				obj.LocalSerial = _localFirst.ToString(CultureInfo.InvariantCulture);
+				obj.LocalFirst = _localFirst;
+				obj.LocalTotal = _localTracks.Count;
+				obj.LocalQuery = _localQuery;
+				obj.LocalMode = _localMode;
+				obj.LocalGroup = _localGroup;
+				obj.LocalIndexing = _localIndexing;
+				obj.LocalPlaying = _localPlaying;
+				obj.LocalFolders = new List<string>(_localFolders);
+			}
+			obj.LocalRows = LocalVisible().Select(x => new LocalTrackView
+			{
+				Id = x.Id, Path = x.Path, Title = x.Title, Artist = x.Artist,
+				Album = x.Album, Duration = x.Duration
+			}).ToList();
+			obj.ResumeTitle = _resumeTitle;
+			obj.ResumePos = _resumePos;
+			obj.RecentRows = _recent.Take(8).Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist).ToList();
+			obj.RecentMissing = new List<string>(_recentMissing);
+			obj.AudioPreference = string.IsNullOrEmpty(_audioDeviceKey) ? "default" : _audioDeviceKey;
+			obj.AudioOutput = _audioOutput;
+			obj.AudioFallback = _audioFallback;
+			obj.AudioTest = _audioTest;
+			obj.AudioTestDirection = _audioTestDirection;
+			obj.AudioDeviceRows = WaveOut.Devices().Select(x => x.Key + "\t" + x.Value).ToList();
+			obj.SpatialAudio = _spatialState;
+			if (_mania != null)
+			{
+				obj.ManiaNotice = _mania.Notice;
+				obj.ManiaQuery = _mania.Query;
+				obj.ManiaRun = _mania.RunPhase;
+				obj.ManiaRows = _mania.Visible().Take(20)
+					.Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist + "\t" + x.Keys + "K\t" + x.Notes).ToList();
+			}
 			LyricLines(num + _lyricOffset / 1000.0, out var previous, out var current, out var next, out var prefix, out var index, out var translation);
 			obj.PreviousLyric = previous;
 			obj.Lyric = current;
@@ -2205,7 +3518,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				return;
 			}
-			copy = new List<Track>(_previewTracks);
+			copy = _previewTracks.Where(t => t != null
+				&& !string.IsNullOrEmpty(t.Title) && !string.IsNullOrEmpty(t.Artist)).ToList();
+			if (copy.Count == 0)
+			{
+				_notice = "歌单中没有可播放的歌曲";
+				return;
+			}
 			_queueTracks.Clear();
 			_queueTracks.AddRange(copy);
 			_queueRevision++;
@@ -3373,7 +4692,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string text;
 		try
 		{
-			text = Api.PreferredStream(track.Id, _playbackQuality ?? _quality);
+			text = string.IsNullOrEmpty(track.LocalPath)
+				? Api.PreferredStream(track.Id, _playbackQuality ?? _quality)
+				: track.LocalPath;
 		}
 		catch (Exception ex)
 		{
@@ -3421,7 +4742,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_recovery = "resumed:" + _resumeAttempts + ":" + Moment(position);
 			}
 		}
-		LoadLyrics(track.Id);
+		LoadLyrics(track.Id, track.LocalPath);
+		RecordHistory(track);
 	}
 
 	/// <summary>How many times a broken stream is retried before its track is given up on: one for
@@ -3731,7 +5053,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
-	private void LoadLyrics(string song)
+	private void LoadLyrics(string song, string localPath = "")
 	{
 		if (!_lyricsEnabled)
 		{
@@ -3739,7 +5061,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		try
 		{
-			List<LyricLine> collection = Api.LyricsFor(song);
+			List<LyricLine> collection;
+			if (!string.IsNullOrEmpty(localPath))
+			{
+				string lrc = Path.ChangeExtension(localPath, ".lrc");
+				collection = File.Exists(lrc) ? Lyrics.Build("", File.ReadAllText(lrc, Encoding.UTF8), "") : new List<LyricLine>();
+			}
+			else
+			{
+				collection = Api.LyricsFor(song);
+			}
 			lock (_lock)
 			{
 				if (_index >= 0 && _index < _queueTracks.Count && _queueTracks[_index].Id == song)
@@ -4732,6 +6063,75 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			"cover_texture_key=" + text3,
 			"mini_texture_key=" + text4
 		};
+		lock (_localGate)
+		{
+			list8.Add("source=" + Util.Clean(_currentListId));
+			list8.Add("local_notice=" + Util.Clean(_localNotice));
+			list8.Add("local_busy=" + (_localBusy ? 1 : 0));
+			list8.Add("local_ready=" + (_localReady ? 1 : 0));
+			list8.Add("local_folder=" + Util.Clean(_localFolder));
+			list8.Add("local_root=" + Util.Clean(_localFolders.FirstOrDefault() ?? LocalDefaultFolder));
+			list8.Add("local_serial=" + _localFirst.ToString(CultureInfo.InvariantCulture));
+			list8.Add("local_first=" + _localFirst.ToString(CultureInfo.InvariantCulture));
+			list8.Add("local_total=" + _localTracks.Count.ToString(CultureInfo.InvariantCulture));
+			list8.Add("local_query=" + Util.Clean(_localQuery));
+			list8.Add("local_mode=" + Util.Clean(_localMode));
+			list8.Add("local_group=" + Util.Clean(_localGroup));
+			list8.Add("local_indexing=" + (_localIndexing ? 1 : 0));
+			list8.Add("local_playing=" + (_localPlaying ? 1 : 0));
+		}
+		list8.Add("resume_title=" + Util.Clean(_resumeTitle));
+		list8.Add("resume_pos=" + Math.Max(0.0, _resumePos).ToString("0.000", CultureInfo.InvariantCulture));
+		list8.Add("playback_fault=" + Util.Clean(_playbackFault));
+		list8.Add("ui_protocol=2");
+		list8.Add("ui_open=" + (_uiOpen ? 1 : 0));
+		list8.Add("ui_rev=" + UiRev);
+		_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t =>
+			(t.Title ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
+			|| (t.Artist ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
+			|| (t.Album ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0);
+		list8.Add("queue_query=" + Util.Clean(_queueQuery));
+		list8.Add("queue_match_count=" + _queueMatchCount.ToString(CultureInfo.InvariantCulture));
+		list8.Add("queue_match_first=" + _queueMatchFirst.ToString(CultureInfo.InvariantCulture));
+		foreach (Track hit in _queueTracks.Where(t => _queueQuery.Length > 0 &&
+			((t.Title ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
+			|| (t.Artist ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
+			|| (t.Album ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0)).Take(15))
+		{
+			list8.Add("queue_hit=" + hit.Id + "\t" + Util.Clean(hit.Title) + "\t" + Util.Clean(hit.Artist));
+		}
+		foreach (RecentEntry recent in _recent.Take(40))
+		{
+			list8.Add("recent_track=" + recent.Id + "\t" + Util.Clean(recent.Title) + "\t" + Util.Clean(recent.Artist));
+		}
+		foreach (string id in _recentMissing)
+		{
+			list8.Add("recent_missing=" + Util.Clean(id));
+		}
+		foreach (LocalTrack local in LocalVisible())
+		{
+			list8.Add("local_row=" + local.Id + "\t" + Util.Clean(local.Title) + "\t" + Util.Clean(local.Artist) + "\t" + Util.Clean(local.Album));
+		}
+		list8.Add("audio_preference=" + (string.IsNullOrEmpty(_audioDeviceKey) ? "default" : Util.Clean(_audioDeviceKey)));
+		list8.Add("audio_output=" + Util.Clean(_audioOutput));
+		list8.Add("audio_fallback=" + (_audioFallback ? 1 : 0));
+		list8.Add("audio_test=" + Util.Clean(_audioTest));
+		list8.Add("audio_test_direction=" + Util.Clean(_audioTestDirection));
+		list8.Add("spatial_audio=" + Util.Clean(_spatialState));
+		if (_mania != null)
+		{
+			list8.Add("mania_notice=" + Util.Clean(_mania.Notice));
+			list8.Add("mania_pasted_text=" + Util.Clean(_mania.Query));
+			list8.Add("mania_local=" + Util.Clean(_mania.RunPhase));
+			foreach (ManiaEntry entry in _mania.Visible().Take(20))
+			{
+				list8.Add("mania_row=" + entry.Id + "\t" + Util.Clean(entry.Title) + "\t" + Util.Clean(entry.Artist) + "\t" + entry.Keys + "\t" + entry.Notes);
+			}
+		}
+		foreach (var device in WaveOut.Devices())
+		{
+			list8.Add("audio_device_row=" + device.Key + "\t" + Util.Clean(device.Value));
+		}
 		if (string.IsNullOrEmpty(blocked) && lyricsEnabled && index >= 0)
 		{
 			// the panel shows two lines before and three after the current one: the new mod
@@ -5191,6 +6591,45 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (GuestPlaybackCommands.Contains(text2) && string.Equals(RoomRole, "guest", StringComparison.Ordinal))
 		{
 			Notice("播放由主持人控制");
+			return;
+		}
+		if (text2 == "local_music")
+		{
+			LocalCommand(value);
+			return;
+		}
+		if (text2 == "history_continue" || text2 == "history_play" || text2 == "history_check")
+		{
+			HistoryCommand(text2 == "history_play" ? "play " + value : text2.Substring("history_".Length));
+			return;
+		}
+		if (text2 == "mania")
+		{
+			ManiaCommand(value);
+			return;
+		}
+		if (text2 == "spatial")
+		{
+			SpatialCommand(value);
+			return;
+		}
+		if (text2 == "audio_devices" || text2 == "audio_device" || text2 == "audio_test")
+		{
+			if (text2 != "audio_devices")
+			{
+				AudioCommand(text2.Substring(6) + (value.Length > 0 ? " " + value : ""));
+			}
+			return;
+		}
+		if (text2 == "ui_view" || text2 == "play_retry" || text2 == "queue_filter"
+			|| text2 == "queue_filter_page" || text2 == "queue_locate")
+		{
+			string action = text2 == "play_retry" ? "retry"
+				: text2 == "queue_filter" ? "filter"
+				: text2 == "queue_filter_page" ? "filter_page"
+				: text2 == "queue_locate" ? "locate"
+				: "view";
+			UiCommand(action + (value.Length > 0 ? " " + value : ""));
 			return;
 		}
 		switch (text2.Length)

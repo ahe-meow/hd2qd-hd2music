@@ -2,6 +2,16 @@ using System.Collections.Generic;
 
 namespace Hd2Qd.HD2Music;
 
+public sealed class LocalTrackView
+{
+	public string Id = "";
+	public string Path = "";
+	public string Title = "";
+	public string Artist = "";
+	public string Album = "";
+	public double Duration;
+}
+
 public sealed class UiState
 {
 	public string Account = "";
@@ -141,4 +151,54 @@ public sealed class UiState
 	/// <summary>The listening room, empty when not in one. Filled by the engine's own room
 	/// or mirrored from the helper's state file; the tab only reads it.</summary>
 	public RoomView Room = new RoomView();
+
+	/// <summary>本地音乐页：只保存快照，扫描与索引由 Engine 拥有。</summary>
+	public string Source = "";
+	public string LocalNotice = "";
+	public bool LocalBusy;
+	public bool LocalReady;
+	public string LocalFolder = "";
+	public string LocalRoot = "";
+	public string LocalSerial = "";
+	public int LocalFirst = 1;
+	public int LocalTotal;
+	public string LocalQuery = "";
+	public string LocalMode = "tracks";
+	public string LocalGroup = "";
+	public bool LocalIndexing;
+	public bool LocalPlaying;
+	public List<LocalTrackView> LocalRows = new List<LocalTrackView>();
+	public List<string> LocalFolders = new List<string>();
+
+	/// <summary>播放历史：只保存快照，JSON 由 Engine 拥有。</summary>
+	public string ResumeTitle = "";
+	public double ResumePos;
+	public List<string> RecentRows = new List<string>();
+	public List<string> RecentMissing = new List<string>();
+
+	/// <summary>上游 1.3.7 的 UI 协议与队列筛选；ncm_browser.txt 由 Engine 单独推送。</summary>
+	public string PlaybackFault = "";
+	public string DiagnosticAudio = "";
+	public string QueueQuery = "";
+	public int QueueMatchCount;
+	public int QueueMatchFirst = 1;
+	public List<string> QueueHits = new List<string>();
+	public string UiProtocol = "";
+	public bool UiOpen;
+	public string UiRev = "";
+
+	/// <summary>输出设备：偏好、当前、回退与测试音状态。</summary>
+	public string AudioPreference = "default";
+	public string AudioOutput = "";
+	public bool AudioFallback;
+	public string AudioTest = "idle";
+	public string AudioTestDirection = "";
+	public List<string> AudioDeviceRows = new List<string>();
+	public string SpatialAudio = "off";
+
+	/// <summary>Mania 谱面目录与运行状态。</summary>
+	public string ManiaNotice = "";
+	public string ManiaQuery = "";
+	public string ManiaRun = "";
+	public List<string> ManiaRows = new List<string>();
 }
