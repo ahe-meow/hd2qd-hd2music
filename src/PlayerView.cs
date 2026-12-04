@@ -185,7 +185,8 @@ namespace Hd2Qd.HD2Music
         TextBlock _episodeEmpty;
         TextBlock _episodeTitle;
         Button _channelMore;
-        Button _episodeMore;
+        Button _radioTimeSort;
+        Button _radioTitleSort;
         string _radioChannelSignature = "";
         string _radioEpisodeSignature = "";
         string _podcastId = "";
@@ -1948,6 +1949,25 @@ namespace Hd2Qd.HD2Music
             episodesInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(28.0) });
             Border episodesHead = new Border { Padding = new Thickness(14.0, 0.0, 14.0, 0.0), BorderBrush = Theme.Grid, BorderThickness = new Thickness(0.0, 0.0, 0.0, 1.0) };
             DockPanel episodesBar = new DockPanel { LastChildFill = false };
+            // Sort intent lives in the card head it reorders. ActionButton's 28px height and
+            // 8px right margin keep this line on the same baseline as the other action bars.
+            StackPanel sortActions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(sortActions, Dock.Right);
+            _radioTimeSort = UiComponents.ActionButton("时间 ↓", delegate { _engine.SetPodcastSort("time"); });
+            _radioTimeSort.Padding = new Thickness(10.0, 0.0, 10.0, 0.0);
+            _radioTimeSort.FontSize = 10.0;
+            _radioTimeSort.MinWidth = 52.0;
+            sortActions.Children.Add(_radioTimeSort);
+            _radioTitleSort = UiComponents.ActionButton("标题 ↑", delegate { _engine.SetPodcastSort("title"); });
+            _radioTitleSort.Padding = new Thickness(10.0, 0.0, 10.0, 0.0);
+            _radioTitleSort.FontSize = 10.0;
+            _radioTitleSort.MinWidth = 52.0;
+            sortActions.Children.Add(_radioTitleSort);
+            episodesBar.Children.Add(sortActions);
             episodesBar.Children.Add(new TextBlock
             {
                 Text = "EPISODES",
@@ -1990,9 +2010,8 @@ namespace Hd2Qd.HD2Music
             episodesBody.Children.Add(_episodeEmpty);
             Grid.SetRow(episodesBody, 1);
             episodesInner.Children.Add(episodesBody);
-            _episodeMore = MoreButton("更多节目", delegate { _engine.PodcastMore(_podcastId, null); });
-            Grid.SetRow(_episodeMore, 2);
-            episodesInner.Children.Add(_episodeMore);
+            // Row 2 stays empty: the Engine loads and sorts the full list, so there is no
+            // further page to offer through a more-episodes control.
             episodesCard.Child = episodesInner;
             Grid.SetColumn(episodesCard, 2);
             body.Children.Add(episodesCard);
@@ -3380,8 +3399,14 @@ namespace Hd2Qd.HD2Music
             _episodeEmpty.Visibility = state.PodcastTracks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             _channelMore.Visibility = state.RadioMore == "ready" || state.RadioMore == "error" ? Visibility.Visible : Visibility.Collapsed;
             _channelMore.Content = I18n.Text(state.RadioMore == "error" ? "重试" : (state.RadioState == "loading" ? "正在加载…" : "更多频道"));
-            _episodeMore.Visibility = state.PodcastMore == "ready" || state.PodcastMore == "error" ? Visibility.Visible : Visibility.Collapsed;
-            _episodeMore.Content = I18n.Text(state.PodcastMore == "error" ? "重试" : (state.PodcastState == "loading" ? "正在加载…" : "更多节目"));
+            // The active key owns its real direction; the inactive one keeps its natural
+            // default (time descending, title ascending) so both labels stay readable.
+            bool timeActive = state.PodcastSortKey == "time";
+            bool titleActive = state.PodcastSortKey == "title";
+            _radioTimeSort.Content = timeActive && !state.PodcastSortDesc ? "时间 ↑" : "时间 ↓";
+            _radioTitleSort.Content = titleActive && state.PodcastSortDesc ? "标题 ↓" : "标题 ↑";
+            _radioTimeSort.Style = Theme.S(timeActive ? "Primary" : "Ghost");
+            _radioTitleSort.Style = Theme.S(titleActive ? "Primary" : "Ghost");
             string channelSignature = string.Join("|", state.Radios.Select(channel => channel.Id));
             if (channelSignature != _radioChannelSignature)
             {
@@ -3439,7 +3464,10 @@ namespace Hd2Qd.HD2Music
                 }
             }
 
-            string episodeSignature = state.PodcastTracks.Count + ":" + state.PodcastState;
+            // Sorting rewrites the same Track objects in place, so the row order must follow
+            // the published sort key/direction as well as the usual count and load state.
+            string episodeSignature = state.PodcastSortKey + ":" + state.PodcastSortDesc + ":"
+                + state.PodcastTracks.Count + ":" + state.PodcastState;
             if (episodeSignature != _radioEpisodeSignature)
             {
                 _radioEpisodeSignature = episodeSignature;

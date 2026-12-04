@@ -134,6 +134,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckBrowseApi(asm);
             CheckBrowseState(asm);
             CheckRadioSort(asm);
+            CheckRadioSortUi(asm);
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
@@ -4310,6 +4311,48 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!source["UiState.cs"].Contains(marker)) { Fail("radio sort: UiState.cs lacks " + marker); return; }
             }
             Pass("radio sort: full-load bounds, PublishTime, sort command and snapshot fields present");
+        }
+
+        /// <summary>Task 2: the radio card exposes sort intent through two compact buttons and
+        /// drops the old more-episodes control. The source check reads PlayerView.cs and both
+        /// language files; the sort-ui probe exercises the live buttons and snapshot.</summary>
+        static void CheckRadioSortUi(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string view = Path.Combine(root, "src", "PlayerView.cs");
+            if (!File.Exists(view)) { Fail("radio sort UI: src/PlayerView.cs not found"); return; }
+            string source = File.ReadAllText(view);
+            foreach (string marker in new[]
+            {
+                "SetPodcastSort(\"time\")", "SetPodcastSort(\"title\")",
+                "_radioTimeSort", "_radioTitleSort", "state.PodcastSortKey", "state.PodcastSortDesc"
+            })
+            {
+                if (!source.Contains(marker)) { Fail("radio sort UI: PlayerView.cs lacks " + marker); return; }
+            }
+            if (source.Contains("_episodeMore") || source.Contains("\"更多节目\""))
+            { Fail("radio sort UI: PlayerView.cs still builds the more-episodes control"); return; }
+            foreach (string label in new[] { "时间 ↓", "时间 ↑", "标题 ↓", "标题 ↑" })
+            {
+                if (!source.Contains("\"" + label + "\"")) { Fail("radio sort UI: PlayerView.cs lacks the label " + label); return; }
+            }
+            foreach (string lang in new[] { "zh-CN.json", "en.json" })
+            {
+                string path = Path.Combine(root, "src", "Lang", lang);
+                if (!File.Exists(path)) { Fail("radio sort UI: src/Lang/" + lang + " not found"); return; }
+                string text = File.ReadAllText(path);
+                foreach (string key in new[] { "时间 ↓", "时间 ↑", "标题 ↓", "标题 ↑", "节目仅显示前 1000 期" })
+                {
+                    if (!text.Contains("\"" + key + "\"")) { Fail("radio sort UI: " + lang + " lacks the key " + key); return; }
+                }
+            }
+            Pass("radio sort UI: time/title buttons, sort labels and bilingual keys present");
         }
 
         /// <summary>The mod pages the radio and episode lists itself; it needs the next offset,
