@@ -121,6 +121,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckReferences(asm);
             CheckText(asm, plugin);
             CheckQr(asm);
+            CheckWeapiFallback(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
             CheckFloatingTransport(asm);
@@ -418,6 +419,22 @@ namespace Hd2Qd.HD2Music.Verify
                     }
                 }
             }
+        }
+
+        static void CheckWeapiFallback(Assembly asm)
+        {
+            Type weapi = asm.GetType("Hd2Qd.HD2Music.Weapi", false);
+            MethodInfo rsa = weapi?.GetMethod("RsaEncrypt", BindingFlags.Public | BindingFlags.Static);
+            if (rsa == null)
+            { Fail("Weapi.RsaEncrypt is missing"); return; }
+            string actual = (string)rsa.Invoke(null, new object[] { "abcdefghijklmnop" });
+            if (actual == null || actual.Length != 256
+                || !actual.StartsWith("d15a1683c992095d0c234c19966605c5", StringComparison.Ordinal))
+            {
+                Fail("weapi fallback RSA does not match the upstream vector");
+                return;
+            }
+            Pass("weapi fallback RSA matches upstream vector");
         }
 
         static void CheckQr(Assembly asm)

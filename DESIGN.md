@@ -70,6 +70,9 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
   time falls back to each program's `createTime`. The default order is **time ascending**.
   Program requests are spaced by 1000ms with one retry; a superseded channel's API error must
   never write the status notice or replace the current list.
+- The plain program endpoint answers `405` under a short burst, so the encrypted `/weapi/...`
+  fallback must match upstream byte-for-byte. `Weapi.RsaEncrypt` uses the reversed secret as a
+  big-endian integer and the shared modulus constant; `Verify.exe` checks a fixed RSA vector.
 
 ## 4. Hover-popup contract (`SplitActionButton`)
 

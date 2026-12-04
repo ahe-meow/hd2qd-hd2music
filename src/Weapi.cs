@@ -17,7 +17,7 @@ internal static class Weapi
 
 	public const string ModulusHex = "00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7";
 
-	private static readonly BigInteger Modulus = BigInteger.Parse("000e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7", NumberStyles.HexNumber);
+	private static readonly BigInteger Modulus = BigInteger.Parse(ModulusHex, NumberStyles.HexNumber);
 
 	private const string Base62 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -72,10 +72,12 @@ internal static class Weapi
 			throw new ArgumentException("secret must be 16 characters");
 		}
 		byte[] bytes = Encoding.UTF8.GetBytes(secret);
-		Array.Reverse(bytes);
-		byte[] array = new byte[bytes.Length + 1];
-		Array.Copy(bytes, array, bytes.Length);
-		return BigInteger.ModPow(new BigInteger(array), 65537, Modulus).ToString("x").PadLeft(256, '0');
+		// BigInteger(byte[]) is little-endian. The upstream helper reads the reversed
+		// secret as a big-endian integer, which is exactly the original byte order here.
+		BigInteger message = new BigInteger(bytes);
+		string hex = BigInteger.ModPow(message, 65537, Modulus).ToString("x").TrimStart('0');
+		if (hex.Length == 0) hex = "0";
+		return hex.PadLeft(256, '0');
 	}
 
 	public static Dictionary<string, string> Params(Dictionary<string, object> payload, string csrf)
