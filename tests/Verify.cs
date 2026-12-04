@@ -162,6 +162,18 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("local index persistence threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckLocalMetadata(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local metadata threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckLocalMetadataWiring(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local metadata wiring threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             try { CheckPlaybackHistory(asm); }
             catch (Exception e) { Fail("history check threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
             CheckUiProtocolAndQueue(asm);
@@ -1658,6 +1670,339 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        // --- Task 5: managed local metadata --------------------------------------------------
+
+        static byte[] ConcatBytes(params byte[][] parts)
+        {
+            int length = parts.Sum(p => p.Length);
+            var result = new byte[length];
+            int at = 0;
+            foreach (byte[] part in parts)
+            {
+                Buffer.BlockCopy(part, 0, result, at, part.Length);
+                at += part.Length;
+            }
+            return result;
+        }
+
+        static byte[] PngFixture(int length)
+        {
+            byte[] png = new byte[length];
+            byte[] magic = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+            Buffer.BlockCopy(magic, 0, png, 0, magic.Length);
+            for (int i = magic.Length; i < length; i++) png[i] = (byte)(i * 13 + 7);
+            return png;
+        }
+
+        static byte[] Lat1(string text) => Encoding.GetEncoding(28591).GetBytes(text);
+
+        static byte[] Id3Text(string text, byte encoding)
+        {
+            Encoding codec = encoding == 3 ? new UTF8Encoding(false)
+                : encoding == 0 ? Encoding.GetEncoding(28591) : Encoding.Unicode;
+            byte[] raw = codec.GetBytes(text);
+            if (encoding == 1) raw = ConcatBytes(new byte[] { 0xFF, 0xFE }, raw);
+            return ConcatBytes(new[] { encoding }, raw);
+        }
+
+        static byte[] Id3Frame(string id, byte[] payload)
+        {
+            byte[] frame = new byte[10 + payload.Length];
+            Encoding.ASCII.GetBytes(id, 0, 4, frame, 0);
+            int n = payload.Length;
+            frame[4] = (byte)(n >> 24); frame[5] = (byte)(n >> 16);
+            frame[6] = (byte)(n >> 8); frame[7] = (byte)n;
+            Buffer.BlockCopy(payload, 0, frame, 10, n);
+            return frame;
+        }
+
+        static byte[] Id3v22Frame(string id, byte[] payload)
+        {
+            byte[] frame = new byte[6 + payload.Length];
+            Encoding.ASCII.GetBytes(id, 0, 3, frame, 0);
+            int n = payload.Length;
+            frame[3] = (byte)(n >> 16); frame[4] = (byte)(n >> 8); frame[5] = (byte)n;
+            Buffer.BlockCopy(payload, 0, frame, 6, n);
+            return frame;
+        }
+
+        static byte[] Id3Apic(byte[] image, byte encoding = 3)
+        {
+            byte[] terminator = encoding == 1 ? new byte[] { 0, 0 } : new byte[] { 0 };
+            return ConcatBytes(new[] { encoding }, Encoding.ASCII.GetBytes("image/png\0"),
+                new byte[] { 3 }, terminator, image);
+        }
+
+        static byte[] Id3File(int major, byte[] frames)
+        {
+            int n = frames.Length;
+            byte[] header = {
+                (byte)'I', (byte)'D', (byte)'3', (byte)major, 0, 0,
+                (byte)((n >> 21) & 0x7f), (byte)((n >> 14) & 0x7f),
+                (byte)((n >> 7) & 0x7f), (byte)(n & 0x7f)
+            };
+            return ConcatBytes(header, frames, new byte[64]);
+        }
+
+        static byte[] Mp4Box(string id, byte[] payload)
+        {
+            int n = 8 + payload.Length;
+            byte[] box = new byte[n];
+            box[0] = (byte)(n >> 24); box[1] = (byte)(n >> 16);
+            box[2] = (byte)(n >> 8); box[3] = (byte)n;
+            Buffer.BlockCopy(Lat1(id), 0, box, 4, 4);
+            Buffer.BlockCopy(payload, 0, box, 8, payload.Length);
+            return box;
+        }
+
+        static byte[] Mp4Data(int type, byte[] payload)
+        {
+            int n = 16 + payload.Length;
+            byte[] box = new byte[n];
+            box[0] = (byte)(n >> 24); box[1] = (byte)(n >> 16);
+            box[2] = (byte)(n >> 8); box[3] = (byte)n;
+            Encoding.ASCII.GetBytes("data", 0, 4, box, 4);
+            box[8] = (byte)(type >> 24); box[9] = (byte)(type >> 16);
+            box[10] = (byte)(type >> 8); box[11] = (byte)type;
+            Buffer.BlockCopy(payload, 0, box, 16, payload.Length);
+            return box;
+        }
+
+        static byte[] Mp4Item(string id, byte[] data) => Mp4Box(id, ConcatBytes(Lat1(id), data));
+
+        static byte[] Mvhd(uint timescale, uint duration)
+        {
+            byte[] payload = new byte[20]; // version+flags, creation, modification, timescale, duration
+            payload[12] = (byte)(timescale >> 24); payload[13] = (byte)(timescale >> 16);
+            payload[14] = (byte)(timescale >> 8); payload[15] = (byte)timescale;
+            payload[16] = (byte)(duration >> 24); payload[17] = (byte)(duration >> 16);
+            payload[18] = (byte)(duration >> 8); payload[19] = (byte)duration;
+            return Mp4Box("mvhd", payload);
+        }
+
+        static byte[] Mp4Fixture(byte[] png)
+        {
+            byte[] ilst = ConcatBytes(
+                Mp4Item("\u00a9nam", Mp4Data(1, new UTF8Encoding(false).GetBytes("晴天"))),
+                Mp4Item("\u00a9ART", Mp4Data(1, new UTF8Encoding(false).GetBytes("周杰伦"))),
+                Mp4Item("\u00a9alb", Mp4Data(1, new UTF8Encoding(false).GetBytes("叶惠美"))),
+                Mp4Item("covr", Mp4Data(14, png)));
+            byte[] meta = ConcatBytes(new byte[4], Mp4Box("ilst", ilst));
+            byte[] moov = Mp4Box("moov", ConcatBytes(Mvhd(1000, 210000),
+                Mp4Box("udta", Mp4Box("meta", meta))));
+            return ConcatBytes(Mp4Box("ftyp", Encoding.ASCII.GetBytes("M4A \0\0\0\0")),
+                moov, Mp4Box("mdat", new byte[64]));
+        }
+
+        /// <summary>Task 5's parser seam: ReadBytes must pull ID3v2 text/cover and MP4 ILST/mvhd
+        /// fields out of raw bytes with no decoder, including v2.2 ids and a GBK fallback.</summary>
+        static void CheckLocalMetadata(Assembly asm)
+        {
+            Type type = asm.GetType("Hd2Qd.HD2Music.LocalMetadata", false);
+            if (type == null) { Fail("local metadata: Hd2Qd.HD2Music.LocalMetadata is missing"); return; }
+            MethodInfo readBytes = type.GetMethod("ReadBytes", BindingFlags.Public | BindingFlags.Static,
+                null, new[] { typeof(byte[]) }, null);
+            FieldInfo titleField = type.GetField("Title"), artistField = type.GetField("Artist");
+            FieldInfo albumField = type.GetField("Album"), durationField = type.GetField("Duration");
+            FieldInfo coverField = type.GetField("Cover");
+            if (readBytes == null || titleField == null || artistField == null || albumField == null
+                || durationField == null || coverField == null)
+            {
+                Fail("local metadata: ReadBytes(byte[]) or a metadata field is missing");
+                return;
+            }
+            Func<byte[], object> parse = bytes => readBytes.Invoke(null, new object[] { bytes });
+            Func<object, string, string> str = (o, name) => (string)type.GetField(name).GetValue(o);
+            Func<object, double> num = o => (double)type.GetField("Duration").GetValue(o);
+            Func<object, byte[]> cover = o => (byte[])type.GetField("Cover").GetValue(o);
+            byte[] png = PngFixture(96);
+
+            object v23 = parse(Id3File(3, ConcatBytes(
+                Id3Frame("TIT2", Id3Text("晴天", 3)), Id3Frame("TPE1", Id3Text("周杰伦", 3)),
+                Id3Frame("TALB", Id3Text("叶惠美", 3)), Id3Frame("TLEN", Id3Text("210000", 3)),
+                Id3Frame("APIC", Id3Apic(png)))));
+            if (str(v23, "Title") != "晴天" || str(v23, "Artist") != "周杰伦"
+                || str(v23, "Album") != "叶惠美" || Math.Abs(num(v23) - 210.0) > 0.01
+                || cover(v23).Length == 0 || cover(v23)[0] != 0x89)
+            {
+                Fail("local metadata: ID3v2.3 UTF-8 title/artist/album/TLEN/APIC did not parse ("
+                    + str(v23, "Title") + "/" + str(v23, "Artist") + "/" + str(v23, "Album")
+                    + "/" + num(v23) + "/" + cover(v23).Length + ")");
+                return;
+            }
+
+            object mp4 = parse(Mp4Fixture(png));
+            if (str(mp4, "Title") != "晴天" || str(mp4, "Artist") != "周杰伦"
+                || Math.Abs(num(mp4) - 210.0) > 0.01 || cover(mp4).Length == 0 || cover(mp4)[0] != 0x89)
+            {
+                Fail("local metadata: MP4 ILST/mvhd title/artist/cover/duration did not parse ("
+                    + str(mp4, "Title") + "/" + num(mp4) + "/" + cover(mp4).Length + ")");
+                return;
+            }
+
+            object v22 = parse(Id3File(2, ConcatBytes(
+                Id3v22Frame("TT2", Id3Text("晴天", 3)), Id3v22Frame("TP1", Id3Text("周杰伦", 3)),
+                Id3v22Frame("TAL", Id3Text("叶惠美", 3)), Id3v22Frame("TLE", Id3Text("180000", 3)),
+                Id3v22Frame("PIC", Id3Apic(png)))));
+            if (str(v22, "Title") != "晴天" || Math.Abs(num(v22) - 180.0) > 0.01 || cover(v22).Length == 0)
+            {
+                Fail("local metadata: ID3v2.2 TT2/TLE/PIC did not parse ("
+                    + str(v22, "Title") + "/" + num(v22) + "/" + cover(v22).Length + ")");
+                return;
+            }
+
+            // Encoding byte 0 (Latin-1) with GBK bytes is the classic mojibake case.
+            object gbk = parse(Id3File(3, ConcatBytes(
+                Id3Frame("TIT2", ConcatBytes(new byte[] { 0 }, Encoding.GetEncoding(936).GetBytes("晴天"))),
+                Id3Frame("TLEN", Id3Text("120000", 3)))));
+            if (str(gbk, "Title") != "晴天" || Math.Abs(num(gbk) - 120.0) > 0.01)
+            {
+                Fail("local metadata: GBK fallback turned a Chinese title into mojibake: " + str(gbk, "Title"));
+                return;
+            }
+
+            object big = parse(Id3File(3, ConcatBytes(
+                Id3Frame("TIT2", Id3Text("big", 3)),
+                Id3Frame("APIC", Id3Apic(PngFixture(400 * 1024))))));
+            if (cover(big).Length == 0 || cover(big).Length > 512 * 1024)
+            {
+                Fail("local metadata: embedded cover was not capped before persisting: " + cover(big).Length);
+                return;
+            }
+            Pass("local metadata: ID3v2.2/2.3, GBK fallback, MP4 ILST/mvhd and a bounded cover parse from raw bytes");
+        }
+
+        /// <summary>The parsed values have to reach a Track, the cover pipeline and the saved
+        /// index. Old rows are upgraded on load without a scan, and saved cover bytes must be
+        /// decoded back or the next save silently drops them.</summary>
+        static void CheckLocalMetadataWiring(Assembly asm)
+        {
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            FieldInfo coverBytes = trackType.GetField("CoverBytes");
+            if (coverBytes == null || coverBytes.FieldType != typeof(byte[]))
+            {
+                Fail("local metadata wiring: Track.CoverBytes (byte[]) is missing");
+                return;
+            }
+            Type coverType = asm.GetType("Hd2Qd.HD2Music.CoverService", true);
+            MethodInfo loadBytes = coverType.GetMethod("LoadBytes", BindingFlags.Public | BindingFlags.Static,
+                null, new[] { typeof(byte[]), typeof(int), typeof(bool) }, null);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo getLocalArt = engineType.GetMethod("GetLocalArt", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (loadBytes == null || getLocalArt == null)
+            {
+                Fail("local metadata wiring: CoverService.LoadBytes or Engine.GetLocalArt is missing");
+                return;
+            }
+
+            // A real PNG must survive the WIC path; a synthetic byte blob would only test the guard.
+            var target = new System.Windows.Media.Imaging.RenderTargetBitmap(16, 16, 96, 96, PixelFormats.Pbgra32);
+            var rect = new System.Windows.Shapes.Rectangle { Width = 16, Height = 16, Fill = Brushes.Red };
+            rect.Arrange(new Rect(0, 0, 16, 16));
+            target.Render(rect);
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(target));
+            byte[] realPng;
+            using (var stream = new MemoryStream())
+            {
+                encoder.Save(stream);
+                realPng = stream.ToArray();
+            }
+            object art = loadBytes.Invoke(null, new object[] { realPng, 160, false });
+            byte[] texture = (byte[])art.GetType().GetField("Texture").GetValue(art);
+            if (texture == null || texture.Length < 64)
+            {
+                Fail("local metadata wiring: CoverService.LoadBytes did not decode a real PNG");
+                return;
+            }
+
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            Func<string, string> src = name => File.ReadAllText(Path.Combine(root, "src", name));
+            if (!src("HD2QD.HD2Music.csproj").Contains("LocalMetadata.cs"))
+            { Fail("local metadata wiring: LocalMetadata.cs is not compiled into the plugin"); return; }
+            string engineSrc = src("Engine.cs");
+            foreach (string marker in new[] { "LocalMetadata.Read(", "GetLocalArt(", "CoverBytes =", "Convert.FromBase64String" })
+            {
+                if (!engineSrc.Contains(marker))
+                { Fail("local metadata wiring: Engine.cs lacks " + marker); return; }
+            }
+            int updateAt = engineSrc.IndexOf("void UpdateCovers()", StringComparison.Ordinal);
+            if (updateAt < 0 || engineSrc.IndexOf("GetLocalArt(", updateAt) < 0)
+            { Fail("local metadata wiring: UpdateCovers never calls GetLocalArt"); return; }
+
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            FieldInfo rowsField = engineType.GetField("_localTracks", BindingFlags.Instance | BindingFlags.NonPublic);
+            Type utilType = asm.GetType("Hd2Qd.HD2Music.Util", true);
+            MethodInfo parse = utilType.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(m => m.Name == "Parse" && !m.IsGenericMethodDefinition
+                    && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string));
+            if (command == null || rowsField == null || parse == null)
+            { Fail("local metadata wiring: engine/util persistence seam is missing"); return; }
+
+            object engine = engineOf(asm);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-meta-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            string mp3 = Path.Combine(temp, "tagged.mp3");
+            File.WriteAllBytes(mp3, Id3File(3, ConcatBytes(
+                Id3Frame("TIT2", Id3Text("晴天", 3)), Id3Frame("TPE1", Id3Text("周杰伦", 3)),
+                Id3Frame("TALB", Id3Text("叶惠美", 3)), Id3Frame("TLEN", Id3Text("210000", 3)),
+                Id3Frame("APIC", Id3Apic(PngFixture(96))))));
+            string indexFile = Path.Combine(temp, "ncm_local_index.json");
+            Func<string, object> row = path => new Dictionary<string, object>
+            {
+                { "id", "old" }, { "path", path }, { "title", "旧标题" },
+                { "artist", "" }, { "album", "" }, { "duration", 0.0 }
+            };
+            Type serializerType = asm.GetType("Hd2Qd.HD2Music.Util", true);
+            MethodInfo serialize = serializerType.GetMethod("Serialize", BindingFlags.Public | BindingFlags.Static);
+            File.WriteAllText(indexFile, (string)serialize.Invoke(null, new object[] {
+                new Dictionary<string, object> { { "version", 1 }, { "tracks", new[] { row(mp3) } } } }));
+            engineType.GetField("Root").SetValue(engine, temp);
+            try
+            {
+                command.Invoke(engine, new object[] { "local_music load", 0.0 });
+                var rows = (System.Collections.IEnumerable)rowsField.GetValue(engine);
+                object upgraded = rows.Cast<object>().FirstOrDefault(x =>
+                    (string)x.GetType().GetField("Path").GetValue(x) == mp3);
+                if (upgraded == null)
+                { Fail("local metadata wiring: old index row was pruned instead of upgraded"); return; }
+                double duration = (double)upgraded.GetType().GetField("Duration").GetValue(upgraded);
+                byte[] saved = (byte[])upgraded.GetType().GetField("Cover").GetValue(upgraded);
+                string title = (string)upgraded.GetType().GetField("Title").GetValue(upgraded);
+                if (duration <= 0 || saved.Length == 0 || title != "晴天")
+                {
+                    Fail("local metadata wiring: load did not upgrade the old row ("
+                        + title + "/" + duration + "/" + saved.Length + ")");
+                    return;
+                }
+                var stored = (Dictionary<string, object>)parse.Invoke(null,
+                    new object[] { File.ReadAllText(indexFile) });
+                object[] savedRows = (object[])stored["tracks"];
+                string base64 = (string)((Dictionary<string, object>)savedRows[0])["cover"];
+                if (Convert.ToInt32(stored["version"], CultureInfo.InvariantCulture) != 2
+                    || !base64.SequenceEqual(Convert.ToBase64String(saved)))
+                { Fail("local metadata wiring: upgraded index was not saved back with the cover"); return; }
+
+                // A second load must decode the saved cover bytes; otherwise the next save drops them.
+                command.Invoke(engine, new object[] { "local_music load", 0.0 });
+                object reloaded = ((System.Collections.IEnumerable)rowsField.GetValue(engine)).Cast<object>().First();
+                byte[] reloadedCover = (byte[])reloaded.GetType().GetField("Cover").GetValue(reloaded);
+                if (!reloadedCover.SequenceEqual(saved))
+                { Fail("local metadata wiring: saved v2 cover bytes were not decoded on load"); return; }
+                Pass("local metadata wiring: parsed fields reach Track/CoverService/GetLocalArt and old index rows upgrade and keep their cover across reloads");
+            }
+            finally
+            {
+                try { Directory.Delete(temp, true); } catch { }
             }
         }
 

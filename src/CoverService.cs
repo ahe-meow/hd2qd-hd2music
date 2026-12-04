@@ -34,6 +34,24 @@ internal static class CoverService
 
 	private const int MaxImageBytes = 786432;
 
+	/// <summary>Cover bytes already read from a local file (ID3 APIC / MP4 covr). Uses the same
+	/// WIC/ffmpeg decode pipeline as a downloaded image, with no network hop.</summary>
+	public static CoverArt LoadBytes(byte[] image, int size, bool thumbnail)
+	{
+		try
+		{
+			if (image == null || image.Length == 0 || image.Length > MaxImageBytes)
+			{
+				return CoverArt.Empty;
+			}
+			return Compose(image, null, size, thumbnail);
+		}
+		catch
+		{
+			return CoverArt.Empty;
+		}
+	}
+
 	public static CoverArt Load(string url, string ffmpeg, int size, bool thumbnail)
 	{
 		try
@@ -42,39 +60,43 @@ internal static class CoverService
 			{
 				return CoverArt.Empty;
 			}
-			byte[] array = Download(uri, thumbnail);
-			if (array == null)
-			{
-				return CoverArt.Empty;
-			}
-			int side = (thumbnail ? 200 : 360);
-			byte[] array2 = Decode(ffmpeg, array, side);
-			if (array2 == null)
-			{
-				return CoverArt.Empty;
-			}
-			if (thumbnail)
-			{
-				return new CoverArt
-				{
-					Tiles = Tiles(Sample(array2, side, size), size, 24),
-					Texture = TexturePacket(array2, side),
-					Mini = new byte[0]
-				};
-			}
-			byte[] pixels = Sample(array2, side, 80);
-			return new CoverArt
-			{
-				Preview = Hex(Sample(array2, side, 72)),
-				Tiles = Tiles(Sample(array2, side, size), size, 900),
-				Texture = TexturePacket(array2, side),
-				Mini = TexturePacket(pixels, 80)
-			};
+			return Compose(Download(uri, thumbnail), ffmpeg, size, thumbnail);
 		}
 		catch
 		{
 			return CoverArt.Empty;
 		}
+	}
+
+	private static CoverArt Compose(byte[] image, string ffmpeg, int size, bool thumbnail)
+	{
+		if (image == null)
+		{
+			return CoverArt.Empty;
+		}
+		int side = (thumbnail ? 200 : 360);
+		byte[] array2 = Decode(ffmpeg, image, side);
+		if (array2 == null)
+		{
+			return CoverArt.Empty;
+		}
+		if (thumbnail)
+		{
+			return new CoverArt
+			{
+				Tiles = Tiles(Sample(array2, side, size), size, 24),
+				Texture = TexturePacket(array2, side),
+				Mini = new byte[0]
+			};
+		}
+		byte[] pixels = Sample(array2, side, 80);
+		return new CoverArt
+		{
+			Preview = Hex(Sample(array2, side, 72)),
+			Tiles = Tiles(Sample(array2, side, size), size, 900),
+			Texture = TexturePacket(array2, side),
+			Mini = TexturePacket(pixels, 80)
+		};
 	}
 
 	private static bool TryImageUri(string url, out Uri uri)

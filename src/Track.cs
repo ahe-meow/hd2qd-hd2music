@@ -17,6 +17,9 @@ public sealed class Track
 	/// <summary>Non-empty for local-library tracks: the file path handed to the decoder.</summary>
 	public string LocalPath = "";
 
+	/// <summary>Embedded cover bytes of a local track, decoded by CoverService.LoadBytes.</summary>
+	public byte[] CoverBytes = new byte[0];
+
 	/// <summary>Populated only for radio programs: publish time in milliseconds since epoch.</summary>
 	public long PublishTime;
 

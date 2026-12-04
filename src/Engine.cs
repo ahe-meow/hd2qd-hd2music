@@ -501,6 +501,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return null;
 		}
 		string key = url + "|" + size + "|" + (thumbnail ? "t" : "f");
+		string ffmpeg = FfmpegPath;
+		return GetArtCore(key, delegate { return CoverService.Load(url, ffmpeg, size, thumbnail); }, thumbnail ? 2 : 7);
+	}
+
+	/// <summary>Local embedded covers get their own cache key so they can never collide with an
+	/// URL, and reuse the same decode/cache pipeline as a downloaded image.</summary>
+	private CoverArt GetLocalArt(Track track, int size, bool thumbnail)
+	{
+		if (track == null || track.CoverBytes == null || track.CoverBytes.Length == 0)
+		{
+			return null;
+		}
+		string key = "local|" + track.Id + "|" + size + "|" + (thumbnail ? "t" : "f");
+		return GetArtCore(key, delegate { return CoverService.LoadBytes(track.CoverBytes, size, thumbnail); }, thumbnail ? 2 : 7);
+	}
+
+	private CoverArt GetArtCore(string key, Func<CoverArt> load, int maxParallel)
+	{
 		lock (_lock)
 		{
 			if (_artResults.TryGetValue(key, out var value))
@@ -525,19 +543,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_artTasks.Remove(key);
 				return value;
 			}
-			int num = (thumbnail ? 2 : 7);
-			if (_artRunning >= num)
+			if (_artRunning >= maxParallel)
 			{
 				return null;
 			}
 			_artRunning++;
-			string ffmpeg = FfmpegPath;
 			_artTasks[key] = Task.Run(delegate
 			{
 				CoverArt coverArt;
 				try
 				{
-					coverArt = CoverService.Load(url, ffmpeg, size, thumbnail);
+					coverArt = load();
 				}
 				catch
 				{
@@ -581,27 +597,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 			}
 		}
+		Track current;
 		string text;
 		List<Playlist> list;
 		List<Playlist> list2;
 		HashSet<string> hashSet;
 		lock (_lock)
 		{
-			Track track = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index] : null);
-			text = ((track == null) ? "" : track.CoverUrl);
+			current = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index] : null);
+			text = ((current == null) ? "" : current.CoverUrl);
 			list = new List<Playlist>(_recommended);
 			list2 = new List<Playlist>(_lists);
 			hashSet = new HashSet<string>(_visibleLists);
-			if (_coverUrl != (text ?? ""))
+			// An embedded cover has no URL: key the cache reset on the track id instead so
+			// moving between two local files cannot leave the previous cover's keys in place.
+			string identity = string.IsNullOrEmpty(text)
+				? ((current != null && current.CoverBytes != null && current.CoverBytes.Length > 0)
+					? "local|" + current.Id : "")
+				: text;
+			if (_coverUrl != (identity ?? ""))
 			{
-				_coverUrl = text ?? "";
+				_coverUrl = identity ?? "";
 				_coverPreviewKey = "";
 				_coverTextureKey = "";
 				_miniKey = "";
 				_roomCoverKey = "";
 			}
 		}
-		CoverArt art = GetArt(text, 160, thumbnail: false);
+		CoverArt art = GetLocalArt(current, 160, thumbnail: false);
+		if (art == null)
+		{
+			art = GetArt(text, 160, thumbnail: false);
+		}
 		if ((art != null && !string.IsNullOrEmpty(art.Tiles)) || (art != null && art.Texture.Length != 0))
 		{
 			string text2 = TextureKey(art.Texture);
@@ -639,9 +666,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			roomRole = _room.Role;
 		}
-		if (!string.IsNullOrEmpty(roomRole) && !string.IsNullOrEmpty(text))
+		if (!string.IsNullOrEmpty(roomRole)
+			&& (!string.IsNullOrEmpty(text)
+				|| (current != null && current.CoverBytes != null && current.CoverBytes.Length > 0)))
 		{
-			CoverArt roomArt = GetArt(text, 160, thumbnail: true);
+			CoverArt roomArt = GetLocalArt(current, 160, thumbnail: true);
+			if (roomArt == null)
+			{
+				roomArt = GetArt(text, 160, thumbnail: true);
+			}
 			if (roomArt != null && roomArt.Texture.Length >= 64)
 			{
 				string roomKey = TextureKey(roomArt.Texture);
@@ -1299,11 +1332,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		string title = Path.GetFileNameWithoutExtension(path);
 		string artist = Path.GetFileName(Path.GetDirectoryName(path)) ?? "";
-		ReadLocalTags(path, ref title, ref artist);
+		ReadLocalTags(path, ref title, ref artist);   // ID3v1 fallback when there is no ID3v2 tag
+		LocalMetadata meta = LocalMetadata.Read(path);
+		if (!string.IsNullOrEmpty(meta.Title)) title = meta.Title;
+		if (!string.IsNullOrEmpty(meta.Artist)) artist = meta.Artist;
+		string album = string.IsNullOrEmpty(meta.Album)
+			? (Path.GetFileName(Path.GetDirectoryName(path)) ?? "") : meta.Album;
 		found.Add(new LocalTrack
 		{
 			Id = LocalKey(path), Path = path, Title = RoomHex.Text(title, 96),
-			Artist = RoomHex.Text(artist, 64), Album = RoomHex.Text(Path.GetFileName(Path.GetDirectoryName(path)) ?? "", 64)
+			Artist = RoomHex.Text(artist, 64), Album = RoomHex.Text(album, 64),
+			Duration = meta.Duration, Cover = meta.Cover ?? new byte[0]
 		});
 	}
 
@@ -1444,6 +1483,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	void LoadLocalIndex()
 	{
+		bool upgraded = false;
 		try
 		{
 			Dictionary<string, object> saved = Util.Parse<Dictionary<string, object>>(Util.ReadText(LocalIndexFile));
@@ -1463,24 +1503,58 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						continue;
 					}
 					string path = Util.Str(item, "path");
-					if (!File.Exists(path))
+					if (string.IsNullOrEmpty(path) || !File.Exists(path))
 					{
 						continue;
 					}
-					// Old rows have no "cover"; the field initializer keeps them empty. Task 5
-					// upgrades metadata and fills Cover from LocalMetadata on load.
-					_localTracks.Add(new LocalTrack
+					// Saved v2 cover bytes must be decoded back; otherwise the next save would
+					// silently drop the cover of every already-indexed local file.
+					LocalTrack track = new LocalTrack
 					{
 						Id = Util.Str(item, "id"), Path = path, Title = Util.Str(item, "title"),
 						Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
-						Duration = Util.Double(item, "duration")
-					});
+						Duration = Util.Double(item, "duration"), Cover = DecodeCover(Util.Str(item, "cover"))
+					};
+					// Old rows carry a filename title, a zero duration and no cover. Re-parse them
+					// on load so users see tags without having to click 扫描, then persist the upgrade.
+					if (track.Duration <= 0 || track.Cover.Length == 0)
+					{
+						LocalMetadata meta = LocalMetadata.Read(path);
+						if (!string.IsNullOrEmpty(meta.Title)) track.Title = RoomHex.Text(meta.Title, 96);
+						if (!string.IsNullOrEmpty(meta.Artist)) track.Artist = RoomHex.Text(meta.Artist, 64);
+						if (!string.IsNullOrEmpty(meta.Album)) track.Album = RoomHex.Text(meta.Album, 64);
+						if (meta.Duration > 0) track.Duration = meta.Duration;
+						if (track.Cover.Length == 0 && meta.Cover.Length > 0) track.Cover = meta.Cover;
+						upgraded = true;
+					}
+					_localTracks.Add(track);
 				}
 				_localReady = _localTracks.Count > 0;
 			}
 		}
 		catch
 		{
+		}
+		if (upgraded)
+		{
+			SaveLocalIndex();
+		}
+	}
+
+	static byte[] DecodeCover(string value)
+	{
+		if (string.IsNullOrEmpty(value))
+		{
+			return new byte[0];
+		}
+		try
+		{
+			byte[] bytes = Convert.FromBase64String(value);
+			return bytes.Length <= 512 * 1024 ? bytes : new byte[0];
+		}
+		catch
+		{
+			return new byte[0];
 		}
 	}
 
@@ -1538,7 +1612,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_queueTracks.Add(new Track
 				{
 					Id = item.Id, Title = item.Title, Artist = item.Artist, Album = item.Album,
-					Duration = item.Duration, LocalPath = item.Path
+					Duration = item.Duration, LocalPath = item.Path, CoverBytes = item.Cover ?? new byte[0]
 				});
 			}
 			_index = Math.Max(0, all.ToList().FindIndex(x => x.Id == id));
