@@ -3370,8 +3370,11 @@ namespace Hd2Qd.HD2Music
                 ? I18n.Text("筛选：") + state.QueueMatchCount + I18n.Text(" 首")
                 : "";
             _queueClear.Visibility = filtering ? Visibility.Visible : Visibility.Collapsed;
+            // The match/empty labels are composed with I18n.Text, so their values are not keys
+            // I18n.Apply can re-translate. Include the language in the signature so a switch
+            // rebuilds them; otherwise the early-return freezes them in the first language.
             string signature = state.Count + ":" + state.Index + ":" + state.QueueRevision
-                + ":" + state.QueueQuery + ":" + state.QueueMatchCount;
+                + ":" + state.QueueQuery + ":" + state.QueueMatchCount + ":" + I18n.CurrentLang;
             if (signature == _queueSignature)
             {
                 return;

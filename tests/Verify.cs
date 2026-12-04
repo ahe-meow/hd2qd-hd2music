@@ -1244,7 +1244,22 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!File.ReadAllText(path).Contains("\"筛选：\""))
                 { Fail("queue filter feedback: " + lang + " lacks the match-count key 筛选："); return; }
             }
-            Pass("queue filter feedback: snapshot carries the filter and the view renders filtered rows with a bilingual match count");
+
+            // The match/empty labels are composed with I18n.Text, so their rendered values are
+            // not keys I18n.Apply can re-translate. RefreshQueue's early-return signature must
+            // therefore include I18n.CurrentLang, or switching language freezes both labels in
+            // the language of the first render (AGENTS.md §1). Guard the exact signature build
+            // rather than a loose token so a stray mention elsewhere cannot satisfy the check.
+            int buildAt = source.IndexOf("string signature = state.Count");
+            int earlyAt = buildAt < 0 ? -1 : source.IndexOf("if (signature == _queueSignature)", buildAt);
+            string signatureExpr = buildAt < 0 || earlyAt < 0
+                ? "" : source.Substring(buildAt, earlyAt - buildAt);
+            if (!signatureExpr.Contains("I18n.CurrentLang"))
+            {
+                Fail("queue filter feedback: _queueSignature omits I18n.CurrentLang, so filter labels freeze on language switch");
+                return;
+            }
+            Pass("queue filter feedback: snapshot carries the filter, the view renders filtered rows with a bilingual match count, and the queue signature recomposes labels on language switch");
         }
 
         /// <summary>A click on one row of a browsed playlist means "append this song to what is
