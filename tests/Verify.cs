@@ -187,6 +187,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUiProtocolAndQueue(asm);
             CheckBrowserBrowseRows(asm);
             CheckLocalBrowserCommands(asm);
+            try { CheckLocalFavorites(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local favorites threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
             CheckSpatial(asm);
@@ -1326,6 +1332,157 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("local_music folder/next/page commands drive the engine");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.3.9 local favorites: the helper keeps an offline id/title/artist file, F7
+        /// browses only those rows, and a favorite whose file left the index stays listed but is
+        /// flagged unavailable. Both game files must carry the rows (F7 reads ncm_browser.txt).</summary>
+        static void CheckLocalFavorites(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = engineType.GetNestedType("LocalTrack", BindingFlags.NonPublic);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            FieldInfo modeField = engineType.GetField("_localMode", f);
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            if (command == null || publish == null || publishBrowser == null || trackType == null
+                || playerType == null || modeField == null || browserAt == null)
+            {
+                Fail("local favorites: engine seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-favorites-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string favoritesFile = Path.Combine(root, "ncm_local_favorites.json");
+            string indexFile = Path.Combine(root, "ncm_local_index.json");
+            string stateFile = Path.Combine(root, "ncm_state.txt");
+            string browserFile = Path.Combine(root, "ncm_browser.txt");
+            string a = new string('a', 24), b = new string('b', 24);
+            string pathA = Path.Combine(root, "a.mp3"), pathB = Path.Combine(root, "b.mp3");
+            File.WriteAllText(pathA, new string('x', 256));
+            File.WriteAllText(pathB, new string('x', 256));
+            var serializer = new JavaScriptSerializer();
+            File.WriteAllText(indexFile, serializer.Serialize(new Dictionary<string, object>
+            {
+                { "version", 2 },
+                { "tracks", new[]
+                    {
+                        new Dictionary<string, object> { { "id", a }, { "path", pathA }, { "title", "曲甲" }, { "artist", "甲" }, { "album", "专辑甲" }, { "duration", 1.0 } },
+                        new Dictionary<string, object> { { "id", b }, { "path", pathB }, { "title", "曲乙" }, { "artist", "乙" }, { "album", "专辑乙" }, { "duration", 1.0 } }
+                    }
+                }
+            }));
+            Action<object> pointAtRoot = e =>
+            {
+                engineType.GetField("Root").SetValue(e, root);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(e, player);
+            };
+            Func<object, string[]> publishBoth = e =>
+            {
+                browserAt.SetValue(e, DateTime.MinValue);   // PublishBrowser has a 250 ms debounce
+                publish.Invoke(e, null);
+                publishBrowser.Invoke(e, null);
+                return new[]
+                {
+                    File.Exists(stateFile) ? File.ReadAllText(stateFile) : "",
+                    File.Exists(browserFile) ? File.ReadAllText(browserFile) : ""
+                };
+            };
+            Func<Dictionary<string, object>> favorites = () => File.Exists(favoritesFile)
+                ? (Dictionary<string, object>)serializer.DeserializeObject(File.ReadAllText(favoritesFile)) : null;
+            Func<Dictionary<string, object>, Dictionary<string, object>> tracksOf = body =>
+                body != null && body.ContainsKey("tracks") ? (Dictionary<string, object>)body["tracks"] : null;
+            pointAtRoot(engine);
+            try
+            {
+                command.Invoke(engine, new object[] { "local_music load", 0.0 });
+                command.Invoke(engine, new object[] { "local_music favorite " + a, 0.0 });
+                Dictionary<string, object> saved = favorites();
+                Dictionary<string, object> savedTracks = tracksOf(saved);
+                Dictionary<string, object> entry = savedTracks != null && savedTracks.ContainsKey(a)
+                    ? (Dictionary<string, object>)savedTracks[a] : null;
+                if (saved == null || !Convert.ToInt32(saved["version"], CultureInfo.InvariantCulture).Equals(1)
+                    || entry == null || !"曲甲".Equals(entry["title"]) || !"甲".Equals(entry["artist"])
+                    || savedTracks.ContainsKey(b))
+                {
+                    Fail("local favorites: favorite <id> did not persist one 24-hex id with title/artist to ncm_local_favorites.json");
+                    return;
+                }
+
+                command.Invoke(engine, new object[] { "local_music browse favorites", 0.0 });
+                if (!"favorites".Equals(modeField.GetValue(engine)))
+                {
+                    Fail("local favorites: local_music browse favorites did not select favorites mode");
+                    return;
+                }
+                string[] files = publishBoth(engine);
+                foreach (string body in files)
+                {
+                    if (!body.Contains("local_favorites=1") || !body.Contains("local_favorites_ready=1")
+                        || !body.Contains("local_favorite_row=" + a + "\t0")
+                        || body.Contains("local_favorite_row=" + b) || !body.Contains("local_row=" + a + "\t"))
+                    {
+                        Fail("local favorites: browse rows/flags are missing from a game file:\n" + body);
+                        return;
+                    }
+                }
+
+                // A fresh engine has to pick the favorites up from disk, not from this instance.
+                object reopened = engineOf(asm);
+                pointAtRoot(reopened);
+                command.Invoke(reopened, new object[] { "local_music load", 0.0 });
+                command.Invoke(reopened, new object[] { "local_music browse favorites", 0.0 });
+                files = publishBoth(reopened);
+                foreach (string body in files)
+                {
+                    if (!body.Contains("local_favorite_row=" + a + "\t0"))
+                    {
+                        Fail("local favorites: a reloaded engine lost the persisted favorite:\n" + body);
+                        return;
+                    }
+                }
+
+                // Rescan dropped a.mp3: the favorite stays in the file and is flagged unavailable.
+                File.Delete(pathA);
+                var rows = (System.Collections.IList)engineType.GetField("_localTracks", f).GetValue(reopened);
+                for (int i = rows.Count - 1; i >= 0; i--)
+                    if (a.Equals(rows[i].GetType().GetField("Id").GetValue(rows[i]))) rows.RemoveAt(i);
+                files = publishBoth(reopened);
+                foreach (string body in files)
+                {
+                    if (!body.Contains("local_favorite_row=" + a + "\t1") || !body.Contains("local_row=" + a + "\t"))
+                    {
+                        Fail("local favorites: a favorite missing from the index was not listed as unavailable:\n" + body);
+                        return;
+                    }
+                }
+                if (tracksOf(favorites()) == null || !tracksOf(favorites()).ContainsKey(a))
+                {
+                    Fail("local favorites: a rescan pruned the persisted favorite instead of keeping it");
+                    return;
+                }
+
+                command.Invoke(reopened, new object[] { "local_music unfavorite " + a, 0.0 });
+                if (tracksOf(favorites()).ContainsKey(a)) { Fail("local favorites: unfavorite <id> did not remove the id"); return; }
+                files = publishBoth(reopened);
+                foreach (string body in files)
+                    if (body.Contains("local_favorite_row=" + a))
+                    {
+                        Fail("local favorites: an unfavorited id is still published:\n" + body);
+                        return;
+                    }
+                Pass("local favorites persist offline, browse favorites works, and unavailable favorites are flagged in ncm_state.txt and ncm_browser.txt");
             }
             finally
             {
