@@ -133,6 +133,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckAudioOutput(asm);
             CheckBrowseApi(asm);
             CheckBrowseState(asm);
+            CheckRadioSort(asm);
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
@@ -4274,6 +4275,41 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("browse state fields and commands present");
+        }
+
+        /// <summary>The engine owns the full episode load and the sort order; the UI only sends
+        /// intent and reads the snapshot. Check the source for the exact interfaces both halves
+        /// of the feature agree on.</summary>
+        static void CheckRadioSort(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                // Verify.exe may be launched from tests\bin\Release\net48 instead of the repo root
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            var source = new Dictionary<string, string>();
+            foreach (string name in new[] { "Track.cs", "NeteaseClient.cs", "Engine.cs", "UiState.cs" })
+            {
+                string path = Path.Combine(root, "src", name);
+                if (!File.Exists(path)) { Fail("radio sort: src/" + name + " not found"); return; }
+                source[name] = File.ReadAllText(path);
+            }
+            if (!source["Track.cs"].Contains("public long PublishTime;"))
+            { Fail("radio sort: Track.PublishTime is missing"); return; }
+            if (!source["NeteaseClient.cs"].Contains("publishTime"))
+            { Fail("radio sort: RadioPrograms does not retain publishTime"); return; }
+            foreach (string marker in new[] { "PodcastMaxPages = 50", "PodcastMaxTracks = 1000", "SetPodcastSort(string key)", "SortPodcastTracks()" })
+            {
+                if (!source["Engine.cs"].Contains(marker)) { Fail("radio sort: Engine.cs lacks " + marker); return; }
+            }
+            foreach (string marker in new[] { "public string PodcastSortKey", "public bool PodcastSortDesc" })
+            {
+                if (!source["UiState.cs"].Contains(marker)) { Fail("radio sort: UiState.cs lacks " + marker); return; }
+            }
+            Pass("radio sort: full-load bounds, PublishTime, sort command and snapshot fields present");
         }
 
         /// <summary>The mod pages the radio and episode lists itself; it needs the next offset,

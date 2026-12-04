@@ -641,6 +641,7 @@ public sealed class NeteaseClient
 			{
 				track.Title = Util.Clean(Util.Str(dictionary2, "name")) ?? track.Title;
 				track.CoverUrl = Util.Str(dictionary2, "coverUrl") ?? track.CoverUrl;
+				track.PublishTime = Util.Long(dictionary2, "publishTime", 0L);
 				Dictionary<string, object> dictionary4 = Util.Obj(dictionary2.ContainsKey("dj") ? dictionary2["dj"] : null);
 				if (dictionary4 != null)
 				{

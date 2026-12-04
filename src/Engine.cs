@@ -315,6 +315,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private readonly List<Track> _podcastTracks = new List<Track>();
 
+	/// <summary>The whole episode list is loaded up front; these bound a broken or endless API.</summary>
+	private const int PodcastMaxPages = 50;
+	private const int PodcastMaxTracks = 1000;
+
 	private readonly List<RadioChannel> _radios = new List<RadioChannel>();
 
 	private readonly List<LyricLine> _lyricsRows = new List<LyricLine>();
@@ -361,6 +365,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _podcastFilter = "";
 
 	private int _podcastFilterSerial;
+
+	private string _podcastSortKey = "time";
+
+	private bool _podcastSortDesc = true;
 
 	private string _recommendState = "";
 
@@ -2975,6 +2983,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				PodcastState = _podcastState,
 				RadioMore = _radioMore,
 				PodcastMore = _podcastMore,
+				PodcastSortKey = _podcastSortKey,
+				PodcastSortDesc = _podcastSortDesc,
 				RadioOffset = _radioOffset,
 				PodcastOffset = _podcastOffset,
 				RecommendState = _recommendState,
@@ -4088,6 +4098,44 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		PostPodcast(cookies);
 	}
 
+	/// <summary>Sort the loaded episodes in place; the caller holds _lock and there is no refetch.</summary>
+	private void SortPodcastTracks()
+	{
+		_podcastTracks.Sort(delegate (Track a, Track b)
+		{
+			int result = string.Equals(_podcastSortKey, "title", StringComparison.Ordinal)
+				? StringComparer.CurrentCultureIgnoreCase.Compare(a.Title ?? "", b.Title ?? "")
+				: a.PublishTime.CompareTo(b.PublishTime);
+			if (result == 0) result = string.Compare(a.Id ?? "", b.Id ?? "", StringComparison.Ordinal);
+			return _podcastSortDesc ? -result : result;
+		});
+	}
+
+	/// <summary>Same key toggles direction; a different key starts at its natural order
+	/// (time descending, title ascending). An unknown key resets to the default.</summary>
+	public void SetPodcastSort(string key)
+	{
+		lock (_lock)
+		{
+			if (string.Equals(key, "time", StringComparison.Ordinal))
+			{
+				if (string.Equals(_podcastSortKey, "time", StringComparison.Ordinal)) _podcastSortDesc = !_podcastSortDesc;
+				else { _podcastSortKey = "time"; _podcastSortDesc = true; }
+			}
+			else if (string.Equals(key, "title", StringComparison.Ordinal))
+			{
+				if (string.Equals(_podcastSortKey, "title", StringComparison.Ordinal)) _podcastSortDesc = !_podcastSortDesc;
+				else { _podcastSortKey = "title"; _podcastSortDesc = false; }
+			}
+			else
+			{
+				_podcastSortKey = "time";
+				_podcastSortDesc = true;
+			}
+			SortPodcastTracks();
+		}
+	}
+
 	void PostPodcast(Dictionary<string, string> cookies)
 	{
 		string channelId;
@@ -4104,16 +4152,52 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				BrowsePage<Track> page = Api.RadioPrograms(channelId, cookies, 0);
+				int at = 0;
+				int pages = 0;
+				bool truncated = false;
+				var accumulated = new List<Track>();
+				while (true)
+				{
+					if (pages >= PodcastMaxPages || accumulated.Count >= PodcastMaxTracks)
+					{
+						truncated = true;
+						break;
+					}
+					BrowsePage<Track> page = Api.RadioPrograms(channelId, cookies, at);
+					pages++;
+					int before = at;
+					at = page.Offset;
+					lock (_lock)
+					{
+						if (_podcastSerial != serial || _podcastChannel != channelId) return;
+					}
+					foreach (Track row in page.Rows)
+					{
+						if (accumulated.Count >= PodcastMaxTracks)
+						{
+							truncated = true;
+							break;
+						}
+						accumulated.Add(row);
+					}
+					lock (_lock)
+					{
+						if (_podcastSerial != serial || _podcastChannel != channelId) return;
+						_podcastTracks.Clear();
+						_podcastTracks.AddRange(accumulated);
+						_podcastState = "loading";
+					}
+					if (!page.More || at <= before) break;
+				}
 				lock (_lock)
 				{
 					if (_podcastSerial == serial && _podcastChannel == channelId)
 					{
-						_podcastTracks.Clear();
-						_podcastTracks.AddRange(page.Rows);
-						_podcastOffset = page.Offset;
-						_podcastMore = page.More ? "ready" : "end";
+						SortPodcastTracks();
+						_podcastOffset = at;
 						_podcastState = "ready";
+						_podcastMore = "end";
+						if (truncated) _notice = I18n.Text("节目仅显示前 1000 期");
 					}
 				}
 			}
@@ -4138,67 +4222,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
-	/// <summary>Append the next page of episodes. With a filter set the pages are read until one
-	/// holds a matching title, so the game's own filter never lands on an empty screen.</summary>
+	/// <summary>Kept for existing F7/protocol callers. PostPodcast already loads the whole list,
+	/// so "more" has nothing left to fetch.</summary>
 	public void PodcastMore(string channel, string offset)
 	{
-		string channelId;
-		string keyword;
-		int at;
-		lock (_lock)
-		{
-			if (!string.IsNullOrEmpty(channel) && !string.Equals(channel, _podcastChannel, StringComparison.Ordinal))
-			{
-				return;
-			}
-			if (!string.IsNullOrEmpty(offset) && !string.Equals(offset, _podcastOffset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
-			{
-				return;
-			}
-			if (_podcastMore != "ready" && _podcastMore != "error")
-			{
-				return;
-			}
-			channelId = _podcastChannel;
-			keyword = _podcastFilter;
-			at = _podcastOffset;
-			_podcastMore = "loading";
-		}
-		if (string.IsNullOrEmpty(channelId))
-		{
-			return;
-		}
-		Dictionary<string, string> cookies = Api.Session.Cookies;
-		Post(delegate
-		{
-			try
-			{
-				BrowsePage<Track> page = string.IsNullOrEmpty(keyword)
-					? Api.RadioPrograms(channelId, cookies, at)
-					: Api.SearchProgramPages(channelId, cookies, at, keyword);
-				lock (_lock)
-				{
-					if (!string.Equals(_podcastChannel, channelId, StringComparison.Ordinal) || _podcastOffset != at)
-					{
-						return;
-					}
-					_podcastTracks.AddRange(page.Rows);
-					_podcastOffset = page.Offset;
-					_podcastMore = page.More && page.Offset > at ? "ready" : "end";
-				}
-			}
-			catch (Exception ex)
-			{
-				lock (_lock)
-				{
-					if (string.Equals(_podcastChannel, channelId, StringComparison.Ordinal) && _podcastOffset == at)
-					{
-						_podcastMore = "error";
-					}
-					_notice = "加载更多节目失败：" + ex.Message;
-				}
-			}
-		});
+		return;
 	}
 
 	public void RadioPlay(RadioChannel channel)

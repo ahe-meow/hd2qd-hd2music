@@ -86,6 +86,11 @@ public sealed class UiState
 
 	public string PodcastMore = "";
 
+	/// <summary>Sort intent owned by Engine; the episodes list is rendered from its snapshot.</summary>
+	public string PodcastSortKey = "time";
+
+	public bool PodcastSortDesc = true;
+
 	public int RadioOffset;
 
 	public int PodcastOffset;
