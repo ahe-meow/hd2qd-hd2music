@@ -128,6 +128,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckFmStation(asm);
             CheckPlaylistBrowse(asm);
             CheckDataHub(asm);
+            Check139HandshakePayload(asm);
             CheckFfmpeg(asm);
             CheckEnvProxy(asm);
             CheckFfmpegProxy(asm);
@@ -933,6 +934,140 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(fixture137, true); } catch { }
             }
             Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, six shipping versions labelled, imported unlocks restorable, delivered only when the helper is absent, and counted as liveness until the mod beats back");
+        }
+
+        /// <summary>1.3.9 ships a new session and a new unlock header. Without a pinned row the
+        /// plugin treats it as an unknown build and the user has to import the release ZIP by
+        /// hand. Check the exact constants verified against the delivered payload, then drive
+        /// the real Tick()/FindMedia()/Deliver() path with a deterministic synthetic stream so
+        /// no 232 KB binary from the ZIP has to live in the repo.</summary>
+        static void Check139HandshakePayload(Assembly asm)
+        {
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            FieldInfo rowsField = hub.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static);
+            Array rows = rowsField?.GetValue(null) as Array;
+            if (rows == null)
+            {
+                Fail("DataHub.Known is missing");
+                return;
+            }
+            const string session = "2c4ca020b6b724917e873fe8";
+            object row139 = null;
+            foreach (object row in rows)
+            {
+                if (Same((string)row.GetType().GetField("Session").GetValue(row), session))
+                {
+                    row139 = row;
+                    break;
+                }
+            }
+            if (row139 == null)
+            {
+                Fail("DataHub does not pin the 1.3.9 handshake payload");
+                return;
+            }
+            Type payload = row139.GetType();
+            string version = (string)payload.GetField("Version").GetValue(row139);
+            long size = (long)payload.GetField("Size").GetValue(row139);
+            string digest = (string)payload.GetField("Digest").GetValue(row139);
+            byte[] unlock = payload.GetField("Unlock").GetValue(row139) as byte[];
+            string unlocked = (string)payload.GetField("UnlockedDigest").GetValue(row139);
+            Func<byte[], string> hex = bytes => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+            if (version != "1.3.9" || size != 232599L
+                || !Same(digest, "5e84c44513d2471e856bb69378b19673827cdd44780ced808c38364f55c916b4")
+                || unlock == null || unlock.Length != 32
+                || !Same(hex(unlock), "a77a3fc091af46a6df2ff25028fd065f46b4e68c0a7861ba8f8dbac76e053a8c")
+                || !Same(unlocked, "cadd8f640a3910f8a8eb5c2c93bb48b3c2b53528371fcd49f85e25718255afb1"))
+            {
+                Fail("DataHub's 1.3.9 payload row does not match the verified constants");
+                return;
+            }
+            int older = 0;
+            foreach (object row in rows)
+            {
+                string v = (string)row.GetType().GetField("Version")?.GetValue(row);
+                if (v == "1.2.6" || v == "1.2.7" || v == "1.2.9" || v == "1.3.0" || v == "1.3.5")
+                {
+                    older++;
+                }
+            }
+            if (older != 5)
+            {
+                Fail("pinning 1.3.9 dropped an older payload row");
+                return;
+            }
+            // The real .stream is only available inside the release ZIP. Retarget this row's
+            // two digests at a synthetic stream of the pinned size for the delivery check,
+            // then put the pinned constants back so the rest of the run sees the real pin.
+            FieldInfo digestField = payload.GetField("Digest");
+            FieldInfo unlockedField = payload.GetField("UnlockedDigest");
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-verify-139-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    byte[] stream = new byte[size];
+                    for (int i = 0; i < stream.Length; i++)
+                    {
+                        stream[i] = (byte)(i * 31 + 7);
+                    }
+                    digestField.SetValue(row139, hex(sha.ComputeHash(stream)));
+                    byte[] unlockedStream = (byte[])stream.Clone();
+                    Buffer.BlockCopy(unlock, 0, unlockedStream, 8, unlock.Length);
+                    unlockedField.SetValue(row139, hex(sha.ComputeHash(unlockedStream)));
+                    File.WriteAllBytes(Path.Combine(root, "hd2_music_stream.bin"), stream);
+                }
+                string request = session + ":" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + ":table: 0x1\n";
+                File.WriteAllText(Path.Combine(root, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object live = hub.GetConstructor(new[] { typeof(string), typeof(Func<int>) })
+                    .Invoke(new object[] { root, (Func<int>)(() => 0) });
+                hub.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance).Invoke(live, null);
+                string data = Path.Combine(root, "hd2_music_data.dat");
+                if (!File.Exists(data))
+                {
+                    Fail("1.3.9 handshake produced no data.dat");
+                    return;
+                }
+                byte[] delivered = File.ReadAllBytes(data);
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    if (delivered.Length != size
+                        || !Same(hex(sha.ComputeHash(delivered)), (string)unlockedField.GetValue(row139)))
+                    {
+                        Fail("1.3.9 data.dat was not the stream with its unlock header rewritten");
+                        return;
+                    }
+                }
+                for (int i = 0; i < unlock.Length; i++)
+                {
+                    if (delivered[8 + i] != unlock[i])
+                    {
+                        Fail("1.3.9 unlock header was not written at offset 8");
+                        return;
+                    }
+                }
+                if (File.ReadAllText(Path.Combine(root, "hd2_music_ready.dat"), Encoding.ASCII) != request
+                    || (string)hub.GetProperty("ModVersion").GetValue(live) != "1.3.9"
+                    || !(bool)hub.GetProperty("Handshaked").GetValue(live))
+                {
+                    Fail("1.3.9 handshake did not echo, label or mark itself as handed over");
+                    return;
+                }
+            }
+            finally
+            {
+                digestField.SetValue(row139, digest);
+                unlockedField.SetValue(row139, unlocked);
+                try
+                {
+                    Directory.Delete(root, true);
+                }
+                catch
+                {
+                }
+            }
+            Pass("1.3.9 handshake pinned by session, size, digest and unlock header, delivered from cache with the header rewritten");
         }
 
         static object engineOf(Assembly asm)
