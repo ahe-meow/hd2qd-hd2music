@@ -200,6 +200,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckQueueOrder(asm);
             CheckPaging(asm);
             CheckSearchPaging(asm);
+            CheckPlaylistAppend(asm);
             CheckTab(asm, engineOf(asm));
             CheckPcWorkbenchComponents(asm);
             CheckInputBinding(asm);
@@ -1180,6 +1181,92 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("ui_protocol=2, ncm_browser.txt ui_rev and queue filtering present");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>A click on one row of a browsed playlist means "append this song to what is
+        /// already playing". Replacing the queue with the browsed list threw away the listener's
+        /// current queue on a single row click; only the 全部播放 path may do that.</summary>
+        static void CheckPlaylistAppend(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo playTrack = engineType.GetMethod("PlayPreviewTrack");
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo preview = engineType.GetField("_previewTracks", f);
+            FieldInfo listId = engineType.GetField("_currentListId", f);
+            FieldInfo trackFirst = engineType.GetField("_trackFirst", f);
+            FieldInfo revision = engineType.GetField("_queueRevision", f);
+            if (playTrack == null || queue == null || preview == null || listId == null
+                || trackFirst == null || revision == null || trackType == null || playerType == null)
+            {
+                Fail("Engine.PlayPreviewTrack append seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-append-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            // StartPlay dereferences Player and asks the network for an online track's stream.
+            // Attach a player and give every row a local path so neither happens in this check.
+            engineType.GetField("Root").SetValue(engine, root);
+            object player = Activator.CreateInstance(playerType,
+                Path.Combine(root, "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+            engineType.GetField("Player").SetValue(engine, player);
+            Func<string, object> song = id =>
+            {
+                object t = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(t, id);
+                trackType.GetField("Title").SetValue(t, "song " + id);
+                trackType.GetField("Artist").SetValue(t, "artist");
+                trackType.GetField("LocalPath").SetValue(t, Path.Combine(root, id + ".mp3"));
+                return t;
+            };
+            try
+            {
+                var queued = (System.Collections.IList)queue.GetValue(engine);
+                queued.Add(song("keep-1"));
+                queued.Add(song("keep-2"));
+                var browsed = (System.Collections.IList)preview.GetValue(engine);
+                browsed.Add(song("browse-1"));
+                browsed.Add(song("browse-2"));
+                listId.SetValue(engine, "keep-list");
+                trackFirst.SetValue(engine, 7);
+                int before = (int)revision.GetValue(engine);
+                playTrack.Invoke(engine, new object[] { song("clicked") });
+
+                var after = (System.Collections.IList)queue.GetValue(engine);
+                string ids = string.Join(",", after.Cast<object>()
+                    .Select(t => (string)trackType.GetField("Id").GetValue(t)));
+                if (after.Count != 3 || ids != "keep-1,keep-2,clicked")
+                {
+                    Fail("a playlist row click must append only that song to the current queue, got " + ids);
+                    return;
+                }
+                string nowId = (string)listId.GetValue(engine);
+                int nowFirst = (int)trackFirst.GetValue(engine);
+                int nowRevision = (int)revision.GetValue(engine);
+                if (nowId != "keep-list" || nowFirst != 7)
+                {
+                    Fail("a playlist row click rewrote the current list id/track first: " + nowId + "/" + nowFirst);
+                    return;
+                }
+                if (nowRevision <= before)
+                {
+                    Fail("a playlist row click did not bump _queueRevision");
+                    return;
+                }
+                Pass("a playlist row click appends just that song and leaves the current list untouched");
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("playlist append check threw " + inner.GetType().Name + ": " + inner.Message);
             }
             finally
             {

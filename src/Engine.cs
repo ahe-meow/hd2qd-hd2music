@@ -3547,8 +3547,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		StartPlay(0);
 	}
 
-	/// <summary>Play a song from the playlist being browsed, with the rest of that list
-	/// queued after it. Clicking a row in a playlist means "play this song".</summary>
+	/// <summary>Append the clicked playlist row to the queue that is already playing and start it.
+	/// A single row click must not throw away the listener's queue; only 全部播放 (PlayPreview)
+	/// replaces the whole queue with the browsed list.</summary>
 	public void PlayPreviewTrack(Track track)
 	{
 		if (track == null)
@@ -3558,24 +3559,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		int at;
 		lock (_lock)
 		{
-			List<Track> copy = new List<Track>(_previewTracks);
-			at = copy.FindIndex(t => string.Equals(t.Id, track.Id, StringComparison.Ordinal));
-			if (at < 0)
-			{
-				copy.Clear();
-				copy.Add(track);
-				at = 0;
-			}
-			_queueTracks.Clear();
-			_queueTracks.AddRange(copy);
+			at = _queueTracks.Count;
+			_queueTracks.Add(track);
 			_queueRevision++;
-			_currentList = _previewName;
-			_currentListId = _previewId;
-			_trackFirst = Math.Max(1, at + 1);
-			_index = -1;
-			_priorityNext = null;
-			_state = "idle";
-			_notice = "";
 		}
 		StartPlay(at);
 	}
