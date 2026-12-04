@@ -27,8 +27,12 @@ internal sealed class LocalMetadata
     internal const int MaxCoverBytes = 262144;
     private const int HeadScanBytes = 512 * 1024;
     private const int TailScanBytes = 256 * 1024;
+    /// <summary>A moov with a large ILST is read directly; its header can sit between the head and
+    /// tail windows in files whose mdat is followed by a long free/moov tail.</summary>
+    private const int MaxMoovBytes = 4 * 1024 * 1024;
 
     private static readonly byte[] MvhdId = Encoding.ASCII.GetBytes("mvhd");
+    private static readonly byte[] MoovId = Encoding.ASCII.GetBytes("moov");
     private static readonly byte[] IlstId = Encoding.ASCII.GetBytes("ilst");
     private static readonly byte[] DataId = Encoding.ASCII.GetBytes("data");
     private static readonly byte[] CovrId = Encoding.ASCII.GetBytes("covr");
@@ -39,9 +43,9 @@ internal sealed class LocalMetadata
     private static readonly byte[] PngMagic = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
     private static readonly byte[] RiffMagic = Encoding.ASCII.GetBytes("RIFF");
     private static readonly byte[] WebpMagic = Encoding.ASCII.GetBytes("WEBP");
+    private static readonly byte[] FlacMagic = Encoding.ASCII.GetBytes("fLaC");
 
-    /// <summary>The moov atom of an m4a may sit at either end of the file; read only the windows a
-    /// tag can realistically occupy and merge whichever one carries the fields.</summary>
+    /// <summary>Read bounded windows plus the moov atom itself, so a long mdat cannot hide tags.</summary>
     public static LocalMetadata Read(string path)
     {
         var result = new LocalMetadata();
@@ -67,12 +71,62 @@ internal sealed class LocalMetadata
                     ReadSome(stream, tail, tailLength);
                     Merge(result, ReadBytes(tail));
                 }
+                if (!Matches(head, 0, FlacMagic) && LooksLikeMp4(head))
+                {
+                    byte[] moov = ReadMp4Moov(stream, length);
+                    if (moov != null)
+                    {
+                        Merge(result, ReadBytes(moov));
+                    }
+                }
             }
         }
         catch
         {
         }
         return result;
+    }
+
+    private static bool LooksLikeMp4(byte[] head)
+    {
+        if (head == null || head.Length < 12) return false;
+        return Matches(head, 4, Encoding.ASCII.GetBytes("ftyp"))
+            || Matches(head, 4, MoovId)
+            || Matches(head, 0, MoovId);
+    }
+
+    private static byte[] ReadMp4Moov(FileStream stream, long length)
+    {
+        long position = 0;
+        while (position + 8 <= length)
+        {
+            stream.Seek(position, SeekOrigin.Begin);
+            byte[] header = new byte[8];
+            if (ReadSome(stream, header, header.Length) < header.Length) return null;
+            long size = Be32(header, 0);
+            int headerLength = 8;
+            if (size == 1)
+            {
+                byte[] extended = new byte[8];
+                if (ReadSome(stream, extended, extended.Length) < extended.Length) return null;
+                size = (long)Be64(extended, 0);
+                headerLength = 16;
+            }
+            else if (size == 0)
+            {
+                size = length - position;
+            }
+            if (size < headerLength || position + size > length) return null;
+            if (Matches(header, 4, MoovId))
+            {
+                int take = (int)Math.Min(size, MaxMoovBytes);
+                byte[] moov = new byte[take];
+                stream.Seek(position, SeekOrigin.Begin);
+                return ReadSome(stream, moov, take) == take ? moov : null;
+            }
+            position += size;
+        }
+        return null;
     }
 
     public static LocalMetadata ReadBytes(byte[] file)
@@ -86,6 +140,10 @@ internal sealed class LocalMetadata
         {
             ParseId3(result, file);
         }
+        else if (Matches(file, 0, FlacMagic))
+        {
+            ParseFlac(result, file);
+        }
         else
         {
             ParseMp4(result, file);
@@ -93,7 +151,7 @@ internal sealed class LocalMetadata
         return result;
     }
 
-    private static void ReadSome(Stream stream, byte[] buffer, int count)
+    private static int ReadSome(Stream stream, byte[] buffer, int count)
     {
         int read = 0;
         while (read < count)
@@ -105,6 +163,7 @@ internal sealed class LocalMetadata
             }
             read += n;
         }
+        return read;
     }
 
     private static void Merge(LocalMetadata target, LocalMetadata source)
@@ -242,6 +301,84 @@ internal sealed class LocalMetadata
     }
 
     // --- MP4 (m4a) -----------------------------------------------------------------------
+
+    // --- FLAC -----------------------------------------------------------------------------
+
+    private static void ParseFlac(LocalMetadata meta, byte[] file)
+    {
+        if (file.Length < 8 || !Matches(file, 0, FlacMagic)) return;
+        int position = 4;
+        while (position + 4 <= file.Length)
+        {
+            int type = file[position] & 0x7F;
+            bool last = (file[position] & 0x80) != 0;
+            int length = (file[position + 1] << 16) | (file[position + 2] << 8) | file[position + 3];
+            int data = position + 4;
+            if (length < 0 || data + length > file.Length) return;
+            if (type == 0 && length >= 18)
+            {
+                ulong packed = Be64(file, data + 10);
+                int sampleRate = (int)((packed >> 44) & 0xFFFFF);
+                ulong samples = packed & 0xFFFFFFFFF;
+                if (sampleRate > 0 && samples > 0) meta.Duration = (double)samples / sampleRate;
+            }
+            else if (type == 4)
+            {
+                ParseVorbisComment(meta, file, data, length);
+            }
+            else if (type == 6 && meta.Cover.Length == 0)
+            {
+                meta.Cover = ParseFlacPicture(file, data, length);
+            }
+            position = data + length;
+            if (last) return;
+        }
+    }
+
+    private static void ParseVorbisComment(LocalMetadata meta, byte[] file, int at, int length)
+    {
+        int end = at + length;
+        if (at + 4 > end) return;
+        uint vendorLength = Le32(file, at);
+        at += 4 + (int)vendorLength;
+        if (at + 4 > end) return;
+        uint count = Le32(file, at);
+        at += 4;
+        for (uint i = 0; i < count && at + 4 <= end; i++)
+        {
+            uint itemLength = Le32(file, at);
+            at += 4;
+            if (itemLength > end - at) return;
+            string text = Decode(new UTF8Encoding(false, false), file, at, (int)itemLength);
+            at += (int)itemLength;
+            int eq = text.IndexOf('=');
+            if (eq < 0) continue;
+            string key = text.Substring(0, eq).ToUpperInvariant();
+            string value = text.Substring(eq + 1);
+            if (key == "TITLE") meta.Title = value;
+            else if (key == "ARTIST") meta.Artist = value;
+            else if (key == "ALBUM") meta.Album = value;
+        }
+    }
+
+    private static byte[] ParseFlacPicture(byte[] file, int at, int length)
+    {
+        int end = at + length;
+        if (at + 8 > end) return new byte[0];
+        uint mimeLength = Le32(file, at + 4);
+        at += 8 + (int)mimeLength;
+        if (at + 4 > end) return new byte[0];
+        uint descriptionLength = Le32(file, at);
+        at += 4 + (int)descriptionLength;
+        if (at + 16 > end) return new byte[0];
+        at += 16; // width, height, depth, indexed colors
+        if (at + 4 > end) return new byte[0];
+        uint imageLength = Le32(file, at);
+        at += 4;
+        if (imageLength <= 0 || at > end) return new byte[0];
+        int take = (int)Math.Min(imageLength, end - at);
+        return Capped(file, at, take);
+    }
 
     private static void ParseMp4(LocalMetadata meta, byte[] file)
     {
@@ -465,6 +602,15 @@ internal sealed class LocalMetadata
     private static int SynchSafe(byte[] bytes, int at) =>
         ((bytes[at] & 0x7F) << 21) | ((bytes[at + 1] & 0x7F) << 14)
         | ((bytes[at + 2] & 0x7F) << 7) | (bytes[at + 3] & 0x7F);
+
+    private static uint Le32(byte[] bytes, int at)
+    {
+        if (at < 0 || at + 4 > bytes.Length)
+        {
+            return 0;
+        }
+        return (uint)(bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24));
+    }
 
     private static uint Be32(byte[] bytes, int at)
     {

@@ -168,6 +168,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("local metadata threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckLocalMetadataContainers(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local metadata containers threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             try { CheckLocalMetadataWiring(asm); }
             catch (Exception e)
             {
@@ -1816,6 +1822,57 @@ namespace Hd2Qd.HD2Music.Verify
                 moov, Mp4Box("mdat", new byte[64]));
         }
 
+        static byte[] Le32(int value) => new[]
+        {
+            (byte)value, (byte)(value >> 8), (byte)(value >> 16), (byte)(value >> 24)
+        };
+
+        static byte[] VorbisComment(string key, string value)
+        {
+            byte[] text = new UTF8Encoding(false).GetBytes(key + "=" + value);
+            return ConcatBytes(Le32(text.Length), text);
+        }
+
+        static byte[] FlacBlock(byte type, byte[] data, bool last)
+        {
+            byte[] block = new byte[4 + data.Length];
+            block[0] = (byte)((last ? 0x80 : 0) | type);
+            block[1] = (byte)(data.Length >> 16);
+            block[2] = (byte)(data.Length >> 8);
+            block[3] = (byte)data.Length;
+            Buffer.BlockCopy(data, 0, block, 4, data.Length);
+            return block;
+        }
+
+        static byte[] FlacFixture(byte[] png)
+        {
+            byte[] streamInfo = new byte[18];
+            ulong packed = ((ulong)44100 << 44) | ((ulong)2 << 41) | ((ulong)16 << 36) | 441000UL;
+            for (int i = 0; i < 8; i++)
+                streamInfo[10 + i] = (byte)(packed >> (56 - i * 8));
+            byte[] comments = ConcatBytes(Le32(0), Le32(3),
+                VorbisComment("TITLE", "晴天"), VorbisComment("ARTIST", "周杰伦"),
+                VorbisComment("ALBUM", "叶惠美"));
+            byte[] picture = ConcatBytes(Le32(3), Le32(9), Encoding.ASCII.GetBytes("image/png"),
+                Le32(0), Le32(24), Le32(24), Le32(24), Le32(0), Le32(png.Length), png);
+            return ConcatBytes(Encoding.ASCII.GetBytes("fLaC"),
+                FlacBlock(0, streamInfo, false), FlacBlock(4, comments, false),
+                FlacBlock(6, picture, true));
+        }
+
+        static byte[] Mp4LateMoovFixture(byte[] png)
+        {
+            byte[] ilst = ConcatBytes(
+                Mp4Item("\u00a9nam", Mp4Data(1, new UTF8Encoding(false).GetBytes("晴天"))),
+                Mp4Item("\u00a9ART", Mp4Data(1, new UTF8Encoding(false).GetBytes("周杰伦"))),
+                Mp4Item("covr", Mp4Data(14, png)));
+            byte[] meta = ConcatBytes(new byte[4], Mp4Box("ilst", ilst));
+            byte[] moov = Mp4Box("moov", ConcatBytes(Mvhd(1000, 240000),
+                Mp4Box("udta", Mp4Box("meta", meta))));
+            return ConcatBytes(Mp4Box("ftyp", Encoding.ASCII.GetBytes("M4A \0\0\0\0")),
+                Mp4Box("mdat", new byte[600 * 1024]), moov, Mp4Box("free", new byte[300 * 1024]));
+        }
+
         /// <summary>Task 5's parser seam: ReadBytes must pull ID3v2 text/cover and MP4 ILST/mvhd
         /// fields out of raw bytes with no decoder, including v2.2 ids and a GBK fallback.</summary>
         static void CheckLocalMetadata(Assembly asm)
@@ -1900,6 +1957,48 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("local metadata: ID3v2.2/2.3, GBK fallback, MP4 ILST/mvhd and a bounded cover parse from raw bytes");
+        }
+
+        static void CheckLocalMetadataContainers(Assembly asm)
+        {
+            Type type = asm.GetType("Hd2Qd.HD2Music.LocalMetadata", false);
+            MethodInfo readBytes = type?.GetMethod("ReadBytes", BindingFlags.Public | BindingFlags.Static,
+                null, new[] { typeof(byte[]) }, null);
+            MethodInfo readFile = type?.GetMethod("Read", BindingFlags.Public | BindingFlags.Static,
+                null, new[] { typeof(string) }, null);
+            if (readBytes == null || readFile == null)
+            { Fail("local metadata containers: Read/ReadBytes seam is missing"); return; }
+            Func<object, string, string> str = (o, name) => (string)type.GetField(name).GetValue(o);
+            Func<object, double> num = o => (double)type.GetField("Duration").GetValue(o);
+            Func<object, byte[]> cover = o => (byte[])type.GetField("Cover").GetValue(o);
+            byte[] png = PngFixture(96);
+
+            object flac = readBytes.Invoke(null, new object[] { FlacFixture(png) });
+            if (str(flac, "Title") != "晴天" || str(flac, "Artist") != "周杰伦"
+                || Math.Abs(num(flac) - 10.0) > 0.01 || cover(flac).Length == 0)
+            {
+                Fail("local metadata: FLAC STREAMINFO/Vorbis/PICTURE did not parse ("
+                    + str(flac, "Title") + "/" + num(flac) + "/" + cover(flac).Length + ")");
+                return;
+            }
+
+            string path = Path.Combine(Path.GetTempPath(), "hd2music-late-moov-" + Guid.NewGuid().ToString("N") + ".m4a");
+            try
+            {
+                File.WriteAllBytes(path, Mp4LateMoovFixture(png));
+                object mp4 = readFile.Invoke(null, new object[] { path });
+                if (str(mp4, "Title") != "晴天" || Math.Abs(num(mp4) - 240.0) > 0.01 || cover(mp4).Length == 0)
+                {
+                    Fail("local metadata: MP4 moov outside head/tail windows was not found ("
+                        + str(mp4, "Title") + "/" + num(mp4) + "/" + cover(mp4).Length + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                try { File.Delete(path); } catch { }
+            }
+            Pass("local metadata: FLAC tags and an MP4 moov beyond head/tail windows parse fully");
         }
 
         /// <summary>The parsed values have to reach a Track, the cover pipeline and the saved

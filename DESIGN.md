@@ -75,6 +75,9 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
 - The plain program endpoint answers `405` under a short burst, so the encrypted `/weapi/...`
   fallback must match upstream byte-for-byte. `Weapi.RsaEncrypt` uses the reversed secret as a
   big-endian integer and the shared modulus constant; `Verify.exe` checks a fixed RSA vector.
+- Local metadata reads should locate an MP4 `moov` atom by walking top-level boxes; a large `mdat`
+  can place it outside both bounded head/tail windows. FLAC duration comes from STREAMINFO and
+  tags/cover from Vorbis Comment/PICTURE blocks. Values absent from the file stay absent.
 
 ## 4. Hover-popup contract (`SplitActionButton`)
 
