@@ -198,6 +198,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckAudioDevices(asm);
             CheckSpatial(asm);
             CheckMania(asm);
+            try { CheckManiaOnline(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania online check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckRoomProtocol(asm);
             CheckHandoffProtocol(asm);
             CheckRoomStateMachine(asm);
@@ -1922,6 +1928,211 @@ namespace Hd2Qd.HD2Music.Verify
             }
             try { Directory.Delete(root, true); } catch { }
             Pass("Mania local scan, metadata and run file work offline");
+        }
+
+        static byte[] ManiaOsz(string title)
+        {
+            // A tiny but valid PNG background so the art command exercises the real texture path.
+            const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+            using (var stream = new MemoryStream())
+            {
+                using (var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, true))
+                {
+                    var entry = zip.CreateEntry("chart.osu");
+                    using (var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false)))
+                    {
+                        writer.Write("Title:" + title + "\nArtist:Artist\nVersion:Insane\nCircleSize:4\n[Events]\n0,0,\"bg.png\"\n[HitObjects]\n1,2,3,4,5\n6,7,8,9,10\n");
+                    }
+                    byte[] bytes = Convert.FromBase64String(png);
+                    var background = zip.CreateEntry("bg.png");
+                    using (var target = background.Open())
+                    {
+                        target.Write(bytes, 0, bytes.Length);
+                    }
+                }
+                return stream.ToArray();
+            }
+        }
+
+        static string ManiaHex(string text)
+        {
+            var bytes = Encoding.UTF8.GetBytes(text);
+            return string.Concat(bytes.Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
+        }
+
+        /// <summary>Task 2: the 1.3.9 F7 Mania page reads mania_result / mania_art / flags from
+        /// both state files. Everything here is offline: the catalog's transport seams return
+        /// canned Sayobot JSON and a canned .osz, so no HTTP call is made.</summary>
+        static void CheckManiaOnline(Assembly asm)
+        {
+            Type catalog = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            FieldInfo fetchPage = catalog.GetField("FetchPage", sf);
+            FieldInfo fetchOsz = catalog.GetField("FetchOsz", sf);
+            MethodInfo search = catalog.GetMethod("Search");
+            MethodInfo more = catalog.GetMethod("More");
+            MethodInfo download = catalog.GetMethod("Download");
+            MethodInfo requestArt = catalog.GetMethod("RequestArt");
+            MethodInfo stateRows = catalog.GetMethod("StateRows");
+            FieldInfo pageCursor = catalog.GetField("Cursor");
+            FieldInfo pageSerial = catalog.GetField("Serial");
+            FieldInfo pageQuery = catalog.GetField("Query");
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            if (fetchPage == null || fetchOsz == null || search == null || more == null || download == null
+                || requestArt == null || stateRows == null || pageCursor == null || pageSerial == null
+                || pageQuery == null || command == null || publish == null || publishBrowser == null)
+            {
+                Fail("Mania online seams are missing (FetchPage/FetchOsz/Search/More/Download/RequestArt/StateRows)");
+                return;
+            }
+            FieldInfo apiField = catalog.GetField("SayoApi", sf);
+            FieldInfo downloadField = catalog.GetField("SayoDownload", sf);
+            if (apiField == null || downloadField == null
+                || (string)apiField.GetRawConstantValue() != "https://api.sayobot.cn"
+                || (string)downloadField.GetRawConstantValue() != "https://txy1.sayobot.cn")
+            {
+                Fail("Mania Sayobot endpoints differ from upstream 1.3.9");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-online-" + Guid.NewGuid().ToString("N"));
+            string charts = Path.Combine(root, "mania_beatmaps");
+            Directory.CreateDirectory(charts);
+            File.WriteAllBytes(Path.Combine(charts, "local.osz"), ManiaOsz("Local Song"));
+            const string page1 = "{\"status\":0,\"data\":[{\"sid\":1001,\"titleU\":\"歌曲一\",\"artistU\":\"歌手一\",\"creator\":\"谱师一\",\"modes\":8},{\"sid\":1002,\"title\":\"Song Two\",\"artist\":\"Artist Two\",\"creator\":\"Mapper\",\"modes\":8},{\"sid\":1003,\"title\":\"Not Mania\",\"artist\":\"X\",\"creator\":\"Y\",\"modes\":4}],\"endid\":77}";
+            const string page2 = "{\"status\":0,\"data\":[{\"sid\":1004,\"title\":\"Song Four\",\"artist\":\"Artist Four\",\"creator\":\"Mapper\",\"modes\":8}],\"endid\":0}";
+            int lastCursor = -1;
+            int searchCalls = 0;
+            Func<string, int, string> fakePage = (query, cursor) =>
+            {
+                searchCalls++;
+                lastCursor = cursor;
+                return cursor == 0 ? page1 : page2;
+            };
+            Func<string, byte[]> fakeOsz = sid => ManiaOsz("Downloaded " + sid);
+            object previousPage = fetchPage.GetValue(null);
+            object previousOsz = fetchOsz.GetValue(null);
+            fetchPage.SetValue(null, fakePage);
+            fetchOsz.SetValue(null, fakeOsz);
+            try
+            {
+                object instance = Activator.CreateInstance(catalog, root);
+                catalog.GetMethod("Scan").Invoke(instance, null);
+                var entries = (System.Collections.IList)catalog.GetField("Entries").GetValue(instance);
+                if (entries.Count != 1)
+                {
+                    Fail("Mania online: local seed was not scanned");
+                    return;
+                }
+
+                search.Invoke(instance, new object[] { "first" });
+                var results = (System.Collections.IList)catalog.GetField("OnlineResults").GetValue(instance);
+                if (results == null || results.Count != 2 || (int)pageCursor.GetValue(instance) != 77
+                    || (int)pageSerial.GetValue(instance) < 1)
+                {
+                    Fail("Mania search did not publish the first Sayobot page / cursor / serial");
+                    return;
+                }
+                more.Invoke(instance, null);
+                if (results.Count != 3 || lastCursor != 77)
+                {
+                    Fail("Mania more did not append the next page with the previous cursor: count=" + results.Count + " cursor=" + lastCursor);
+                    return;
+                }
+                if (entries.Count != 1)
+                {
+                    Fail("Mania online paging overwrote the local catalog");
+                    return;
+                }
+
+                download.Invoke(instance, new object[] { "1001" });
+                if (!File.Exists(Path.Combine(charts, "1001.osz")))
+                {
+                    Fail("Mania download did not save the .osz into mania_beatmaps");
+                    return;
+                }
+                catalog.GetMethod("Scan").Invoke(instance, null);
+                if (entries.Count < 2)
+                {
+                    Fail("Mania download was not visible to the local rescan");
+                    return;
+                }
+
+                string localId = (string)entries[0].GetType().GetField("Id").GetValue(entries[0]);
+                requestArt.Invoke(instance, new object[] { localId });
+                var rows = (IEnumerable<string>)stateRows.Invoke(instance, null);
+                string body = string.Join("\n", rows);
+                foreach (string expected in new[]
+                {
+                    "mania_result=1001\t歌曲一\t歌手一\t谱师一",
+                    "mania_result=1004\tSong Four\tArtist Four\tMapper",
+                    "mania_busy=0", "mania_more=0", "mania_serial=2", "mania_notice="
+                })
+                {
+                    if (!body.Contains(expected))
+                    {
+                        Fail("Mania state rows are missing \"" + expected + "\":\n" + body);
+                        return;
+                    }
+                }
+                if (!Regex.IsMatch(body, @"\nmania_art=[0-9a-f]{24}\t[0-9a-f]{64}"))
+                {
+                    Fail("Mania art row is not <24-hex id>\\t<64-hex key>:\n" + body);
+                    return;
+                }
+
+                // Command routing: the same engine switch the F7 mod writes to ncm_cmd_*.
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("_mania", f).SetValue(engine, instance);
+                command.Invoke(engine, new object[] { "mania search " + ManiaHex("测试"), 0.0 });
+                if ((string)pageQuery.GetValue(instance) != "测试" || results.Count != 2)
+                {
+                    Fail("mania search <hex> did not reach the catalog");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania more", 0.0 });
+                if (results.Count != 3 || searchCalls < 4)
+                {
+                    Fail("mania more did not reach the catalog");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania art " + localId, 0.0 });
+                command.Invoke(engine, new object[] { "mania download 1002", 0.0 });
+                if (!File.Exists(Path.Combine(charts, "1002.osz")))
+                {
+                    Fail("mania download <sid> did not reach the catalog");
+                    return;
+                }
+
+                // Both files the mod reads must carry the online rows. Publish() needs a player.
+                object player = Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true),
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                publishBrowser.Invoke(engine, null);
+                string browser = File.ReadAllText(Path.Combine(root, "ncm_browser.txt"));
+                foreach (string file in new[] { state, browser })
+                {
+                    if (!file.Contains("mania_result=1001\t歌曲一\t歌手一\t谱师一") || !file.Contains("mania_art="))
+                    {
+                        Fail("Mania online rows are missing from a state file:\n" + file);
+                        return;
+                    }
+                }
+                Pass("Mania online search/more/download/art route through Engine and publish rows to both state files offline");
+            }
+            finally
+            {
+                fetchPage.SetValue(null, previousPage);
+                fetchOsz.SetValue(null, previousOsz);
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         static void CheckLocalFolderBar(Assembly asm)

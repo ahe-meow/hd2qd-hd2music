@@ -4,8 +4,10 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Hd2Qd.HD2Music;
 
@@ -21,17 +23,46 @@ public sealed class ManiaEntry
 	public int LongNotes;
 }
 
+/// <summary>One Sayobot beatmapset as the 1.3.9 F7 online page draws it: sid, title, artist,
+/// mapper. The sid is the download key and the first column of mania_result=.</summary>
+public sealed class ManiaResult
+{
+	public string Id = "";
+	public string Title = "";
+	public string Artist = "";
+	public string Creator = "";
+}
+
 /// <summary>The 1.3.7 Mania catalog, managed: scan .osz archives in mania_beatmaps/, read the
 /// .osu metadata and note counts, and write ncm_mania_run.txt for the game's chart runner.
 /// No upstream binary or hit sample is embedded; hit audio is synthesized by the plugin.</summary>
 public sealed class ManiaCatalog
 {
+	// Upstream 1.3.9 Sayobot endpoints and request shape. The search filters are positional:
+	// 0=limit, 1=cursor, 2=mode filter (4), 3=UTF-8 query, 5=mania bitmask (8).
+	const string SayoApi = "https://api.sayobot.cn";
+	const string SayoDownload = "https://txy1.sayobot.cn";
+	const int SayoPageSize = 25;
+	const int MaxArchive = 128 * 1024 * 1024;
+	const int MaxCoverKeys = 8;
+
+	/// <summary>Offline transport seams for Verify. Null means use the real Sayobot HTTP call.</summary>
+	internal static Func<string, int, string> FetchPage = null;
+	internal static Func<string, byte[]> FetchOsz = null;
+
 	readonly string _root;
 	public readonly List<ManiaEntry> Entries = new List<ManiaEntry>();
+	public readonly List<ManiaResult> OnlineResults = new List<ManiaResult>();
 	public string Query = "";
 	public string Notice = "";
 	public string Selected = "";
 	public string RunPhase = "";
+	public int Cursor;
+	public int Serial;
+	public int PasteSerial;
+	public string PastedText = "";
+	public bool Busy;
+	readonly Dictionary<string, string> _covers = new Dictionary<string, string>(StringComparer.Ordinal);
 
 	public ManiaCatalog(string root)
 	{
@@ -149,6 +180,319 @@ public sealed class ManiaCatalog
 	public ManiaEntry Find(string id)
 	{
 		return Entries.FirstOrDefault(x => x.Id == id);
+	}
+
+	public void Search(string query)
+	{
+		Query = query ?? "";
+		Cursor = 0;
+		OnlineResults.Clear();
+		Fetch(Query, 0);
+	}
+
+	/// <summary>Append the next Sayobot page. A page is only available while the last answer
+	/// carried an endid past the cursor; the local catalog is never touched by paging.</summary>
+	public void More()
+	{
+		if (Cursor <= 0 || Busy)
+		{
+			return;
+		}
+		Fetch(Query, Cursor);
+	}
+
+	void Fetch(string query, int cursor)
+	{
+		Busy = true;
+		Notice = "正在搜索…";
+		try
+		{
+			string json = FetchPage != null
+				? FetchPage(query, cursor)
+				: HttpJson.Send(SayoApi + "/beatmaplist?0=" + SayoPageSize.ToString(CultureInfo.InvariantCulture)
+					+ "&1=" + cursor.ToString(CultureInfo.InvariantCulture) + "&2=4&3=" + Uri.EscapeDataString(query ?? "")
+					+ "&5=8", null, null, "GET", 10);
+			ApplyPage(json);
+			Notice = OnlineResults.Count == 0 ? "没有搜到谱面" : "";
+		}
+		catch (Exception error)
+		{
+			Notice = "搜索失败：" + error.Message;
+		}
+		finally
+		{
+			Busy = false;
+		}
+	}
+
+	void ApplyPage(string json)
+	{
+		Dictionary<string, object> answer = Util.Obj(Util.Parse(json ?? ""));
+		long status = Util.Long(answer, "status", -2);
+		if (status == -1)
+		{
+			OnlineResults.Clear();
+			Cursor = 0;
+			Serial++;
+			return;
+		}
+		if (status != 0)
+		{
+			throw new InvalidDataException("Sayobot search failed");
+		}
+		var page = new List<ManiaResult>();
+		object data = answer.TryGetValue("data", out var rows) ? rows : null;
+		foreach (object item in Util.List(data))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			long sid = Util.Long(row, "sid", 0);
+			long modes = Util.Long(row, "modes", 0);
+			if (sid <= 0 || sid >= 1000000000000L || (modes & 8) == 0)
+			{
+				continue;
+			}
+			page.Add(new ManiaResult
+			{
+				Id = sid.ToString(CultureInfo.InvariantCulture),
+				Title = Printable(Field(row, "titleU", "title", sid)),
+				Artist = Printable(Field(row, "artistU", "artist", "")),
+				Creator = Printable(Field(row, "creator", "creator", ""))
+			});
+			if (page.Count >= SayoPageSize)
+			{
+				break;
+			}
+		}
+		OnlineResults.AddRange(page);
+		long end = Util.Long(answer, "endid", 0);
+		Cursor = page.Count > 0 && end > Cursor && end <= int.MaxValue ? (int)end : 0;
+		Serial++;
+	}
+
+	static string Field(Dictionary<string, object> row, string unicodeKey, string plainKey, object fallback)
+	{
+		string value = Util.Str(row, unicodeKey, "");
+		if (string.IsNullOrEmpty(value))
+		{
+			value = Util.Str(row, plainKey, "");
+		}
+		return string.IsNullOrEmpty(value) ? (fallback == null ? "" : Convert.ToString(fallback, CultureInfo.InvariantCulture)) : value;
+	}
+
+	static string Printable(string value)
+	{
+		var text = new StringBuilder();
+		foreach (char c in (value ?? ""))
+		{
+			text.Append(c < ' ' || c == '\u007f' ? ' ' : c);
+		}
+		return text.ToString().Substring(0, Math.Min(100, text.Length));
+	}
+
+	/// <summary>Download a searched sid into mania_beatmaps/, validate it, then rescan so the
+	/// local catalog (and the F7 local tab) picks it up without a second user action.</summary>
+	public void Download(string sid)
+	{
+		if (Busy || string.IsNullOrEmpty(sid) || !Regex.IsMatch(sid, "^[1-9][0-9]{0,11}$"))
+		{
+			return;
+		}
+		Busy = true;
+		Notice = "正在下载谱面…";
+		string path = Path.Combine(_root, sid + ".osz");
+		string temporary = null;
+		try
+		{
+			Directory.CreateDirectory(_root);
+			if (!File.Exists(path) || !HasChart(path))
+			{
+				byte[] data = FetchOsz != null ? FetchOsz(sid) : DownloadBytes(SayoDownload + "/beatmaps/download/novideo/" + sid);
+				if (data == null || data.Length == 0 || data.Length > MaxArchive)
+				{
+					throw new InvalidDataException("archive size out of bounds");
+				}
+				temporary = path + ".part-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+				File.WriteAllBytes(temporary, data);
+				if (!HasChart(temporary))
+				{
+					throw new InvalidDataException("not a Mania beatmap archive");
+				}
+				if (File.Exists(path))
+				{
+					File.Delete(path);
+				}
+				File.Move(temporary, path);
+			}
+			Scan();
+			Notice = "已下载并加入本地谱面";
+		}
+		catch (Exception)
+		{
+			Notice = "下载失败，可重试或打开镜像站";
+		}
+		finally
+		{
+			if (temporary != null)
+			{
+				try { File.Delete(temporary); } catch { }
+			}
+			Busy = false;
+		}
+	}
+
+	static byte[] DownloadBytes(string url)
+	{
+		Uri uri = new Uri(url);
+		var request = (HttpWebRequest)WebRequest.Create(uri);
+		if (HttpProxyHelper.TryGet(uri, out WebProxy proxy))
+		{
+			request.Proxy = proxy;
+		}
+		request.UserAgent = "HD2-Music-Mania/1";
+		request.Timeout = 14000;
+		request.ReadWriteTimeout = 14000;
+		request.AllowAutoRedirect = true;
+		using (WebResponse response = request.GetResponse())
+		{
+			long advertised = response.ContentLength;
+			if (advertised > MaxArchive)
+			{
+				throw new InvalidDataException("archive too large");
+			}
+			using (var target = new MemoryStream())
+			{
+				byte[] buffer = new byte[128 * 1024];
+				int read;
+				while ((read = response.GetResponseStream().Read(buffer, 0, buffer.Length)) > 0)
+				{
+					if (target.Length + read > MaxArchive)
+					{
+						throw new InvalidDataException("archive too large");
+					}
+					target.Write(buffer, 0, read);
+				}
+				return target.ToArray();
+			}
+		}
+	}
+
+	static bool HasChart(string path)
+	{
+		try
+		{
+			using (ZipArchive archive = ZipFile.OpenRead(path))
+			{
+				return archive.Entries.Any(x => x.FullName.EndsWith(".osu", StringComparison.OrdinalIgnoreCase)
+					&& !x.FullName.EndsWith("/", StringComparison.Ordinal) && x.Length > 0);
+			}
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	/// <summary>The mod asks for the cover keys of the local cards it is showing. Build the same
+	/// texture packet the plugin uses for playlists so show_home can read ncm_mania_art_&lt;id&gt;.dat.</summary>
+	public void RequestArt(string ids)
+	{
+		foreach (string id in (ids ?? "").Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries).Take(MaxCoverKeys))
+		{
+			if (_covers.ContainsKey(id))
+			{
+				continue;
+			}
+			ManiaEntry entry = Find(id);
+			if (entry == null)
+			{
+				continue;
+			}
+			try
+			{
+				byte[] image = Background(entry.File);
+				if (image == null)
+				{
+					continue;
+				}
+				CoverArt art = CoverService.LoadBytes(image, 96, thumbnail: true);
+				if (art.Texture == null || art.Texture.Length < 64)
+				{
+					continue;
+				}
+				string key = Encoding.ASCII.GetString(art.Texture, 0, 64);
+				if (!Regex.IsMatch(key, "^[0-9a-f]{64}$"))
+				{
+					continue;
+				}
+				_covers[id] = key;
+				Util.AtomicWrite(Path.Combine(Path.GetDirectoryName(_root), "ncm_mania_art_" + id + ".dat"), art.Texture);
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	static byte[] Background(string archivePath)
+	{
+		using (ZipArchive archive = ZipFile.OpenRead(archivePath))
+		{
+			ZipArchiveEntry chart = archive.Entries.FirstOrDefault(x => x.FullName.EndsWith(".osu", StringComparison.OrdinalIgnoreCase));
+			if (chart == null)
+			{
+				return null;
+			}
+			string text;
+			using (var reader = new StreamReader(chart.Open(), Encoding.UTF8))
+			{
+				text = reader.ReadToEnd();
+			}
+			Match match = Regex.Match(text, "^\\s*0\\s*,\\s*0\\s*,\\s*\"([^\"\r\n]+)\"", RegexOptions.Multiline);
+			if (!match.Success)
+			{
+				return null;
+			}
+			string wanted = match.Groups[1].Value.Replace('\\', '/').TrimStart('/');
+			ZipArchiveEntry image = archive.Entries.FirstOrDefault(x => x.FullName.Replace('\\', '/').EndsWith(wanted, StringComparison.OrdinalIgnoreCase) && x.Length > 0);
+			if (image == null)
+			{
+				return null;
+			}
+			using (var target = new MemoryStream())
+			{
+				using (Stream source = image.Open())
+				{
+					source.CopyTo(target);
+				}
+				return target.ToArray();
+			}
+		}
+	}
+
+	/// <summary>Exactly the rows the 1.3.9 mod parses in module3: flags, local cards, cover keys and
+	/// the paged online results. Engine appends these to both ncm_state.txt and ncm_browser.txt.</summary>
+	public IEnumerable<string> StateRows()
+	{
+		yield return "mania_notice=" + Util.Clean(Notice);
+		yield return "mania_busy=" + (Busy ? "1" : "0");
+		yield return "mania_more=" + (Cursor > 0 ? "1" : "0");
+		yield return "mania_serial=" + Serial.ToString(CultureInfo.InvariantCulture);
+		yield return "mania_pasted_text=" + Util.Clean(PastedText);
+		yield return "mania_paste_serial=" + PasteSerial.ToString(CultureInfo.InvariantCulture);
+		yield return "mania_local=" + Util.Clean(RunPhase);
+		foreach (ManiaEntry entry in Entries.Take(40))
+		{
+			yield return "mania_row=" + entry.Id + "\t" + Util.Clean(entry.Title) + "\t" + Util.Clean(entry.Artist)
+				+ "\t" + entry.Keys.ToString(CultureInfo.InvariantCulture) + "\t" + entry.Notes.ToString(CultureInfo.InvariantCulture);
+		}
+		foreach (KeyValuePair<string, string> cover in _covers)
+		{
+			yield return "mania_art=" + cover.Key + "\t" + cover.Value;
+		}
+		foreach (ManiaResult row in OnlineResults.Take(40))
+		{
+			yield return "mania_result=" + row.Id + "\t" + Util.Clean(row.Title) + "\t" + Util.Clean(row.Artist) + "\t" + Util.Clean(row.Creator);
+		}
 	}
 
 	public void WriteRun(string phase, string entryId, int position, int keys, int pages, bool end, string folder)

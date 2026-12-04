@@ -2440,12 +2440,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		AppendLocalFavoriteRows(rows, page.Select(x => x.Id), mode == "favorites");
 		if (_mania != null)
 		{
-			rows.Add("mania_notice=" + Util.Clean(_mania.Notice));
-			rows.Add("mania_pasted_text=" + Util.Clean(_mania.Query));
-			rows.Add("mania_local=" + Util.Clean(_mania.RunPhase));
-			foreach (ManiaEntry entry in _mania.Visible().Take(20))
+			foreach (string row in _mania.StateRows())
 			{
-				rows.Add("mania_row=" + entry.Id + "\t" + Util.Clean(entry.Title) + "\t" + Util.Clean(entry.Artist) + "\t" + entry.Keys + "\t" + entry.Notes);
+				rows.Add(row);
 			}
 		}
 		foreach (var device in WaveOut.Devices())
@@ -2733,6 +2730,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	// --- mania charts ----------------------------------------------------------------------
 
+	/// <summary>Network work must not block the state loop: Player.Tick lives there. Verify
+	/// installs offline transports on ManiaCatalog, and those assertions need to be synchronous,
+	/// so injected transports run inline while the real ones go to the command worker.</summary>
+	void ManiaWork(Action action)
+	{
+		if (ManiaCatalog.FetchPage != null && ManiaCatalog.FetchOsz != null)
+		{
+			action();
+		}
+		else
+		{
+			Post(action);
+		}
+	}
+
 	void ManiaCommand(string text)
 	{
 		if (_lockedOut || _mania == null)
@@ -2748,20 +2760,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_mania.Scan();
 			break;
 		case "search":
-			try
 			{
-				_mania.Query = arg.Length % 2 == 0 ? Encoding.UTF8.GetString(Hex(arg)) : arg;
+				string query = arg;
+				if (arg.Length % 2 == 0)
+				{
+					try { query = Encoding.UTF8.GetString(Hex(arg)); } catch { query = arg; }
+				}
+				_mania.Query = query;
+				ManiaWork(() => _mania.Search(query));
 			}
-			catch
+			break;
+		case "more":
+			ManiaWork(() => _mania.More());
+			break;
+		case "download":
 			{
+				string sid = arg.Trim();
+				ManiaWork(() => _mania.Download(sid));
 			}
+			break;
+		case "art":
+			_mania.RequestArt(arg);
 			break;
 		case "paste":
 			try
 			{
 				string textValue = System.Windows.Application.Current == null ? "" :
 					System.Windows.Application.Current.Dispatcher.Invoke(() => Clipboard.GetText());
-				_mania.Query = textValue ?? "";
+				textValue = textValue ?? "";
+				_mania.PastedText = textValue;
+				_mania.PasteSerial++;
+				_mania.Query = textValue;
+				ManiaWork(() => _mania.Search(textValue));
 			}
 			catch
 			{
@@ -6794,12 +6824,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		list8.Add("spatial_audio=" + Util.Clean(_spatialState));
 		if (_mania != null)
 		{
-			list8.Add("mania_notice=" + Util.Clean(_mania.Notice));
-			list8.Add("mania_pasted_text=" + Util.Clean(_mania.Query));
-			list8.Add("mania_local=" + Util.Clean(_mania.RunPhase));
-			foreach (ManiaEntry entry in _mania.Visible().Take(20))
+			foreach (string row in _mania.StateRows())
 			{
-				list8.Add("mania_row=" + entry.Id + "\t" + Util.Clean(entry.Title) + "\t" + Util.Clean(entry.Artist) + "\t" + entry.Keys + "\t" + entry.Notes);
+				list8.Add(row);
 			}
 		}
 		foreach (var device in WaveOut.Devices())
@@ -7315,6 +7342,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				if (text2 == "login")
 				{
 					BeginQrLogin();
+				}
+				break;
+			case 'm':
+				if (text2 == "mania")
+				{
+					ManiaCommand(value);
 				}
 				break;
 			case 'd':
