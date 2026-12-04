@@ -81,8 +81,15 @@ namespace Hd2Qd.HD2Music
         internal static FrameworkElement SplitActionButton(string label, Action primary, string alternate,
             Action alternateAction, double height = 28.0)
         {
-            var group = new Grid { VerticalAlignment = VerticalAlignment.Center };
+            var group = new Grid
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0.0, 0.0, BarGap, 0.0)
+            };
             Button face = ActionButton(label, primary, "Ghost", height);
+            // The row already owns the 8px gap on this composite; a second margin on the face
+            // doubled the space to the next button and pulled the visible face off the right edge.
+            face.Margin = new Thickness(0.0);
             var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             content.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
             content.Children.Add(new TextBlock
@@ -100,12 +107,15 @@ namespace Hd2Qd.HD2Music
             other.MinWidth = 128.0;
             other.Margin = new Thickness(0.0);
             Border menu = Theme.Card(other, 6.0);
+            // StaysOpen=false re-evaluates mouse focus the moment the popup opens, which raises a
+            // spurious MouseLeave on the face and starts the close timer before the pointer can
+            // reach the menu. The face/menu hover pair below owns closing instead.
             var popup = new Popup
             {
                 PlacementTarget = face,
                 Placement = PlacementMode.Bottom,
                 VerticalOffset = 4.0,
-                StaysOpen = false,
+                StaysOpen = true,
                 AllowsTransparency = true,
                 PopupAnimation = PopupAnimation.Fade,
                 Child = menu
@@ -377,6 +387,22 @@ namespace Hd2Qd.HD2Music
                 };
             return item;
         }
+
+        /// <summary>A bounded tooltip for secondary text: wrap at a card width instead of
+        /// becoming a one-line strip that forces the list to scroll horizontally.</summary>
+        internal static ToolTip WrappedToolTip(string text) => new ToolTip
+        {
+            Style = Theme.TipStyle,
+            Content = new TextBlock
+            {
+                Text = text,
+                MaxWidth = 320.0,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = Theme.Ink,
+                FontFamily = Theme.Font("Ui"),
+                FontSize = 12.0
+            }
+        };
 
         /// <summary>Muted, centred, and transparent to the pointer: the empty state belongs to
         /// the container the caller puts it in, not to the whole page.</summary>

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 
@@ -49,7 +50,61 @@ namespace Hd2Qd.HD2Music
             return Get(key) as Brush ?? Brushes.Transparent;
         }
 
-        internal static Style S(string key) => Get(key) as Style;
+        /// <summary>The host may not style ToolTip at all; the plugin's dark chrome is explicit
+        /// so Ink text never lands on a stock white balloon.</summary>
+        internal static Style TipStyle => Fallback["Tip"] as Style;
+
+        static bool _inputMouseHooked;
+
+        internal static Style S(string key)
+        {
+            // The manager defines an older Input with double padding, so always use the plugin's
+            // copy — but still install the click behaviour on first request.
+            Style style = key == "Input" ? Fallback["Input"] as Style : Get(key) as Style;
+            if (key == "Input" && style != null && !_inputMouseHooked)
+            {
+                // Only the plugin's inputs take this handler: WPF's TextBox selects one CJK
+                // character on a double click and never selects all on a triple click.
+                EventManager.RegisterClassHandler(typeof(TextBox),
+                    UIElement.PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(InputMouseDown));
+                _inputMouseHooked = true;
+            }
+            return style;
+        }
+
+        static void InputMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (!(sender is TextBox box) || e.ChangedButton != MouseButton.Left || e.ClickCount < 2) return;
+            if (!ReferenceEquals(box.Style, S("Input"))) return;
+            string text = box.Text ?? "";
+            if (e.ClickCount >= 3)
+            {
+                box.Focus();
+                box.SelectAll();
+                e.Handled = true;
+                return;
+            }
+            int at = box.GetCharacterIndexFromPoint(e.GetPosition(box), true);
+            if (at < 0 || at > text.Length) return;
+            int start = at;
+            int end = at;
+            while (start > 0 && WordChar(text[start - 1])) start--;
+            while (end < text.Length && WordChar(text[end])) end++;
+            while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
+            if (start == end)
+            {
+                end = at;
+                while (end > 0 && char.IsWhiteSpace(text[end - 1])) end--;
+                start = end;
+                while (start > 0 && WordChar(text[start - 1])) start--;
+            }
+            if (start >= end) return;
+            box.Focus();
+            box.Select(start, end - start);
+            e.Handled = true;
+        }
+
+        static bool WordChar(char c) => char.IsLetterOrDigit(c) || (c >= 0x4E00 && c <= 0x9FFF);
 
         internal static FontFamily Font(string key) => Get(key) as FontFamily ?? new FontFamily("Microsoft YaHei UI");
 

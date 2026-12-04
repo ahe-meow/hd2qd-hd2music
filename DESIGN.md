@@ -40,11 +40,25 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
 - An action button belongs to the container it acts on. A page head owns only that page's
   `SectionLabel` and page-wide actions; a list's refresh/paging lives in its own card head.
 - One line that does not fit is merged into a hover split, never wrapped onto a second line.
+- Side-by-side cards share the same outer margin, top/bottom inset and full outline. A partial
+  border on one of them reads as missing edges against the page ground.
+- A long list scrolls vertically; it does not page. Horizontal scrolling is disabled on list
+  boxes, so the two scrollbars never meet in a white corner. Secondary text is trimmed inside a
+  star column; its full value lives in a wrapped tooltip capped at 320px.
+- A composite action owns the 8px gap after it when placed in a plain stack. `InputActionRow`
+  overwrites that margin so a row never gets the gap twice.
 
 ## 3. Controls and table geometry
 
 - Every input and action button on a line is **28px** high (`UiComponents.BarHeight`), centred,
   with **8px** gaps (`BarGap`). Do not mix a 30px ghost with a hand-written 36px button.
+- The `Input` style owns its 10px inset once in the template grid; `Padding` stays 0. The hint
+  and the caret therefore share one origin. `Theme.S("Input")` returns this copy even in the
+  manager, which defines its own older `Input` style with double padding.
+- The `Tip` style gives every tooltip a dark Ground700/Grid chrome; tooltip content is never
+  left on the host's default white balloon, which hides Ink text.
+- Double click in an input selects a word (including a CJK run), triple click selects all,
+  matching Windows text-field behaviour.
 - Track columns are one geometry shared by header and rows: **# 44 / TRACK * / LENGTH 88 /
   EDIT 144**. 144 is measured: four 22px actions + three 8px gaps + a 16px right inset.
 - The `Row` style has `Padding 12,7`; `TableHeader` insets the whole grid by `RowInset = 12` on
@@ -60,10 +74,12 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
 - Moving the pointer from the face into the popup must **not** close it. A `DispatcherTimer`
   allows **220ms** inside the 180–250ms band before closing, and closes only when neither the
   face nor the menu reports `IsMouseOver`.
-- `StaysOpen = false`, fade animation, transparent background; clicking either action closes the
-  popup. Menu items are 28–32px high with a pointer-crossable hit area.
-- Used for: local `选择目录 / 粘贴目录`, search `搜索 / 粘贴并搜索`, together
-  `加入房间 / 粘贴并加入`.
+- `StaysOpen = true`, fade animation, transparent background; the face/menu hover pair and either
+  click own closing. `StaysOpen = false` re-evaluates mouse focus on open, fires a spurious
+  `MouseLeave` on the face and starts the close timer before the pointer can reach the menu.
+  Menu items are 28–32px high with a pointer-crossable hit area.
+- Used for: local `选择目录 / 粘贴目录`, search `搜索 / 粘贴并搜索`, radio
+  `搜索电台 / 粘贴电台` and `筛选 / 粘贴筛选`, together `加入房间 / 粘贴并加入`.
 
 ## 5. Component inventory (`src/UiComponents.cs`)
 
@@ -79,6 +95,7 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
 | `LabelValueRow` | `Grid` | 92px label column + Mono value |
 | `FolderListItem` | `FrameworkElement` | 34px single-select row; Yellow mark/left rule; full path on ToolTip |
 | `EmptyState` | `TextBlock` | Muted, centred, hit-test transparent; belongs to its container |
+| `WrappedToolTip` | `TextBlock` | full secondary text, 320px cap, wrapped |
 | `PagingFooter` | `FrameworkElement` | previous / page / next on one 28px line |
 | `MonoText` | `TextBlock` | numbers, times, counts; Mono 12 default |
 | `NavRail` | `FrameworkElement` | 176px, six 44px items, Yellow active rule |

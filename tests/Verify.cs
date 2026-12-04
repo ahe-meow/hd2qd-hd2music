@@ -197,6 +197,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPaging(asm);
             CheckTab(asm, engineOf(asm));
             CheckPcWorkbenchComponents(asm);
+            CheckInputBinding(asm);
             CheckSplitActionButtonPopupI18n(asm);
             CheckPcWorkbenchNavRail(asm);
             CheckPcWorkbenchLocalAndSearch(asm);
@@ -5230,6 +5231,17 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("PC workbench component library: hover split, delayed close and #/TRACK/LENGTH/EDIT columns present");
+
+            // StaysOpen=false makes WPF re-evaluate mouse focus when the popup opens: the face
+            // gets a spurious MouseLeave, the 220ms timer starts, and the dropdown disappears
+            // before the pointer reaches the menu. The hover pair must own closing instead.
+            if (!Regex.IsMatch(source, @"StaysOpen\s*=\s*true\s*,")
+                || Regex.IsMatch(source, @"StaysOpen\s*=\s*false\s*,"))
+            {
+                Fail("PC workbench component library: the split popup must stay open on hover and let the face/menu timers close it");
+                return;
+            }
+            Pass("PC workbench component library: split popup stays open while the face is hovered");
         }
 
         /// <summary>Final-review fix (source-level): I18n.Walk follows only VisualTreeHelper
@@ -5238,6 +5250,47 @@ namespace Hd2Qd.HD2Music.Verify
         /// needs an interactive visual tree that the off-screen Verify build cannot provide, so
         /// assert the source contract instead: SplitActionButton subscribes popup.Opened and
         /// applies I18n to the popup menu (restoring the raw key) when it opens.</summary>
+        static void CheckInputBinding(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string input = File.ReadAllText(Path.Combine(root, "src", "Ui.xaml"));
+            int inputAt = input.IndexOf("x:Key=\"Input\"", StringComparison.Ordinal);
+            int styleEnd = inputAt < 0 ? -1 : input.IndexOf("</Style>", inputAt, StringComparison.Ordinal);
+            input = inputAt >= 0 && styleEnd > inputAt ? input.Substring(inputAt, styleEnd - inputAt) : "";
+            string theme = File.ReadAllText(Path.Combine(root, "src", "Theme.cs"));
+            if (!theme.Contains("Style style = key == \"Input\" ? Fallback[\"Input\"] as Style : Get(key) as Style;"))
+            {
+                Fail("InputBinding: Theme.S must use the plugin Input style even when the host defines one");
+                return;
+            }
+            if (!input.Contains("Property=\"Padding\" Value=\"0\"") || !input.Contains("Margin=\"10,0\"")
+                || !input.Contains("PART_ContentHost"))
+            {
+                Fail("InputBinding: the hint and content host must sit in one 10px grid with Padding 0");
+                return;
+            }
+            if (!input.Contains("x:Name=\"ph\"") || !input.Contains("Margin=\"2,0,0,0\""))
+            {
+                Fail("InputBinding: the hint's 2px margin accounts for the caret's built-in offset");
+                return;
+            }
+            if (!theme.Contains("PreviewMouseLeftButtonDownEvent")
+                || !theme.Contains("e.ClickCount >= 3")
+                || !theme.Contains("box.SelectAll()")
+                || !theme.Contains("char.IsLetterOrDigit"))
+            {
+                Fail("InputBinding: Theme must implement word and all-text selection on double/triple click");
+                return;
+            }
+            Pass("input placeholder aligns with the caret and word/all selection is installed");
+        }
+
         static void CheckSplitActionButtonPopupI18n(Assembly asm)
         {
             Type ui = asm.GetType("Hd2Qd.HD2Music.UiComponents", false);
@@ -5440,6 +5493,23 @@ namespace Hd2Qd.HD2Music.Verify
             }
             Pass("PC workbench local/search: right panel has the split selector, InputActionRow and 曲目 / 歌手 / 专辑 modes");
 
+            // Side-by-side cards share one outer geometry; a one-sided border reads as missing
+            // edges. The local list scrolls all rows instead of spending a row on a pager.
+            if (!Regex.IsMatch(local, @"Border folderPane[\s\S]{0,320}?Margin\s*=\s*new\s+Thickness\(\s*14\.0,\s*10\.0,\s*0\.0,\s*10\.0\s*\)")
+                || !Regex.IsMatch(local, @"Border folderPane[\s\S]{0,320}?BorderThickness\s*=\s*new\s+Thickness\(\s*1\.0\s*\)"))
+            {
+                Fail("PC workbench local/search: folder card must share the right card's vertical inset and full outline");
+                return;
+            }
+            if (!Regex.IsMatch(local, @"ScrollViewer\.SetVerticalScrollBarVisibility\(_localTracks,\s*ScrollBarVisibility\.Auto\)")
+                || !Regex.IsMatch(local, @"ScrollViewer\.SetHorizontalScrollBarVisibility\(_localTracks,\s*ScrollBarVisibility\.Disabled\)")
+                || Regex.IsMatch(local, @"UiComponents\.PagingFooter\(|local_music (prev|next)"))
+            {
+                Fail("PC workbench local/search: local tracks must scroll vertically with no pager");
+                return;
+            }
+            Pass("PC workbench local/search: cards align and the local list scrolls instead of paging");
+
             // Fix round 1: one hover-dropdown whose default face is 选择目录, bound to the
             // directory picker; no standalone 添加文件夹 button in the local header.
             if (!Regex.IsMatch(local, @"UiComponents\.SplitActionButton\(\s*""选择目录"""))
@@ -5532,6 +5602,8 @@ namespace Hd2Qd.HD2Music.Verify
             string view = File.ReadAllText(viewPath);
             string together = File.ReadAllText(togetherPath);
             string ui = File.ReadAllText(uiPath);
+            string themeSource = File.ReadAllText(Path.Combine(root, "src", "Theme.cs"));
+            string xamlSource = File.ReadAllText(Path.Combine(root, "src", "Ui.xaml"));
 
             // The 144px EDIT column belongs to the shared component; the rows opt into it.
             if (!Regex.IsMatch(ui, @"const\s+double\s+EditWidth\s*=\s*144\.0")
@@ -5613,6 +5685,38 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("PC workbench queue/radio/together: radio head is two InputActionRows, not a crowded WrapPanel");
+
+            // The paste verbs live behind the shared hover split; a standalone button would
+            // spend a third column on the radio row and break the 28px two-row head.
+            foreach (string label in new[] { "粘贴电台", "粘贴筛选" })
+            {
+                if (!Regex.IsMatch(radio, @"UiComponents\.SplitActionButton\([\s\S]{0,240}""" + label + @"""")
+                    || Regex.IsMatch(radio, @"(GhostButton|ActionButton)\s*\(\s*""" + label + @""""))
+                {
+                    Fail("PC workbench queue/radio/together: " + label + " must be a split alternate, not a separate button");
+                    return;
+                }
+            }
+            Pass("PC workbench queue/radio/together: radio paste actions are split alternates");
+
+            bool horizontalDisabled = Regex.IsMatch(radio, @"ScrollViewer\.SetHorizontalScrollBarVisibility\(_channels,\s*ScrollBarVisibility\.Disabled\)");
+            bool boundedTooltip = view.Contains("WrappedToolTip(channel.Description)");
+            bool wrapped = ui.Contains("WrappedToolTip(string text)") && ui.Contains("MaxWidth = 320.0")
+                && ui.Contains("TextWrapping = TextWrapping.Wrap") && ui.Contains("Style = Theme.TipStyle");
+            bool darkTip = themeSource.Contains("internal static Style TipStyle") && xamlSource.Contains("x:Key=\"Tip\"")
+                && xamlSource.Contains("{StaticResource Ground700}") && xamlSource.Contains("TargetType=\"ToolTip\"");
+            if (!horizontalDisabled || !boundedTooltip || !wrapped || !darkTip)
+            {
+                Fail("PC workbench queue/radio/together: channel descriptions must trim in a star column and wrap in a bounded tooltip");
+                return;
+            }
+            if (!Regex.IsMatch(ui, @"var group = new Grid[\s\S]{0,200}?Margin\s*=\s*new\s+Thickness\(\s*0\.0,\s*0\.0,\s*BarGap,\s*0\.0\s*\)")
+                || !Regex.IsMatch(ui, @"Button face = ActionButton\([\s\S]{0,500}?face\.Margin\s*=\s*new\s+Thickness\(0\.0\)"))
+            {
+                Fail("PC workbench queue/radio/together: split face margin must move to the composite group");
+                return;
+            }
+            Pass("PC workbench queue/radio/together: channel text and split spacing follow the shared rules");
 
             // The invite input and the shared hover split share one 28px row; the alternate
             // stays clickable because the shared split owns the 220ms delayed close.
@@ -5732,6 +5836,21 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("PC workbench recommended tracks: empty detail renders a bilingual EmptyState");
+
+            // Rapid channel clicks must not stack program requests: the plain endpoint starts
+            // answering with a non-JSON error page when they overlap. One request at a time,
+            // with a serial that drops stale answers.
+            string podcast = Body(engine, "void Podcast(string channelId)");
+            string postPodcast = Body(engine, "void PostPodcast(");
+            if (!podcast.Contains("_podcastSerial++") || !podcast.Contains("PostPodcast(cookies)")
+                || !postPodcast.Contains("_podcastRequesting")
+                || !postPodcast.Contains("_podcastSerial == serial")
+                || !postPodcast.Contains("_podcastSerial != _podcastIssuedSerial"))
+            {
+                Fail("PC workbench radio: program reads must coalesce repeated channel clicks and drop stale answers");
+                return;
+            }
+            Pass("PC workbench radio: repeated channel clicks coalesce into one program request");
         }
 
         static void BuildWindows(Assembly asm)

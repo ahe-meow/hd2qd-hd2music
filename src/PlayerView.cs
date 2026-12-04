@@ -163,11 +163,11 @@ namespace Hd2Qd.HD2Music
 
         TextBox _radioSearch;
 
-        Button _radioSearchButton;
+        FrameworkElement _radioSearchButton;
 
         TextBox _podcastFilter;
 
-        Button _podcastFilterButton;
+        FrameworkElement _podcastFilterButton;
 
         StackPanel _languageMode;
 
@@ -186,7 +186,8 @@ namespace Hd2Qd.HD2Music
         TextBlock _episodeTitle;
         Button _channelMore;
         Button _episodeMore;
-        string _radioSignature = "";
+        string _radioChannelSignature = "";
+        string _radioEpisodeSignature = "";
         string _podcastId = "";
         bool _suppressRadio;
 
@@ -1521,11 +1522,15 @@ namespace Hd2Qd.HD2Music
             _localView.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
 
             // 左列：文件夹列表。首项「全部文件夹」回到聚合视图，其余项由 RefreshLocal 补齐。
+            // The left card uses the same vertical inset and full outline as the right card;
+            // a half-border here made the top and bottom edges disappear against the ground.
             Border folderPane = new Border
             {
+                Margin = new Thickness(14.0, 10.0, 0.0, 10.0),
+                Padding = new Thickness(0.0, 2.0, 0.0, 2.0),
                 Background = Theme.Ground700,
                 BorderBrush = Theme.Grid,
-                BorderThickness = new Thickness(0.0, 0.0, 1.0, 0.0)
+                BorderThickness = new Thickness(1.0)
             };
             Grid folderPaneBody = new Grid();
             folderPaneBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -1629,11 +1634,6 @@ namespace Hd2Qd.HD2Music
             _localNotice.TextTrimming = TextTrimming.CharacterEllipsis;
             footer.Children.Add(_localCount);
             footer.Children.Add(_localNotice);
-            StackPanel pager = new StackPanel { Orientation = Orientation.Horizontal };
-            pager.Children.Add(UiComponents.ActionButton("上一页", delegate { LocalCmd("local_music prev"); }));
-            pager.Children.Add(UiComponents.ActionButton("下一页", delegate { LocalCmd("local_music next"); }));
-            DockPanel.SetDock(pager, Dock.Right);
-            footer.Children.Add(pager);
 
             Border localCard = UiComponents.CardWithHeaderListFooter(cardHeader, list, footer);
             localCard.Margin = new Thickness(14.0, 10.0, 14.0, 10.0);
@@ -1828,11 +1828,11 @@ namespace Hd2Qd.HD2Music
                     _engine.RadioSearch(_radioSearch.Text);
                 }
             };
-            _radioSearchButton = GhostButton("搜索电台", delegate { _engine.RadioSearch(_radioSearch.Text); });
-            Button radioPaste = GhostButton("粘贴电台", delegate { _engine.RadioClipboard(); });
-            radioPaste.ToolTip = "从剪贴板粘贴电台关键词";
+            _radioSearchButton = UiComponents.SplitActionButton("搜索电台",
+                delegate { _engine.RadioSearch(_radioSearch.Text); }, "粘贴电台",
+                delegate { _engine.RadioClipboard(); });
             Button refresh = GhostButton("刷新电台", delegate { _engine.RadioDirectory(); });
-            FrameworkElement radioRow = UiComponents.InputActionRow(_radioSearch, _radioSearchButton, radioPaste, refresh);
+            FrameworkElement radioRow = UiComponents.InputActionRow(_radioSearch, _radioSearchButton, refresh);
             radioRow.Width = 520.0;
             radioRow.Margin = new Thickness(0.0, 0.0, 0.0, 8.0);
             actions.Children.Add(radioRow);
@@ -1851,10 +1851,10 @@ namespace Hd2Qd.HD2Music
                     _engine.PodcastFilter(_podcastFilter.Text);
                 }
             };
-            _podcastFilterButton = GhostButton("筛选", delegate { _engine.PodcastFilter(_podcastFilter.Text); });
-            Button filterPaste = GhostButton("粘贴筛选", delegate { _engine.PodcastFilterClipboard(); });
-            filterPaste.ToolTip = "从剪贴板粘贴节目筛选词";
-            FrameworkElement filterRow = UiComponents.InputActionRow(_podcastFilter, _podcastFilterButton, filterPaste);
+            _podcastFilterButton = UiComponents.SplitActionButton("筛选",
+                delegate { _engine.PodcastFilter(_podcastFilter.Text); }, "粘贴筛选",
+                delegate { _engine.PodcastFilterClipboard(); });
+            FrameworkElement filterRow = UiComponents.InputActionRow(_podcastFilter, _podcastFilterButton);
             filterRow.Width = 520.0;
             actions.Children.Add(filterRow);
 
@@ -1891,6 +1891,8 @@ namespace Hd2Qd.HD2Music
                 ItemContainerStyle = Theme.S("Row"),
                 Margin = new Thickness(2.0, 4.0, 2.0, 4.0)
             };
+            ScrollViewer.SetHorizontalScrollBarVisibility(_channels, ScrollBarVisibility.Disabled);
+            ScrollViewer.SetVerticalScrollBarVisibility(_channels, ScrollBarVisibility.Auto);
             _channels.SelectionChanged += delegate
             {
                 if (_suppressRadio || _channels.SelectedItem is not ListBoxItem item || item.Tag is not int index)
@@ -3092,9 +3094,7 @@ namespace Hd2Qd.HD2Music
                         StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
                 }
             }
-            _localCount.Text = state.LocalTotal == 0 ? "0 / 0"
-                : (state.LocalFirst + "-" + Math.Min(state.LocalTotal, state.LocalFirst + state.LocalRows.Count - 1))
-                  + " / " + state.LocalTotal;
+            _localCount.Text = state.LocalRows.Count + " / " + state.LocalRows.Count;
             _localNotice.Text = string.IsNullOrEmpty(state.LocalNotice)
                 ? state.LocalBusy ? I18n.Text("正在扫描本地音乐…") : ""
                 : state.LocalNotice;
@@ -3382,74 +3382,98 @@ namespace Hd2Qd.HD2Music
             _channelMore.Content = I18n.Text(state.RadioMore == "error" ? "重试" : (state.RadioState == "loading" ? "正在加载…" : "更多频道"));
             _episodeMore.Visibility = state.PodcastMore == "ready" || state.PodcastMore == "error" ? Visibility.Visible : Visibility.Collapsed;
             _episodeMore.Content = I18n.Text(state.PodcastMore == "error" ? "重试" : (state.PodcastState == "loading" ? "正在加载…" : "更多节目"));
-            string signature = state.Radios.Count + ":" + state.PodcastTracks.Count + ":" + state.PodcastState;
-            if (signature == _radioSignature)
+            string channelSignature = string.Join("|", state.Radios.Select(channel => channel.Id));
+            if (channelSignature != _radioChannelSignature)
             {
-                return;
-            }
-            _radioSignature = signature;
-            _suppressRadio = true;
-            _channels.Items.Clear();
-            for (int i = 0; i < state.Radios.Count; i++)
-            {
-                RadioChannel channel = state.Radios[i];
-                StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                words.Children.Add(new TextBlock
+                _radioChannelSignature = channelSignature;
+                _suppressRadio = true;
+                _channels.Items.Clear();
+                for (int i = 0; i < state.Radios.Count; i++)
                 {
-                    Text = channel.Name,
-                    FontSize = 12.5,
-                    Foreground = Theme.Ink,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-                if (!string.IsNullOrEmpty(channel.Description))
-                {
-                    words.Children.Add(new TextBlock
+                    RadioChannel channel = state.Radios[i];
+                    Grid words = new Grid { VerticalAlignment = VerticalAlignment.Center };
+                    words.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                    words.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    var name = new TextBlock
                     {
-                        Text = channel.Description,
-                        FontSize = 9.5,
-                        Foreground = Theme.Muted,
+                        Text = channel.Name,
+                        FontSize = 12.5,
+                        Foreground = Theme.Ink,
                         TextTrimming = TextTrimming.CharacterEllipsis
-                    });
+                    };
+                    words.Children.Add(name);
+                    if (!string.IsNullOrEmpty(channel.Description))
+                    {
+                        var description = new TextBlock
+                        {
+                            Text = channel.Description,
+                            FontSize = 9.5,
+                            Foreground = Theme.Muted,
+                            TextTrimming = TextTrimming.CharacterEllipsis
+                        };
+                        words.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                        Grid.SetRow(description, 1);
+                        words.Children.Add(description);
+                    }
+                    var row = ReadyRow(new ListBoxItem { Tag = i, Content = words });
+                    if (!string.IsNullOrEmpty(channel.Description))
+                    {
+                        row.ToolTip = UiComponents.WrappedToolTip(channel.Description);
+                    }
+                    _channels.Items.Add(row);
                 }
-                _channels.Items.Add(ReadyRow(new ListBoxItem { Tag = i, Content = words }));
-            }
-            if (_channels.SelectedIndex < 0 && _channels.Items.Count > 0)
-            {
-                _channels.SelectedIndex = 0;
-            }
-            _suppressRadio = false;
-            if (_channels.Items.Count > 0 && string.IsNullOrEmpty(_podcastId) && state.Radios.Count > 0 && _engine.Api != null)
-            {
-                _podcastId = state.Radios[0].Id;
-                _engine.Podcast(_podcastId);
+                int restore = state.Radios.FindIndex(channel => channel.Id == _podcastId);
+                if (restore >= 0 || _channels.Items.Count > 0)
+                {
+                    _channels.SelectedIndex = restore >= 0 ? restore : 0;
+                }
+                if (restore < 0)
+                {
+                    _podcastId = "";
+                }
+                _suppressRadio = false;
+                if (_channels.Items.Count > 0 && string.IsNullOrEmpty(_podcastId) && _engine.Api != null)
+                {
+                    _podcastId = state.Radios[0].Id;
+                    _engine.Podcast(_podcastId);
+                }
             }
 
-            _episodes.Items.Clear();
-            for (int i = 0; i < state.PodcastTracks.Count; i++)
+            string episodeSignature = state.PodcastTracks.Count + ":" + state.PodcastState;
+            if (episodeSignature != _radioEpisodeSignature)
             {
-                Track episode = state.PodcastTracks[i];
-                Grid row = new Grid();
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56.0) });
-                row.Children.Add(new TextBlock
+                _radioEpisodeSignature = episodeSignature;
+                _episodes.Items.Clear();
+                for (int i = 0; i < state.PodcastTracks.Count; i++)
                 {
-                    Text = episode.Title,
-                    FontSize = 12.0,
-                    Foreground = Theme.Ink,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                TextBlock length = Mono(Util.FormatTime(episode.Duration), 9.0, Theme.Muted);
-                length.TextAlignment = TextAlignment.Right;
-                length.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetColumn(length, 1);
-                row.Children.Add(length);
-                row.Background = Brushes.Transparent;
-                int at = i;
-                row.MouseLeftButtonUp += delegate { _engine.PodcastPlay(at); };
-                _episodes.Items.Add(ReadyRow(new ListBoxItem { Tag = i, Content = row }));
+                    Track episode = state.PodcastTracks[i];
+                    Grid row = new Grid();
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56.0) });
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = episode.Title,
+                        FontSize = 12.0,
+                        Foreground = Theme.Ink,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                    TextBlock length = Mono(Util.FormatTime(episode.Duration), 9.0, Theme.Muted);
+                    length.TextAlignment = TextAlignment.Right;
+                    length.VerticalAlignment = VerticalAlignment.Center;
+                    Grid.SetColumn(length, 1);
+                    row.Children.Add(length);
+                    row.Background = Brushes.Transparent;
+                    int at = i;
+                    ListBoxItem episodeRow = ReadyRow(new ListBoxItem { Tag = at, Content = row });
+                    // A ListBoxItem captures the mouse on the first press, so the Up event goes
+                    // to the item rather than the Grid inside it. Handle it on the item so the
+                    // first click plays instead of only selecting the row.
+                    episodeRow.MouseLeftButtonUp += delegate { _engine.PodcastPlay(at); };
+                    _episodes.Items.Add(episodeRow);
+                }
+                _episodeTitle.Text = state.PodcastTracks.Count > 0 ? state.PodcastTracks.Count + " 期" : "";
             }
-            _episodeTitle.Text = state.PodcastTracks.Count > 0 ? state.PodcastTracks.Count + " 期" : "";
         }
 
         /// <summary>One track line. withEdit reserves the shared 144px EDIT column so the LENGTH

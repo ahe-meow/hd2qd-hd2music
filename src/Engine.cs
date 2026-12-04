@@ -350,6 +350,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _podcastChannel = "";
 
+	/// <summary>One program request at a time: repeated channel clicks coalesce into the newest
+	/// target instead of stacking plain+weapi calls until the endpoint starts answering with a
+	/// non-JSON error page. A stale answer is dropped by the serial.</summary>
+	private int _podcastSerial;
+	private int _podcastIssuedSerial;
+	private string _podcastRequested = "";
+	private bool _podcastRequesting;
+
 	private string _podcastFilter = "";
 
 	private int _podcastFilterSerial;
@@ -1101,7 +1109,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{ ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac" };
 	const int LocalMaxTracks = 5000;
 	const int LocalMaxFolders = 16;
-	const int LocalPageSize = 10;
+	// The PC workbench scrolls the full local list instead of paging it; the cap still
+	// keeps a pathological index from allocating an unbounded snapshot.
+	const int LocalPageSize = LocalMaxTracks;
 	const long LocalMaxBytes = 1024L * 1024 * 1024;
 
 	public string LocalSelectedRoot
@@ -1645,18 +1655,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch
 			{
-			}
-			break;
-		case "prev":
-			lock (_localGate)
-			{
-				_localFirst = Math.Max(1, _localFirst - LocalPageSize);
-			}
-			break;
-		case "next":
-			lock (_localGate)
-			{
-				_localFirst += LocalPageSize;
 			}
 			break;
 		case "play":
@@ -4084,6 +4082,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_podcastOffset = 0;
 			_podcastMore = "";
 			_podcastTracks.Clear();
+			_podcastRequested = channelId;
+			_podcastSerial++;
+		}
+		PostPodcast(cookies);
+	}
+
+	void PostPodcast(Dictionary<string, string> cookies)
+	{
+		string channelId;
+		int serial;
+		lock (_lock)
+		{
+			if (_podcastRequesting || string.IsNullOrEmpty(_podcastRequested)) return;
+			channelId = _podcastRequested;
+			serial = _podcastSerial;
+			_podcastIssuedSerial = serial;
+			_podcastRequesting = true;
 		}
 		Post(delegate
 		{
@@ -4092,27 +4107,33 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				BrowsePage<Track> page = Api.RadioPrograms(channelId, cookies, 0);
 				lock (_lock)
 				{
-					if (_podcastChannel != channelId)
+					if (_podcastSerial == serial && _podcastChannel == channelId)
 					{
-						return;
+						_podcastTracks.Clear();
+						_podcastTracks.AddRange(page.Rows);
+						_podcastOffset = page.Offset;
+						_podcastMore = page.More ? "ready" : "end";
+						_podcastState = "ready";
 					}
-					_podcastTracks.Clear();
-					_podcastTracks.AddRange(page.Rows);
-					_podcastOffset = page.Offset;
-					_podcastMore = page.More ? "ready" : "end";
-					_podcastState = "ready";
 				}
 			}
 			catch (Exception ex)
 			{
 				lock (_lock)
 				{
-					if (_podcastChannel == channelId)
+					if (_podcastSerial == serial && _podcastChannel == channelId)
 					{
 						_podcastState = "error";
 					}
 					_notice = "播客读取失败：" + ex.Message;
 				}
+			}
+			finally
+			{
+				lock (_lock) { _podcastRequesting = false; }
+				bool newer;
+				lock (_lock) { newer = _podcastSerial != _podcastIssuedSerial; }
+				if (newer) PostPodcast(cookies);
 			}
 		});
 	}

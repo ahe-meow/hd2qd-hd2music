@@ -191,6 +191,21 @@
     </Setter>
   </Style>
 
+  <!-- hovered secondary text: dark chrome, never a stock white tooltip with near-white Ink -->
+  <Style x:Key="Tip" TargetType="ToolTip">
+    <Setter Property="OverridesDefaultStyle" Value="True"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ToolTip">
+          <Border Background="{StaticResource Ground700}" BorderBrush="{StaticResource Grid}"
+                  BorderThickness="1" Padding="8,6">
+            <ContentPresenter/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <!-- an input: hard-edged, its hint inside while empty, blue while focused -->
   <Style x:Key="Input" TargetType="TextBox">
     <Setter Property="FontFamily" Value="{StaticResource Ui}"/>
@@ -201,16 +216,18 @@
     <Setter Property="BorderBrush" Value="{StaticResource Grid}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="MinHeight" Value="34"/>
-    <Setter Property="Padding" Value="10,0"/>
+    <Setter Property="Padding" Value="0"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="TextBox">
           <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                   BorderThickness="{TemplateBinding BorderThickness}">
-            <Grid Margin="{TemplateBinding Padding}">
+            <!-- TextBox applies its own Padding inside PART_ContentHost. Keeping Padding at 0 and
+                 placing both the hint and the host in one inset grid gives them the same origin. -->
+            <Grid Margin="10,0">
               <TextBlock x:Name="ph" Text="{TemplateBinding Tag}" Foreground="{StaticResource Muted}" VerticalAlignment="Center"
-                         Visibility="Collapsed" FontSize="{TemplateBinding FontSize}" FontFamily="{TemplateBinding FontFamily}"/>
+                         Margin="2,0,0,0" Visibility="Collapsed" FontSize="{TemplateBinding FontSize}" FontFamily="{TemplateBinding FontFamily}"/>
               <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"/>
             </Grid>
           </Border>
