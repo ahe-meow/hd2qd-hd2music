@@ -4208,11 +4208,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					// A superseded channel request may fail because rapid clicks caused a burst.
+					// Only the current serial may publish its error or touch the visible list.
 					if (_podcastSerial == serial && _podcastChannel == channelId)
 					{
+						_podcastTracks.Clear();
+						_podcastOffset = 0;
+						_podcastMore = "end";
 						_podcastState = "error";
+						_notice = "播客读取失败：" + ex.Message;
 					}
-					_notice = "播客读取失败：" + ex.Message;
 				}
 			}
 			finally

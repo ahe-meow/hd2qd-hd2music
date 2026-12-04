@@ -4303,6 +4303,20 @@ namespace Hd2Qd.HD2Music.Verify
             { Fail("radio sort: Track.PublishTime is missing"); return; }
             if (!source["NeteaseClient.cs"].Contains("publishTime"))
             { Fail("radio sort: RadioPrograms does not retain publishTime"); return; }
+            if (!source["NeteaseClient.cs"].Contains("\"createTime\"")
+                || !source["NeteaseClient.cs"].Contains("{ \"limit\", 50 }")
+                || !source["NeteaseClient.cs"].Contains("Take(50)"))
+            { Fail("radio sort: programs must fall back to createTime and fetch 50 per page"); return; }
+            int postAt = source["Engine.cs"].IndexOf("void PostPodcast(", StringComparison.Ordinal);
+            int moreAt = postAt < 0 ? -1 : source["Engine.cs"].IndexOf("public void PodcastMore(", postAt, StringComparison.Ordinal);
+            string postBody = postAt >= 0 && moreAt > postAt
+                ? source["Engine.cs"].Substring(postAt, moreAt - postAt) : "";
+            int catchAt = postBody.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+            int noticeAt = postBody.IndexOf("\"播客读取失败：\" + ex.Message", StringComparison.Ordinal);
+            string catchBody = catchAt >= 0 && noticeAt > catchAt
+                ? postBody.Substring(catchAt, noticeAt - catchAt) : "";
+            if (!catchBody.Contains("if (_podcastSerial == serial && _podcastChannel == channelId)"))
+            { Fail("radio sort: stale program errors must not write the status notice"); return; }
             foreach (string marker in new[] { "PodcastMaxPages = 50", "PodcastMaxTracks = 1000", "SetPodcastSort(string key)", "SortPodcastTracks()" })
             {
                 if (!source["Engine.cs"].Contains(marker)) { Fail("radio sort: Engine.cs lacks " + marker); return; }

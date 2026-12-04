@@ -28,6 +28,7 @@
 
 - 一个状态源：`RoomView`（房间） / `UiState`（播放）。界面只读快照，不缓存第二份。
 - 列表完整加载后由 Engine 排序：界面只下发排序意图（`SetPodcastSort`），只读快照，绝不另存一份排好序的副本。
+- 电台节目每页取 50 条；接口返回的 `publishTime` 为空，发布时间必须回退到 `createTime`。快速切换频道时，过期 serial/channel 的请求失败不得写状态栏，也不得覆盖当前列表。
 - 助手占锁时走 `MirrorHelper` + `MirrorRoom`，插件端**只读**，不发起网络、不写状态文件。
 - 命令解析器只有一份：mod 的 `together …` 与插件页面的点击都必须落到 `Engine.RoomAct`。
 

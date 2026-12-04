@@ -66,6 +66,9 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
   right-aligned with a 16px `EdgeInset` instead of touching the edge.
 - Numbers, times and counts use `MonoText` / the `Mono` font. Single-line truncated text keeps
   its full value in a ToolTip; Chinese never drops below 12px.
+- Radio programs are fetched **50 per page**; the endpoint's `publishTime` is absent, so sort
+  time falls back to each program's `createTime`. A superseded channel's API error must not write
+  the status notice or replace the current list.
 
 ## 4. Hover-popup contract (`SplitActionButton`)
 

@@ -614,7 +614,7 @@ public sealed class NeteaseClient
 		Dictionary<string, object> dictionary = ApiCallOn(session, "/api/dj/program/byradio", new Dictionary<string, object>
 		{
 			{ "radioId", identifier },
-			{ "limit", 20 },
+			{ "limit", 50 },
 			{ "offset", offset },
 			{ "asc", false }
 		}, "POST");
@@ -622,7 +622,7 @@ public sealed class NeteaseClient
 		{
 			throw new ApiException("radio programs request failed");
 		}
-		List<object> raw = Util.List(dictionary.ContainsKey("programs") ? dictionary["programs"] : null).Take(20).ToList();
+		List<object> raw = Util.List(dictionary.ContainsKey("programs") ? dictionary["programs"] : null).Take(50).ToList();
 		BrowsePage<Track> page = new BrowsePage<Track>();
 		foreach (object item in raw)
 		{
@@ -641,7 +641,9 @@ public sealed class NeteaseClient
 			{
 				track.Title = Util.Clean(Util.Str(dictionary2, "name")) ?? track.Title;
 				track.CoverUrl = Util.Str(dictionary2, "coverUrl") ?? track.CoverUrl;
-				track.PublishTime = Util.Long(dictionary2, "publishTime", 0L);
+				long published = Util.Long(dictionary2, "publishTime", 0L);
+				if (published <= 0L) published = Util.Long(dictionary2, "createTime", 0L);
+				track.PublishTime = published;
 				Dictionary<string, object> dictionary4 = Util.Obj(dictionary2.ContainsKey("dj") ? dictionary2["dj"] : null);
 				if (dictionary4 != null)
 				{
@@ -656,7 +658,7 @@ public sealed class NeteaseClient
 			}
 		}
 		page.Offset = offset + raw.Count;
-		page.More = raw.Count > 0 && Util.Bool(dictionary, "more", raw.Count == 20);
+		page.More = raw.Count > 0 && Util.Bool(dictionary, "more", raw.Count == 50);
 		return page;
 	}
 
