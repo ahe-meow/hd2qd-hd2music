@@ -3530,6 +3530,8 @@ namespace Hd2Qd.HD2Music
             UiComponents.ApplyTrackColumns(row, withEdit);
             TextBlock number = Mono(current ? "▶" : (index + 1).ToString("00"), 9.0, current ? Theme.Yellow : Theme.Muted);
             number.VerticalAlignment = VerticalAlignment.Center;
+            number.TextAlignment = TextAlignment.Right;
+            number.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
             number.LineHeight = 16.0;
             row.Children.Add(number);
             StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };

@@ -237,7 +237,10 @@ namespace Hd2Qd.HD2Music
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(LengthWidth) });
 
-            row.Children.Add(HeaderCell(a, 0));
+            var index = HeaderCell(a, 0);
+            index.TextAlignment = TextAlignment.Right;
+            index.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
+            row.Children.Add(index);
             row.Children.Add(HeaderCell(b, 1));
             TextBlock length = HeaderCell(c, 2);
             length.TextAlignment = TextAlignment.Right;

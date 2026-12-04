@@ -5955,6 +5955,17 @@ namespace Hd2Qd.HD2Music.Verify
             }
             Pass("PC workbench queue/radio/together: header grid is inset by RowInset on both sides, matching the Row style");
 
+            // The # header and row numbers share a right-aligned 8px gutter so index and title group.
+            if (!tableHeader.Contains("index.TextAlignment = TextAlignment.Right")
+                || !tableHeader.Contains("new Thickness(0.0, 0.0, 8.0, 0.0)")
+                || !Regex.IsMatch(trackRow, @"number\.TextAlignment\s*=\s*TextAlignment\.Right")
+                || !Regex.IsMatch(trackRow, @"number\.Margin\s*=\s*new\s+Thickness\(0\.0,\s*0\.0,\s*8\.0,\s*0\.0\)"))
+            {
+                Fail("PC workbench queue/radio/together: index column is not right-aligned with an 8px gutter");
+                return;
+            }
+            Pass("PC workbench queue/radio/together: index column is right-aligned with an 8px gutter");
+
             // Four 22px actions with 8px gaps and a 16px right inset keep EDIT over the buttons.
             if (!Regex.IsMatch(trackRow, @"UiComponents\.ApplyTrackColumns\(row,\s*withEdit\)")
                 || !Regex.IsMatch(trackRow, @"\.Width\s*=\s*22\.0")

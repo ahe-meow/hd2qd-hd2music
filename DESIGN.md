@@ -61,6 +61,8 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
   matching Windows text-field behaviour.
 - Track columns are one geometry shared by header and rows: **# 44 / TRACK * / LENGTH 88 /
   EDIT 144**. 144 is measured: four 22px actions + three 8px gaps + a 16px right inset.
+  The `#` header and row numbers are right-aligned with an 8px gutter so the index and title
+  read as one group; LENGTH and EDIT stay right-aligned.
 - The `Row` style has `Padding 12,7`; `TableHeader` insets the whole grid by `RowInset = 12` on
   both sides so every label sits above the value it names. `LENGTH` is right-aligned; `EDIT` is
   right-aligned with a 16px `EdgeInset` instead of touching the edge.
