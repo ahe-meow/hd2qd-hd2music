@@ -51,8 +51,10 @@ changing the visual world or adding external dependencies.
 - `SearchPage()` attaches a `ScrollViewer.ScrollChanged` handler like the radio episode list.
 - Near the bottom, if `UiState.SearchMore == "ready"` or `"error"` and a request is not pending,
   call `Engine.SearchMore(state.SearchSerial)`.
-- `RefreshSearch` includes `SearchSerial`, `SearchOffset`, `SearchMore` and result count in its
-  rebuild signature so appended rows appear and loading/error text is visible.
+- `RefreshSearch` includes `SearchSerial`, `SearchOffset`, result count and `SearchState` in its
+  rebuild signature so appended rows and the search-state loading text appear. `SearchMore` is
+  deliberately excluded: a `ready` → `loading` transition only starts a page request, so rebuilding
+  rows there would reset the `_searchPageRequested` guard and jump back to the top.
 
 ### Playlist row intent
 

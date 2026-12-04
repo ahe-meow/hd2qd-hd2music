@@ -505,6 +505,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return GetArtCore(key, delegate { return CoverService.Load(url, ffmpeg, size, thumbnail); }, thumbnail ? 2 : 7);
 	}
 
+	/// <summary>Content hash of the embedded bytes so a retag/rescan invalidates the cached image
+	/// instead of serving the old cover for the same local track id.</summary>
+	static string CoverHash(byte[] bytes)
+	{
+		unchecked
+		{
+			int hash = 17;
+			for (int i = 0; i < bytes.Length; i++)
+			{
+				hash = hash * 31 + bytes[i];
+			}
+			return hash.ToString("x8", CultureInfo.InvariantCulture);
+		}
+	}
+
 	/// <summary>Local embedded covers get their own cache key so they can never collide with an
 	/// URL, and reuse the same decode/cache pipeline as a downloaded image.</summary>
 	private CoverArt GetLocalArt(Track track, int size, bool thumbnail)
@@ -513,7 +528,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return null;
 		}
-		string key = "local|" + track.Id + "|" + size + "|" + (thumbnail ? "t" : "f");
+		string key = "local|" + track.Id + "|" + CoverHash(track.CoverBytes) + "|" + size + "|" + (thumbnail ? "t" : "f");
 		return GetArtCore(key, delegate { return CoverService.LoadBytes(track.CoverBytes, size, thumbnail); }, thumbnail ? 2 : 7);
 	}
 
@@ -1550,7 +1565,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		try
 		{
 			byte[] bytes = Convert.FromBase64String(value);
-			return bytes.Length <= 512 * 1024 ? bytes : new byte[0];
+			return bytes.Length <= LocalMetadata.MaxCoverBytes ? bytes : new byte[0];
 		}
 		catch
 		{
@@ -1622,6 +1637,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_localPlaying = true;
 		}
 		StartPlayAt(_index, 0.0);
+	}
+
+	/// <summary>The one queue-filter predicate, shared by the engine's count/publish paths and the
+	/// workbench view so visible rows and the reported match count can never disagree.</summary>
+	internal static bool QueueMatch(Track track, string query)
+	{
+		return (track.Title ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+			|| (track.Artist ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+			|| (track.Album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
 	}
 
 	void LocalCommand(string value)
@@ -2025,10 +2049,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				// of waiting for the throttled browser publish to recompute it.
 				lock (_lock)
 				{
-					_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t =>
-						(t.Title ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
-						|| (t.Artist ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
-						|| (t.Album ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0);
+					_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t => QueueMatch(t, _queueQuery));
 				}
 			}
 			else if (action == "filter_page" && int.TryParse(tail, out int first))
@@ -2087,10 +2108,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			rows.Add("track_first=" + _trackFirst.ToString(CultureInfo.InvariantCulture));
 			rows.Add("queue_revision=" + _queueRevision.ToString(CultureInfo.InvariantCulture));
 			rows.Add("queue_query=" + Util.Clean(_queueQuery));
-			_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t =>
-				(t.Title ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
-				|| (t.Artist ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
-				|| (t.Album ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0);
+			_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t => QueueMatch(t, _queueQuery));
 			rows.Add("queue_match_first=" + _queueMatchFirst.ToString(CultureInfo.InvariantCulture));
 			rows.Add("queue_match_count=" + _queueMatchCount.ToString(CultureInfo.InvariantCulture));
 			for (int i = 0; i < _queueTracks.Count && i < 15; i++)
@@ -3863,11 +3881,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (_searchKeyword == keyword)
+					if (_searchKeyword == keyword && _searchSerial == currentSerial)
 					{
 						_searchMore = "error";
+						_notice = "加载更多失败：" + ex.Message;
 					}
-					_notice = "加载更多失败：" + ex.Message;
 				}
 			}
 		});
@@ -6311,17 +6329,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		list8.Add("ui_protocol=2");
 		list8.Add("ui_open=" + (_uiOpen ? 1 : 0));
 		list8.Add("ui_rev=" + UiRev);
-		_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t =>
-			(t.Title ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
-			|| (t.Artist ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
-			|| (t.Album ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0);
+		_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t => QueueMatch(t, _queueQuery));
 		list8.Add("queue_query=" + Util.Clean(_queueQuery));
 		list8.Add("queue_match_count=" + _queueMatchCount.ToString(CultureInfo.InvariantCulture));
 		list8.Add("queue_match_first=" + _queueMatchFirst.ToString(CultureInfo.InvariantCulture));
-		foreach (Track hit in _queueTracks.Where(t => _queueQuery.Length > 0 &&
-			((t.Title ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
-			|| (t.Artist ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
-			|| (t.Album ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0)).Take(15))
+		foreach (Track hit in _queueTracks.Where(t => _queueQuery.Length > 0 && QueueMatch(t, _queueQuery)).Take(15))
 		{
 			list8.Add("queue_hit=" + hit.Id + "\t" + Util.Clean(hit.Title) + "\t" + Util.Clean(hit.Artist));
 		}

@@ -357,6 +357,7 @@
   "下移": "Move down",
   "移出队列": "Remove from queue",
   "设为下一首": "Play next",
+  "下一首播放": "Play next",
   "加入下一首": "Queue behind the current song",
   "EDIT": "EDIT",
   "单击结果开始播放，⇢ 插到当前歌曲之后": "Click a result to play it, ⇢ queues it behind the current song",

@@ -1665,8 +1665,16 @@ namespace Hd2Qd.HD2Music
             _queueCount = Mono("0", 9.0, Theme.Muted);
             _queueCount.Margin = new Thickness(8.0, 0.0, 0.0, 0.0);
             title.Children.Add(_queueCount);
-            _queueMatch = Mono("", 9.0, Theme.Yellow);
-            _queueMatch.Margin = new Thickness(10.0, 0.0, 0.0, 0.0);
+            // The match label mixes CJK with a count: use the UI font (Bahnschrift + YaHei) at a
+            // legible size instead of 9px Mono, keeping the adjacent count's vertical baseline.
+            _queueMatch = new TextBlock
+            {
+                FontFamily = Theme.Font("Ui"),
+                FontSize = 10.0,
+                Foreground = Theme.Yellow,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10.0, 0.0, 0.0, 0.0)
+            };
             title.Children.Add(_queueMatch);
             _queueClear = TinyButton("✕", "清除筛选", delegate
             {
@@ -3385,7 +3393,7 @@ namespace Hd2Qd.HD2Music
             {
                 // Filter only the view: `at` stays the original queue index so play and edit
                 // still address the engine's real row, not a position in the filtered list.
-                if (filtering && !QueueRowMatches(state.Queue[i], state.QueueQuery)) continue;
+                if (filtering && !Engine.QueueMatch(state.Queue[i], state.QueueQuery)) continue;
                 int at = i;
                 bool current = i == state.Index;
                 // the row being decoded is not editable: moving it would desync the stream
@@ -3401,13 +3409,6 @@ namespace Hd2Qd.HD2Music
             _queueEmpty.Text = I18n.Text(filtering ? "没有匹配的歌曲" : "队列为空。从音乐库选一张歌单，或搜索一首歌。");
             _queueEmpty.Visibility = (filtering ? _queue.Items.Count == 0 : state.Queue.Count == 0)
                 ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        static bool QueueRowMatches(Track track, string query)
-        {
-            return (track.Title ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
-                || (track.Artist ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
-                || (track.Album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         void SearchScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -3427,7 +3428,7 @@ namespace Hd2Qd.HD2Music
             _searchHint.Text = string.IsNullOrEmpty(state.SearchKeyword)
                 ? "输入关键词后回车；结果会按歌曲列出。"
                 : "关键词：" + state.SearchKeyword + "   ·   " + state.SearchResults.Count + " 首   ·   单击结果开始播放，⇢ 插到当前歌曲之后";
-            string signature = state.SearchSerial + ":" + state.SearchOffset + ":" + state.SearchMore
+            string signature = state.SearchSerial + ":" + state.SearchOffset
                 + ":" + state.SearchResults.Count + ":" + state.SearchState;
             if (signature == _searchSignature)
             {

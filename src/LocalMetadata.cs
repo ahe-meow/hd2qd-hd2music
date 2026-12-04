@@ -23,7 +23,8 @@ internal sealed class LocalMetadata
     /// <summary>Raw image bytes (JPEG/PNG/WebP), capped before they can reach the index.</summary>
     public byte[] Cover = new byte[0];
 
-    private const int MaxCoverBytes = 262144;
+    /// <summary>One cap for the persisted index and the loader that reads it back.</summary>
+    internal const int MaxCoverBytes = 262144;
     private const int HeadScanBytes = 512 * 1024;
     private const int TailScanBytes = 256 * 1024;
 

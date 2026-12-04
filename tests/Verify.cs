@@ -220,6 +220,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPaging(asm);
             CheckSearchPaging(asm);
             CheckPlaylistAppend(asm);
+            CheckFinalReviewFixes();
             CheckTab(asm, engineOf(asm));
             CheckPcWorkbenchComponents(asm);
             CheckInputBinding(asm);
@@ -1251,7 +1252,7 @@ namespace Hd2Qd.HD2Music.Verify
             string view = Path.Combine(root, "src", "PlayerView.cs");
             if (!File.Exists(view)) { Fail("queue filter feedback: src/PlayerView.cs not found"); return; }
             string source = File.ReadAllText(view);
-            foreach (string marker in new[] { "state.QueueQuery", "state.QueueMatchCount", "\"筛选：\"" })
+            foreach (string marker in new[] { "state.QueueQuery", "state.QueueMatchCount", "\"筛选：\"", "\"清除筛选\"", "\"没有匹配的歌曲\"" })
             {
                 if (!source.Contains(marker)) { Fail("queue filter feedback: PlayerView.cs lacks " + marker); return; }
             }
@@ -1259,8 +1260,12 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 string path = Path.Combine(root, "src", "Lang", lang);
                 if (!File.Exists(path)) { Fail("queue filter feedback: src/Lang/" + lang + " not found"); return; }
-                if (!File.ReadAllText(path).Contains("\"筛选：\""))
-                { Fail("queue filter feedback: " + lang + " lacks the match-count key 筛选："); return; }
+                string langSource = File.ReadAllText(path);
+                foreach (string key in new[] { "\"筛选：\"", "\"清除筛选\"", "\"没有匹配的歌曲\"" })
+                {
+                    if (!langSource.Contains(key))
+                    { Fail("queue filter feedback: " + lang + " lacks the key " + key); return; }
+                }
             }
 
             // The match/empty labels are composed with I18n.Text, so their rendered values are
@@ -1889,9 +1894,9 @@ namespace Hd2Qd.HD2Music.Verify
             object big = parse(Id3File(3, ConcatBytes(
                 Id3Frame("TIT2", Id3Text("big", 3)),
                 Id3Frame("APIC", Id3Apic(PngFixture(400 * 1024))))));
-            if (cover(big).Length == 0 || cover(big).Length > 512 * 1024)
+            if (cover(big).Length == 0 || cover(big).Length > 262144)
             {
-                Fail("local metadata: embedded cover was not capped before persisting: " + cover(big).Length);
+                Fail("local metadata: embedded cover exceeded the 262144-byte cap before persisting: " + cover(big).Length);
                 return;
             }
             Pass("local metadata: ID3v2.2/2.3, GBK fallback, MP4 ILST/mvhd and a bounded cover parse from raw bytes");
@@ -5296,6 +5301,79 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!source.Contains(marker)) { Fail("search paging: PlayerView.cs lacks " + marker); return; }
             }
             Pass("search paging: results list scroll handler requests the next page via Engine.SearchMore");
+        }
+
+        /// <summary>Final-review sweep: each finding is pinned at its owning source so a later
+        /// refactor cannot silently reintroduce the exact bug that was closed.</summary>
+        static void CheckFinalReviewFixes()
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string view = File.ReadAllText(Path.Combine(root, "src", "PlayerView.cs"));
+            string engine = File.ReadAllText(Path.Combine(root, "src", "Engine.cs"));
+            string localMeta = File.ReadAllText(Path.Combine(root, "src", "LocalMetadata.cs"));
+
+            // Visible text is bilingual in both directions, including the playlist row button.
+            foreach (string lang in new[] { "zh-CN.json", "en.json" })
+            {
+                string path = Path.Combine(root, "src", "Lang", lang);
+                if (!File.Exists(path)) { Fail("final review: src/Lang/" + lang + " not found"); return; }
+                if (!File.ReadAllText(path).Contains("\"下一首播放\""))
+                { Fail("final review: " + lang + " lacks the 下一首播放 key"); return; }
+            }
+
+            // A ready→loading SearchMore transition must not rebuild rows or reset the paging guard.
+            int searchAt = view.IndexOf("string signature = state.SearchSerial");
+            int searchEnd = searchAt < 0 ? -1 : view.IndexOf("if (signature == _searchSignature)", searchAt);
+            string searchSig = searchAt < 0 || searchEnd < 0 ? "" : view.Substring(searchAt, searchEnd - searchAt);
+            if (searchSig.Contains("SearchMore"))
+            { Fail("final review: RefreshSearch signature still includes SearchMore"); return; }
+            foreach (string part in new[] { "SearchSerial", "SearchOffset", "SearchResults.Count", "SearchState" })
+            {
+                if (!searchSig.Contains(part))
+                { Fail("final review: RefreshSearch signature lost " + part); return; }
+            }
+
+            // One bounded cover constant drives both the index writer and its loader.
+            if (!localMeta.Contains("internal const int MaxCoverBytes = 262144")
+                || !engine.Contains("bytes.Length <= LocalMetadata.MaxCoverBytes"))
+            { Fail("final review: the 262144 cover cap is not shared by the parser and DecodeCover"); return; }
+
+            // A retag/rescan must invalidate the cached image, not reuse the old bytes.
+            if (!engine.Contains("CoverHash(track.CoverBytes)"))
+            { Fail("final review: GetLocalArt cache key ignores cover bytes"); return; }
+
+            // One queue-filter predicate for counts, browser rows and the visible rows.
+            if (!engine.Contains("internal static bool QueueMatch(Track track, string query)")
+                || !view.Contains("Engine.QueueMatch("))
+            { Fail("final review: the shared QueueMatch predicate is not in use"); return; }
+            if (engine.Contains("(t.Title ?? \"\").IndexOf(_queueQuery"))
+            { Fail("final review: an inline queue-match predicate is still duplicated in Engine"); return; }
+
+            // A superseded search failure must not write _notice or flip _searchMore.
+            int moreAt = engine.IndexOf("public void SearchMore(string serial)");
+            int radioAt = moreAt < 0 ? -1 : engine.IndexOf("public void RadioSearch(string keyword)", moreAt);
+            string moreBody = moreAt < 0 || radioAt < 0 ? "" : engine.Substring(moreAt, radioAt - moreAt);
+            int catchAt = moreBody.IndexOf("catch (Exception ex)");
+            string catchBody = catchAt < 0 ? "" : moreBody.Substring(catchAt);
+            int guardAt = catchBody.IndexOf("_searchKeyword == keyword && _searchSerial == currentSerial");
+            int noticeAt = catchBody.IndexOf("_notice =");
+            if (guardAt < 0 || noticeAt <= guardAt)
+            { Fail("final review: SearchMore error path is not serial-guarded"); return; }
+
+            // CJK match label uses the UI font (Bahnschrift + YaHei), not 9px Mono.
+            int queueAt = view.IndexOf("title.Children.Add(SectionLabel(\"QUEUE\"));");
+            int queueEnd = queueAt < 0 ? -1 : view.IndexOf("_queueClear = TinyButton", queueAt);
+            string queueHead = queueAt < 0 || queueEnd < 0 ? "" : view.Substring(queueAt, queueEnd - queueAt);
+            if (!queueHead.Contains("_queueMatch = new TextBlock") || !queueHead.Contains("Theme.Font(\"Ui\")"))
+            { Fail("final review: the queue match label is not using the CJK-capable UI font"); return; }
+
+            Pass("final review: bilingual keys, stable search paging, shared 262144 cover cap, cache invalidation, one filter predicate, serial-guarded search errors and a legible match label");
         }
 
         static void CheckBrowseUi(Assembly asm)
