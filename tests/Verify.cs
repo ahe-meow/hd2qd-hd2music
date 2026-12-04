@@ -156,6 +156,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLocalFolderBar(asm);
             CheckLocalMusicUi(asm);
             CheckLocalMusicEngine(asm);
+            try { CheckLocalIndexPersistence(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local index persistence threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             try { CheckPlaybackHistory(asm); }
             catch (Exception e) { Fail("history check threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
             CheckUiProtocolAndQueue(asm);
@@ -1652,6 +1658,151 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The local index is a cache, not a work queue: folder add/remove only edits the
+        /// folder list (and prunes rows belonging to a removed folder), while the explicit 扫描
+        /// command is the only path that rescans. Version 2 rows carry a base64 cover, but the
+        /// loader still accepts old rows that have none. Task 5 owns the metadata upgrade; this
+        /// check only pins the on-disk schema and the scan-only refresh rule.</summary>
+        static void CheckLocalIndexPersistence(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string enginePath = Path.Combine(root, "src", "Engine.cs");
+            if (!File.Exists(enginePath)) { Fail("local index persistence: src/Engine.cs not found"); return; }
+            string source = File.ReadAllText(enginePath);
+
+            Func<string, string> methodBody = signature =>
+            {
+                int start = source.IndexOf(signature, StringComparison.Ordinal);
+                if (start < 0) return "";
+                int open = source.IndexOf('{', start);
+                if (open < 0) return "";
+                int depth = 0;
+                for (int i = open; i < source.Length; i++)
+                {
+                    if (source[i] == '{') depth++;
+                    else if (source[i] == '}' && --depth == 0) return source.Substring(open, i - open + 1);
+                }
+                return "";
+            };
+
+            string saveBody = methodBody("void SaveLocalIndex()");
+            if (!saveBody.Contains("\"version\", 2") || !saveBody.Contains("\"cover\"")
+                || !saveBody.Contains("Convert.ToBase64String"))
+            {
+                Fail("local index persistence: SaveLocalIndex does not write version 2 with a base64 cover field");
+                return;
+            }
+            string addBody = methodBody("void AddLocalFolder(string path)");
+            if (addBody.Length == 0 || addBody.Contains("ScanLocal"))
+            {
+                Fail("local index persistence: adding a folder still triggers ScanLocal");
+                return;
+            }
+            int removeAt = source.IndexOf("case \"remove_folder\":", StringComparison.Ordinal);
+            int nextCaseAt = removeAt < 0 ? -1 : source.IndexOf("case \"browse\":", removeAt);
+            if (removeAt < 0 || nextCaseAt < 0)
+            {
+                Fail("local index persistence: remove_folder case not found");
+                return;
+            }
+            string removeBody = source.Substring(removeAt, nextCaseAt - removeAt);
+            if (removeBody.Contains("ScanLocal") || !removeBody.Contains("RemoveAll")
+                || !removeBody.Contains("SaveLocalIndex()"))
+            {
+                Fail("local index persistence: remove_folder must prune rows and save the index without rescanning");
+                return;
+            }
+
+            // Runtime: a version 1 index with no cover still loads, and removing a folder prunes
+            // only that folder's rows and persists a version 2 index with a cover on every row.
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type utilType = asm.GetType("Hd2Qd.HD2Music.Util", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo serialize = utilType.GetMethod("Serialize", BindingFlags.Public | BindingFlags.Static);
+            // Util has both Parse(string) and Parse<T>(string); pick the non-generic overload.
+            MethodInfo parse = utilType.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(m => m.Name == "Parse" && !m.IsGenericMethodDefinition
+                    && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string));
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo rowsField = engineType.GetField("_localTracks", f);
+            FieldInfo foldersField = engineType.GetField("_localFolders", f);
+            if (command == null || serialize == null || parse == null || rowsField == null || foldersField == null)
+            {
+                Fail("local index persistence: engine/util persistence seam is missing");
+                return;
+            }
+
+            object engine = engineOf(asm);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-index-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(temp, "music");
+            string other = Path.Combine(temp, "other");
+            Directory.CreateDirectory(music);
+            Directory.CreateDirectory(other);
+            string a = Path.Combine(music, "a.mp3");
+            string b = Path.Combine(other, "b.mp3");
+            string c = Path.Combine(other, "c.mp3");
+            File.WriteAllText(a, new string('x', 256));
+            File.WriteAllText(b, new string('x', 256));
+            File.WriteAllText(c, new string('x', 256));
+            string indexFile = Path.Combine(temp, "ncm_local_index.json");
+            var oldRows = new object[]
+            {
+                new Dictionary<string, object> { { "id", "idA" }, { "path", a }, { "title", "A" }, { "artist", "" }, { "album", "" }, { "duration", 0.0 } },
+                new Dictionary<string, object> { { "id", "idB" }, { "path", b }, { "title", "B" }, { "artist", "" }, { "album", "" }, { "duration", 0.0 } }
+            };
+            File.WriteAllText(Path.Combine(temp, "ncm_local_folders.json"),
+                (string)serialize.Invoke(null, new object[] { new Dictionary<string, object> {
+                    { "version", 1 }, { "folders", new[] { music, other } } } }));
+            File.WriteAllText(indexFile,
+                (string)serialize.Invoke(null, new object[] { new Dictionary<string, object> {
+                    { "version", 1 }, { "tracks", oldRows } } }));
+            engineType.GetField("Root").SetValue(engine, temp);
+            try
+            {
+                command.Invoke(engine, new object[] { "local_music load", 0.0 });
+                if (((System.Collections.ICollection)rowsField.GetValue(engine)).Count != 2)
+                {
+                    Fail("local index persistence: version 1 rows without a cover were not loaded");
+                    return;
+                }
+                string hex = BitConverter.ToString(Encoding.UTF8.GetBytes(music)).Replace("-", "").ToLowerInvariant();
+                command.Invoke(engine, new object[] { "local_music remove_folder " + hex, 0.0 });
+                for (int i = 0; i < 10; i++) Thread.Sleep(50); // let a stray background rescan settle
+
+                var folders = (System.Collections.ICollection)foldersField.GetValue(engine);
+                var kept = (System.Collections.IEnumerable)rowsField.GetValue(engine);
+                string remaining = string.Join("|", kept.Cast<object>().Select(x =>
+                    (string)x.GetType().GetField("Path").GetValue(x)));
+                if (folders.Count != 1 || remaining != b)
+                {
+                    Fail("local index persistence: remove_folder did not prune only that folder's rows (kept=" + remaining + " folders=" + folders.Count + ")");
+                    return;
+                }
+                var saved = (Dictionary<string, object>)parse.Invoke(null,
+                    new object[] { File.ReadAllText(indexFile) });
+                int version = Convert.ToInt32(saved["version"], CultureInfo.InvariantCulture);
+                object[] savedRows = (object[])saved["tracks"];
+                bool covered = version == 2 && savedRows.Length == 1
+                    && ((Dictionary<string, object>)savedRows[0]).ContainsKey("cover");
+                if (!covered)
+                {
+                    Fail("local index persistence: remove_folder did not persist a version 2 index with a cover field");
+                    return;
+                }
+                Pass("local index persistence: saved rows carry a base64 cover, old rows still load, folder removal prunes by path and no folder action rescans");
+            }
+            finally
+            {
+                try { Directory.Delete(temp, true); } catch { }
             }
         }
 

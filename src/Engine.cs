@@ -31,6 +31,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		public string Artist = "";
 		public string Album = "";
 		public double Duration;
+		// Written to the version 2 index as base64. Task 5 fills it from LocalMetadata;
+		// until then it stays empty and old rows without a cover still load.
+		public byte[] Cover = new byte[0];
 	}
 
 	private sealed class PasswordCredentials
@@ -1214,7 +1217,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_localFolders.Add(path);
 		}
 		SaveLocalFolders();
-		ScanLocal();
+		// Folder changes only edit the folder list; the explicit 扫描 command rescans.
 	}
 
 	void LoadLocalFolders()
@@ -1424,11 +1427,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			var body = new Dictionary<string, object>
 			{
-				{ "version", 1 },
+				{ "version", 2 },
 				{ "tracks", rows.Select(x => new Dictionary<string, object>
 				{
 					{ "id", x.Id }, { "path", x.Path }, { "title", x.Title },
-					{ "artist", x.Artist }, { "album", x.Album }, { "duration", x.Duration }
+					{ "artist", x.Artist }, { "album", x.Album }, { "duration", x.Duration },
+					{ "cover", Convert.ToBase64String(x.Cover ?? new byte[0]) }
 				}).ToArray() }
 			};
 			Util.AtomicWrite(LocalIndexFile, Util.Serialize(body));
@@ -1443,7 +1447,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		try
 		{
 			Dictionary<string, object> saved = Util.Parse<Dictionary<string, object>>(Util.ReadText(LocalIndexFile));
-			if (saved == null || !saved.TryGetValue("tracks", out object rows) || !(rows is object[] list))
+			// JavaScriptSerializer.Deserialize<T> yields ArrayList for nested arrays while
+			// DeserializeObject yields object[]; accept both so a saved index really loads.
+			if (saved == null || !saved.TryGetValue("tracks", out object rows) || !(rows is System.Collections.IEnumerable list))
 			{
 				return;
 			}
@@ -1461,6 +1467,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						continue;
 					}
+					// Old rows have no "cover"; the field initializer keeps them empty. Task 5
+					// upgrades metadata and fills Cover from LocalMetadata on load.
 					_localTracks.Add(new LocalTrack
 					{
 						Id = Util.Str(item, "id"), Path = path, Title = Util.Str(item, "title"),
@@ -1601,11 +1609,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_localFolder = "";
 					}
 					_localFirst = 1;
-					_localTracks.Clear();
-					_localReady = false;
+					// Prune this folder's rows instead of clearing the index; a removed folder's
+					// tracks must not reappear after restart, but other folders stay indexed.
+					string prefix = (path ?? "").Replace('/', '\\').TrimEnd('\\');
+					if (prefix.Length > 0)
+					{
+						_localTracks.RemoveAll(x =>
+						{
+							string candidate = (x.Path ?? "").Replace('/', '\\');
+							return string.Equals(candidate, prefix, StringComparison.OrdinalIgnoreCase)
+								|| candidate.StartsWith(prefix + "\\", StringComparison.OrdinalIgnoreCase);
+						});
+					}
+					_localReady = _localTracks.Count > 0;
 				}
 				SaveLocalFolders();
-				ScanLocal();
+				SaveLocalIndex();
 			}
 			break;
 		case "browse":
