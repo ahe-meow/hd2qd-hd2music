@@ -4320,10 +4320,12 @@ namespace Hd2Qd.HD2Music.Verify
             { Fail("radio sort: Track.PublishTime is missing"); return; }
             if (!source["NeteaseClient.cs"].Contains("publishTime"))
             { Fail("radio sort: RadioPrograms does not retain publishTime"); return; }
+            string programsBody = MethodBody(source["NeteaseClient.cs"],
+                "public BrowsePage<Track> RadioPrograms(string identifier, Dictionary<string, string> cookies, int offset)");
             if (!source["NeteaseClient.cs"].Contains("\"createTime\"")
-                || !source["NeteaseClient.cs"].Contains("{ \"limit\", 50 }")
-                || !source["NeteaseClient.cs"].Contains("Take(50)"))
-            { Fail("radio sort: programs must fall back to createTime and fetch 50 per page"); return; }
+                || programsBody == null || !programsBody.Contains("{ \"limit\", 20 }")
+                || !programsBody.Contains("Take(20)"))
+            { Fail("radio sort: programs must fall back to createTime and fetch 20 per page"); return; }
             int postAt = source["Engine.cs"].IndexOf("void PostPodcast(", StringComparison.Ordinal);
             int moreAt = postAt < 0 ? -1 : source["Engine.cs"].IndexOf("public void PodcastMore(", postAt, StringComparison.Ordinal);
             string postBody = postAt >= 0 && moreAt > postAt
@@ -4334,7 +4336,7 @@ namespace Hd2Qd.HD2Music.Verify
                 ? postBody.Substring(catchAt, noticeAt - catchAt) : "";
             if (!catchBody.Contains("if (_podcastSerial == serial && _podcastChannel == channelId)"))
             { Fail("radio sort: stale program errors must not write the status notice"); return; }
-            foreach (string marker in new[] { "PodcastMaxPages = 50", "PodcastMaxTracks = 1000", "PodcastRequestGapMs = 1000", "PodcastRetryDelayMs = 1500", "SetPodcastSort(string key)", "SortPodcastTracks()" })
+            foreach (string marker in new[] { "PodcastRequestGapMs = 1000", "PodcastRetryDelayMs = 1500", "SetPodcastSort(string key)", "SortPodcastTracks()" })
             {
                 if (!source["Engine.cs"].Contains(marker)) { Fail("radio sort: Engine.cs lacks " + marker); return; }
             }
@@ -4347,7 +4349,7 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 if (!source["UiState.cs"].Contains(marker)) { Fail("radio sort: UiState.cs lacks " + marker); return; }
             }
-            Pass("radio sort: full-load bounds, PublishTime, sort command and snapshot fields present");
+            Pass("radio sort: 20-page paging, PublishTime, sort command and snapshot fields present");
         }
 
         /// <summary>Durable behavioural check for the Engine-owned sort. Source markers can be
@@ -4500,7 +4502,7 @@ namespace Hd2Qd.HD2Music.Verify
         /// <summary>Task 2: the radio card exposes sort intent through two compact buttons and
         /// drops the old more-episodes control. The source check reads PlayerView.cs and both
         /// language files; the sort-ui probe exercises the live buttons and snapshot.
-        /// Task 3 adds the complementary guards: an inert Engine.PodcastMore, a game-side
+        /// Task 3 adds complementary guards: scroll paging, a game-side
         /// PodcastFilter, and a UI that only sends intent instead of keeping a sorted copy.</summary>
         static void CheckRadioSortUi(Assembly asm)
         {
@@ -4522,8 +4524,9 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 if (!source.Contains(marker)) { Fail("radio sort UI: PlayerView.cs lacks " + marker); return; }
             }
-            if (source.Contains("_episodeMore") || source.Contains("\"更多节目\""))
-            { Fail("radio sort UI: PlayerView.cs still builds the more-episodes control"); return; }
+            if (!source.Contains("AddHandler(ScrollViewer.ScrollChangedEvent")
+                || !source.Contains("EpisodeScrollChanged"))
+            { Fail("radio sort UI: episode list does not load the next page on scroll"); return; }
             foreach (string label in new[] { "时间 ↓", "时间 ↑", "标题 ↓", "标题 ↑" })
             {
                 if (!source.Contains("\"" + label + "\"")) { Fail("radio sort UI: PlayerView.cs lacks the label " + label); return; }
@@ -4547,9 +4550,8 @@ namespace Hd2Qd.HD2Music.Verify
             string moreBody = MethodBody(engineSource, "public void PodcastMore(string channel, string offset)");
             if (moreBody == null) { Fail("radio sort UI: Engine.PodcastMore(string, string) not found"); return; }
             string moreCode = WithoutComments(moreBody);
-            if (!moreCode.StartsWith("return;", StringComparison.Ordinal)
-                || Regex.IsMatch(moreCode, @"\bApi\.|\bPost\s*\("))
-            { Fail("radio sort UI: Engine.PodcastMore is not an inert immediate return"); return; }
+            if (!moreCode.Contains("LoadProgramPage") || moreCode.StartsWith("return;", StringComparison.Ordinal))
+            { Fail("radio sort UI: Engine.PodcastMore does not fetch the next page"); return; }
 
             // Review Focus (filter/more): an active filter stays a game-side snapshot field —
             // it touches only local state and issues no hidden network request.
@@ -4564,7 +4566,7 @@ namespace Hd2Qd.HD2Music.Verify
             // private copy of the episode list (no local OrderBy/Sort, no PodcastTracks write).
             if (Regex.IsMatch(source, @"\bOrderBy\s*\(|\.Sort\s*\(") || Regex.IsMatch(source, @"PodcastTracks\s*="))
             { Fail("radio sort UI: PlayerView keeps a second sorted copy of podcast tracks"); return; }
-            Pass("radio sort UI: sort intent only, inert more/filter, labels and bilingual keys present");
+            Pass("radio sort UI: sort intent only, scroll paging, labels and bilingual keys present");
         }
 
         /// <summary>The mod pages the radio and episode lists itself; it needs the next offset,

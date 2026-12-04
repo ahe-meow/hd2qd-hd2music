@@ -315,9 +315,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private readonly List<Track> _podcastTracks = new List<Track>();
 
-	/// <summary>The whole episode list is loaded up front; these bound a broken or endless API.</summary>
-	private const int PodcastMaxPages = 50;
-	private const int PodcastMaxTracks = 1000;
 	/// <summary>The program endpoint answers 405 after a short burst. Space requests and retry once.</summary>
 	private const int PodcastRequestGapMs = 1000;
 	private const int PodcastRetryDelayMs = 1500;
@@ -4221,55 +4218,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				int at = 0;
-				int pages = 0;
-				bool truncated = false;
-				var accumulated = new List<Track>();
-				while (true)
-				{
-					if (pages >= PodcastMaxPages || accumulated.Count >= PodcastMaxTracks)
-					{
-						truncated = true;
-						break;
-					}
-					BrowsePage<Track> page = LoadProgramPage(channelId, cookies, at, serial);
-					if (page == null) return;
-					pages++;
-					int before = at;
-					at = page.Offset;
-					lock (_lock)
-					{
-						if (_podcastSerial != serial || _podcastChannel != channelId) return;
-					}
-					foreach (Track row in page.Rows)
-					{
-						if (accumulated.Count >= PodcastMaxTracks)
-						{
-							truncated = true;
-							break;
-						}
-						accumulated.Add(row);
-					}
-					lock (_lock)
-					{
-						if (_podcastSerial != serial || _podcastChannel != channelId) return;
-						_podcastTracks.Clear();
-						_podcastTracks.AddRange(accumulated);
-						_podcastState = "loading";
-					}
-					if (!page.More || at <= before) break;
-				}
+				BrowsePage<Track> page = LoadProgramPage(channelId, cookies, 0, serial);
+				if (page == null) return;
 				lock (_lock)
 				{
-					if (_podcastSerial == serial && _podcastChannel == channelId)
-					{
-						SortPodcastTracks();
-						_podcastOffset = at;
-						_podcastState = "ready";
-						_podcastMore = "end";
-						if (truncated) _notice = I18n.Text("节目仅显示前 1000 期");
-						else _notice = "";
-					}
+					if (_podcastSerial != serial || _podcastChannel != channelId) return;
+					_podcastTracks.Clear();
+					_podcastTracks.AddRange(page.Rows);
+					SortPodcastTracks();
+					_podcastOffset = page.Offset;
+					_podcastMore = page.More ? "ready" : "end";
+					_podcastState = "ready";
+					_notice = "";
 				}
 			}
 			catch (Exception ex)
@@ -4298,11 +4258,59 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
-	/// <summary>Kept for existing F7/protocol callers. PostPodcast already loads the whole list,
-	/// so "more" has nothing left to fetch.</summary>
+	/// <summary>Append one 20-episode page when the episode list is scrolled to the bottom.</summary>
 	public void PodcastMore(string channel, string offset)
 	{
-		return;
+		string channelId;
+		string at;
+		int serial;
+		lock (_lock)
+		{
+			if (!string.IsNullOrEmpty(channel) && !string.Equals(channel, _podcastChannel, StringComparison.Ordinal)) return;
+			if (!string.IsNullOrEmpty(offset) && !string.Equals(offset, _podcastOffset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)) return;
+			if (_podcastMore != "ready" && _podcastMore != "error") return;
+			channelId = _podcastChannel;
+			serial = _podcastSerial;
+			at = _podcastOffset.ToString(CultureInfo.InvariantCulture);
+			_podcastMore = "loading";
+		}
+		if (string.IsNullOrEmpty(channelId))
+		{
+			lock (_lock) { _podcastMore = "end"; }
+			return;
+		}
+		Dictionary<string, string> cookies = Api.Session.Cookies;
+		int start = int.Parse(at, CultureInfo.InvariantCulture);
+		Post(delegate
+		{
+			try
+			{
+				BrowsePage<Track> page = LoadProgramPage(channelId, cookies, start, serial);
+				if (page == null) return;
+				lock (_lock)
+				{
+					if (_podcastSerial != serial || _podcastChannel != channelId) return;
+					foreach (Track row in page.Rows)
+						if (!_podcastTracks.Any(track => string.Equals(track.Id, row.Id, StringComparison.Ordinal)))
+							_podcastTracks.Add(row);
+					SortPodcastTracks();
+					_podcastOffset = page.Offset;
+					_podcastMore = page.More && page.Offset > start ? "ready" : "end";
+					_notice = "";
+				}
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (_podcastSerial == serial && _podcastChannel == channelId)
+					{
+						_podcastMore = "error";
+						_notice = "加载更多节目失败：" + ex.Message;
+					}
+				}
+			}
+		});
 	}
 
 	public void RadioPlay(RadioChannel channel)

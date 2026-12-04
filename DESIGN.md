@@ -66,7 +66,7 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
   right-aligned with a 16px `EdgeInset` instead of touching the edge.
 - Numbers, times and counts use `MonoText` / the `Mono` font. Single-line truncated text keeps
   its full value in a ToolTip; Chinese never drops below 12px.
-- Radio programs are fetched **50 per page**; the endpoint's `publishTime` is absent, so sort
+- Radio programs are fetched **20 per page**; the first page loads with the channel, and the next page loads when the list is scrolled to the bottom. The endpoint's `publishTime` is absent, so sort
   time falls back to each program's `createTime`. The default order is **time ascending**.
   Program requests are spaced by 1000ms with one retry; a superseded channel's API error must
   never write the status notice or replace the current list.

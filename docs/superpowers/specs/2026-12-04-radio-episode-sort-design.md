@@ -70,7 +70,7 @@ publish time or title, in ascending or descending order.
 
 ### Verification
 
-- `Verify.exe`: source assertions for full-load loop bounds, `PublishTime`, snapshot fields,
+- `Verify.exe`: source assertions for 20-page requests, `PublishTime`, snapshot fields,
   `SetPodcastSort`, and the absence of the "更多节目" UI control.
 - `Verify.exe` runtime assertion (durable): inject three `Track`s with distinct `PublishTime` and
   `Title` into the Engine's private `_podcastTracks`, call `SetPodcastSort` by reflection, and assert
@@ -78,7 +78,7 @@ publish time or title, in ascending or descending order.
   ascending, title reverse and unknown-key fallback. It also asserts `_podcastSerial` and
   `_podcastRequesting` are unchanged across every sort call — that is the "no new API request"
   proof; an episode-count check alone cannot detect a refetch.
-- The 1000-episode cap and stuck-offset termination are covered by the full-load source assertions
+- The stuck-offset termination is covered by the `PodcastMore` source assertion
   and the loop's termination logic, not by a runtime fake-API probe: injecting a fake API is outside
   this design's scope. No 1000/truncation runtime probe exists.
 - `cmd /c build.bat` must be fully green; render the radio page at 1120x760 and inspect the

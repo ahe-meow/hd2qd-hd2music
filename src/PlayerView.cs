@@ -181,6 +181,7 @@ namespace Hd2Qd.HD2Music
 
         ListBox _channels;
         ListBox _episodes;
+        bool _episodePageRequested;
         TextBlock _channelEmpty;
         TextBlock _episodeEmpty;
         TextBlock _episodeTitle;
@@ -1997,6 +1998,8 @@ namespace Hd2Qd.HD2Music
                 ItemContainerStyle = Theme.S("Row"),
                 Margin = new Thickness(2.0, 4.0, 2.0, 4.0)
             };
+            _episodes.AddHandler(ScrollViewer.ScrollChangedEvent,
+                new ScrollChangedEventHandler(EpisodeScrollChanged));
             episodesBody.Children.Add(_episodes);
             _episodeEmpty = new TextBlock
             {
@@ -3393,6 +3396,18 @@ namespace Hd2Qd.HD2Music
             _searchEmpty.Text = state.SearchState == "loading" ? "正在搜索…" : "输入关键词，结果会按歌曲列出。";
         }
 
+        void EpisodeScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (!(e.OriginalSource is ScrollViewer viewer)) return;
+            if (viewer.VerticalOffset + viewer.ViewportHeight < viewer.ExtentHeight - 24.0) return;
+            if (_episodePageRequested) return;
+            UiState state = _engine.Snapshot();
+            if (state.PodcastMore != "ready" && state.PodcastMore != "error") return;
+            if (string.IsNullOrEmpty(_podcastId) || state.PodcastTracks.Count == 0) return;
+            _episodePageRequested = true;
+            _engine.PodcastMore(_podcastId, null);
+        }
+
         void RefreshRadio(UiState state)
         {
             _channelEmpty.Visibility = state.Radios.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -3471,6 +3486,7 @@ namespace Hd2Qd.HD2Music
             if (episodeSignature != _radioEpisodeSignature)
             {
                 _radioEpisodeSignature = episodeSignature;
+                _episodePageRequested = false;
                 _episodes.Items.Clear();
                 for (int i = 0; i < state.PodcastTracks.Count; i++)
                 {

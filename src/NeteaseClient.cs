@@ -614,7 +614,7 @@ public sealed class NeteaseClient
 		Dictionary<string, object> dictionary = ApiCallOn(session, "/api/dj/program/byradio", new Dictionary<string, object>
 		{
 			{ "radioId", identifier },
-			{ "limit", 50 },
+			{ "limit", 20 },
 			{ "offset", offset },
 			{ "asc", false }
 		}, "POST");
@@ -622,7 +622,7 @@ public sealed class NeteaseClient
 		{
 			throw new ApiException("radio programs request failed");
 		}
-		List<object> raw = Util.List(dictionary.ContainsKey("programs") ? dictionary["programs"] : null).Take(50).ToList();
+		List<object> raw = Util.List(dictionary.ContainsKey("programs") ? dictionary["programs"] : null).Take(20).ToList();
 		BrowsePage<Track> page = new BrowsePage<Track>();
 		foreach (object item in raw)
 		{
@@ -658,7 +658,7 @@ public sealed class NeteaseClient
 			}
 		}
 		page.Offset = offset + raw.Count;
-		page.More = raw.Count > 0 && Util.Bool(dictionary, "more", raw.Count == 50);
+		page.More = raw.Count > 0 && Util.Bool(dictionary, "more", raw.Count == 20);
 		return page;
 	}
 
