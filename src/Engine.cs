@@ -269,6 +269,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _localGroup = "";
 	private string _localNotice = "";
 	private int _localFirst = 1;
+	// The game's F7 local page pages the 10-row browser snapshot; the PC workbench still
+	// scrolls the whole index. They cannot share one cursor.
+	private int _localUiFirst;
 	private bool _localBusy;
 	private bool _localReady;
 	private bool _localIndexing;
@@ -1648,6 +1651,30 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			|| (track.Album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
 	}
 
+	string LocalPathFromArg(string arg)
+	{
+		if (string.IsNullOrEmpty(arg))
+		{
+			return "";
+		}
+		lock (_localGate)
+		{
+			string byKey = _localFolders.FirstOrDefault(x => string.Equals(LocalKey(x), arg, StringComparison.OrdinalIgnoreCase));
+			if (byKey != null)
+			{
+				return byKey;
+			}
+		}
+		try
+		{
+			return arg.Length % 2 == 0 ? Encoding.UTF8.GetString(Hex(arg)) : arg;
+		}
+		catch
+		{
+			return arg;
+		}
+	}
+
 	void LocalCommand(string value)
 	{
 		if (_lockedOut)
@@ -1666,39 +1693,102 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			LoadLocalFolders();
 			LoadLocalIndex();
 			break;
-		case "folder":
+		case "choose":
 			{
-				string path = arg;
-				try
+				var app = System.Windows.Application.Current;
+				if (app == null)
 				{
-					if (arg.Length > 0 && arg.Length % 2 == 0)
+					break;
+				}
+				app.Dispatcher.Invoke(new Action(delegate { PickLocalDirectory(); }));
+			}
+			break;
+		case "page":
+			{
+				if (int.TryParse(arg, out int page) && page >= 1)
+				{
+					lock (_localGate)
 					{
-						path = Encoding.UTF8.GetString(Hex(arg));
+						_localUiFirst = Math.Max(0, (page - 1) * 10);
+					}
+					NotebookBump();
+				}
+			}
+			break;
+		case "next":
+		case "prev":
+			lock (_localGate)
+			{
+				_localUiFirst = Math.Max(0, _localUiFirst + (action == "next" ? 10 : -10));
+			}
+			NotebookBump();
+			break;
+		case "locate":
+			{
+				string id = "";
+				lock (_lock)
+				{
+					if (_index >= 0 && _index < _queueTracks.Count)
+					{
+						id = _queueTracks[_index].Id;
 					}
 				}
-				catch
+				if (id.Length > 0)
 				{
+					LocalTrack[] all;
+					lock (_localGate)
+					{
+						all = _localTracks.OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase).ToArray();
+					}
+					int found = all.ToList().FindIndex(x => x.Id == id);
+					if (found >= 0)
+					{
+						lock (_localGate)
+						{
+							_localQuery = ""; _localGroup = "";
+							_localUiFirst = found / 10 * 10;
+						}
+						NotebookBump();
+					}
 				}
+			}
+			break;
+		case "enqueue_next":
+			{
+				string[] fields = arg.Split(' ');
+				if (fields.Length == 2 && int.TryParse(fields[0], out int revision) && revision == _queueRevision)
+				{
+					LocalTrack track;
+					lock (_localGate)
+					{
+						track = _localTracks.FirstOrDefault(x => x.Id == fields[1]);
+					}
+					if (track != null && string.Equals(_currentListId, "local", StringComparison.Ordinal)
+						&& (_state == "playing" || _state == "paused"))
+					{
+						PlayNextTrack(new Track
+						{
+							Id = track.Id, Title = track.Title, Artist = track.Artist, Album = track.Album,
+							Duration = track.Duration, LocalPath = track.Path, CoverBytes = track.Cover ?? new byte[0]
+						});
+					}
+				}
+			}
+			break;
+		case "folder":
+			{
+				string path = LocalPathFromArg(arg);
 				lock (_localGate)
 				{
 					_localFolder = path;
 					_localFirst = 1;
+					_localUiFirst = 0;
 				}
 			}
 			break;
 		case "remove_folder":
 			{
-				string path = arg;
-				try
-				{
-					if (arg.Length > 0 && arg.Length % 2 == 0)
-					{
-						path = Encoding.UTF8.GetString(Hex(arg));
-					}
-				}
-				catch
-				{
-				}
+				string path = LocalPathFromArg(arg);
 				lock (_localGate)
 				{
 					_localFolders.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
@@ -1707,6 +1797,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_localFolder = "";
 					}
 					_localFirst = 1;
+					_localUiFirst = 0;
 					// Prune this folder's rows instead of clearing the index; a removed folder's
 					// tracks must not reappear after restart, but other folders stay indexed.
 					string prefix = (path ?? "").Replace('/', '\\').TrimEnd('\\');
@@ -1771,7 +1862,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		case "open":
 			try
 			{
-				string folder = string.IsNullOrEmpty(_localFolder) ? LocalDefaultFolder : _localFolder;
+				string folder = string.IsNullOrEmpty(arg) ? (string.IsNullOrEmpty(_localFolder) ? LocalDefaultFolder : _localFolder) : LocalPathFromArg(arg);
 				if (File.Exists(folder))
 				{
 					folder = Path.GetDirectoryName(folder) ?? LocalDefaultFolder;
@@ -2099,9 +2190,166 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
+	void AppendLocalBrowseRows(List<string> rows)
+	{
+		LocalTrack[] all;
+		string query, mode, group, folderFilter;
+		int first;
+		lock (_localGate)
+		{
+			all = _localTracks.ToArray();
+			query = _localQuery; mode = _localMode; group = _localGroup;
+			folderFilter = _localFolder; first = _localUiFirst;
+		}
+		IEnumerable<LocalTrack> visible = all;
+		if (!string.IsNullOrEmpty(folderFilter))
+		{
+			visible = visible.Where(x => string.Equals(LocalKey(Path.GetDirectoryName(x.Path)), folderFilter, StringComparison.OrdinalIgnoreCase)
+				|| (x.Path ?? "").StartsWith(folderFilter, StringComparison.OrdinalIgnoreCase));
+		}
+		if (!string.IsNullOrEmpty(query))
+		{
+			visible = visible.Where(x => (x.Title ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (x.Artist ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (x.Album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+		}
+		if (!string.IsNullOrEmpty(group) && (mode == "artist" || mode == "album"))
+		{
+			visible = visible.Where(x => string.Equals(mode == "artist" ? x.Artist : x.Album, group, StringComparison.OrdinalIgnoreCase));
+		}
+		List<LocalTrack> page = visible.Skip(first).Take(10).ToList();
+		rows.Add("local_notice=" + Util.Clean(_localNotice));
+		rows.Add("local_busy=" + (_localBusy ? 1 : 0));
+		rows.Add("local_ready=" + (_localReady ? 1 : 0));
+		rows.Add("local_folder=" + Util.Clean(_localFolder));
+		rows.Add("local_folder_filter=" + Util.Clean(folderFilter));
+		lock (_localGate)
+		{
+			foreach (string path in _localFolders)
+			{
+				string leaf = Path.GetFileName(path.TrimEnd('\\', '/'));
+				if (string.IsNullOrEmpty(leaf))
+				{
+					leaf = path;
+				}
+				rows.Add("local_root=" + LocalKey(path) + "\t" + (Directory.Exists(path) ? 1 : 0)
+					+ "\t" + Util.Clean(leaf) + "\t" + Util.Clean(path));
+			}
+		}
+		rows.Add("local_serial=" + first.ToString(CultureInfo.InvariantCulture));
+		rows.Add("local_first=" + first.ToString(CultureInfo.InvariantCulture));
+		rows.Add("local_total=" + visible.Count().ToString(CultureInfo.InvariantCulture));
+		rows.Add("local_query=" + Util.Clean(query));
+		rows.Add("local_mode=" + Util.Clean(mode));
+		rows.Add("local_group=" + Util.Clean(group));
+		rows.Add("local_indexing=" + (_localIndexing ? 1 : 0));
+		foreach (LocalTrack local in page)
+		{
+			// the mod expects title / detail / artist, while the plugin's own state file uses
+			// title / artist / album; detail is the album or the containing folder's name
+			string detail = Util.Clean(local.Album);
+			if (string.IsNullOrEmpty(detail))
+			{
+				detail = Path.GetFileName(Path.GetDirectoryName(local.Path) ?? "");
+			}
+			rows.Add("local_row=" + local.Id + "\t" + Util.Clean(local.Title) + "\t" + detail + "\t" + Util.Clean(local.Artist));
+		}
+		if (_mania != null)
+		{
+			rows.Add("mania_notice=" + Util.Clean(_mania.Notice));
+			rows.Add("mania_pasted_text=" + Util.Clean(_mania.Query));
+			rows.Add("mania_local=" + Util.Clean(_mania.RunPhase));
+			foreach (ManiaEntry entry in _mania.Visible().Take(20))
+			{
+				rows.Add("mania_row=" + entry.Id + "\t" + Util.Clean(entry.Title) + "\t" + Util.Clean(entry.Artist) + "\t" + entry.Keys + "\t" + entry.Notes);
+			}
+		}
+		foreach (var device in WaveOut.Devices())
+		{
+			rows.Add("audio_device_row=" + device.Key + "\t" + Util.Clean(device.Value));
+		}
+		foreach (RecentEntry recent in _recent.Take(40))
+		{
+			rows.Add("recent_track=" + recent.Id + "\t" + Util.Clean(recent.Title) + "\t" + Util.Clean(recent.Artist));
+		}
+	}
+
+	/// <summary>Rows the game's F7 pages read from ncm_browser.txt while the UI is open. The 1.3.9
+	/// mod ignores ncm_state.txt for browse data once ui_rev is present, so every row its pages
+	/// render has to appear here too; only the queue rows are different.</summary>
 	List<string> BrowserRows()
 	{
 		var rows = new List<string> { "ui_rev=" + UiRev };
+		AppendLocalBrowseRows(rows);
+		lock (_lock)
+		{
+			if (_recommendState.Length > 0)
+			{
+				rows.Add("recommend_state=" + _recommendState);
+				rows.Add("recommend_more=" + _recommendMore);
+			}
+			if (_radioState.Length > 0)
+			{
+				rows.Add("radio_state=" + _radioState);
+				rows.Add("radio_serial=" + _radioSerial.ToString(CultureInfo.InvariantCulture));
+				rows.Add("radio_keyword=" + Util.Clean(_radioKeyword));
+				rows.Add("radio_more=" + _radioMore);
+				rows.Add("radio_offset=" + _radioOffset.ToString(CultureInfo.InvariantCulture));
+			}
+			if (_podcastChannel.Length > 0)
+			{
+				rows.Add("podcast_id=" + _podcastChannel);
+				rows.Add("podcast_filter=" + Util.Clean(_podcastFilter));
+				rows.Add("podcast_filter_serial=" + _podcastFilterSerial.ToString(CultureInfo.InvariantCulture));
+			}
+			if (_podcastState.Length > 0)
+			{
+				rows.Add("podcast_state=" + _podcastState);
+				rows.Add("podcast_more=" + _podcastMore);
+				rows.Add("podcast_offset=" + _podcastOffset.ToString(CultureInfo.InvariantCulture));
+			}
+			if (_searchState.Length > 0)
+			{
+				rows.Add("search_state=" + _searchState);
+				rows.Add("search_serial=" + _searchSerial.ToString(CultureInfo.InvariantCulture));
+				rows.Add("search_keyword=" + Util.Clean(_searchKeyword));
+				rows.Add("search_more=" + _searchMore);
+				rows.Add("search_offset=" + _searchOffset.ToString(CultureInfo.InvariantCulture));
+			}
+			foreach (Playlist item in _lists)
+			{
+				rows.Add("list=" + item.Id + "\t" + Util.Clean(item.Name));
+				if (_listTiles.TryGetValue(item.Id, out string art))
+				{
+					rows.Add("list_art=" + item.Id + "\t" + art);
+				}
+				if (_listKeys.TryGetValue(item.Id, out string artKey))
+				{
+					rows.Add("list_key=" + item.Id + "\t" + artKey);
+				}
+			}
+			foreach (Playlist item in _recommended)
+			{
+				rows.Add("recommend=" + item.Id + "\t" + Util.Clean(item.Name) + "\t"
+					+ (_recommendTiles.TryGetValue(item.Id, out string tiles) ? tiles : ""));
+				if (_recommendKeys.TryGetValue(item.Id, out string key))
+				{
+					rows.Add("recommend_key=" + item.Id + "\t" + key);
+				}
+			}
+			foreach (RadioChannel item in _radios)
+			{
+				rows.Add("radio=" + item.Id + "\t" + Util.Clean(item.Name) + "\t" + Util.Clean(item.Description));
+			}
+			foreach (Track item in _podcastTracks)
+			{
+				rows.Add("podcast_episode=" + item.Id + "\t" + Util.Clean(item.Title) + "\t" + Math.Max(0, (int)item.Duration));
+			}
+			for (int i = 0; i < _searchResults.Count; i++)
+			{
+				rows.Add("search_result=" + (i + 1) + "\t" + Util.Clean(_searchResults[i].Title) + "\t" + Util.Clean(_searchResults[i].Artist));
+			}
+		}
 		lock (_lock)
 		{
 			rows.Add("list_id=" + Util.Clean(_currentListId));

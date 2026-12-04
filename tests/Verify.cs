@@ -185,6 +185,8 @@ namespace Hd2Qd.HD2Music.Verify
             try { CheckPlaybackHistory(asm); }
             catch (Exception e) { Fail("history check threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
             CheckUiProtocolAndQueue(asm);
+            CheckBrowserBrowseRows(asm);
+            CheckLocalBrowserCommands(asm);
             CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
             CheckSpatial(asm);
@@ -1209,6 +1211,121 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("ui_protocol=2, ncm_browser.txt ui_rev and queue filtering present");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The 1.3.9 game UI reads ncm_browser.txt instead of ncm_state.txt while F7 is
+        /// open. Prove the browser file carries the browse rows the F7 pages render.</summary>
+        static void CheckBrowserBrowseRows(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publish = engineType.GetMethod("PublishBrowser", BindingFlags.Instance | BindingFlags.NonPublic);
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
+            Type radioType = asm.GetType("Hd2Qd.HD2Music.RadioChannel", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            if (command == null || publish == null || playlistType == null || radioType == null || trackType == null)
+            {
+                Fail("browser browse rows: engine seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-browser-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                ((System.Collections.IList)engineType.GetField("_lists", f).GetValue(engine))
+                    .Add(CreateRow(playlistType, "Id", "123", "Name", "我的歌单"));
+                ((System.Collections.IList)engineType.GetField("_radios", f).GetValue(engine))
+                    .Add(CreateRow(radioType, "Id", "456", "Name", "电台", "Description", "描述"));
+                ((System.Collections.IList)engineType.GetField("_podcastTracks", f).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "789", "Title", "节目", "Duration", 42.0));
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                publish.Invoke(engine, null);
+                string path = Path.Combine(root, "ncm_browser.txt");
+                if (!File.Exists(path))
+                {
+                    Fail("browser browse rows: PublishBrowser did not write ncm_browser.txt");
+                    return;
+                }
+                string body = File.ReadAllText(path);
+                foreach (string expected in new[]
+                {
+                    "list=123\t我的歌单", "radio=456\t电台\t描述", "podcast_episode=789\t节目\t42"
+                })
+                {
+                    if (!body.Contains(expected))
+                    {
+                        Fail("browser browse rows: ncm_browser.txt is missing \"" + expected + "\":\n" + body);
+                        return;
+                    }
+                }
+                Pass("ncm_browser.txt mirrors playlists, radios and podcast episodes for F7");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static object CreateRow(Type type, params object[] fields)
+        {
+            object row = Activator.CreateInstance(type);
+            for (int i = 0; i < fields.Length; i += 2)
+            {
+                type.GetField((string)fields[i]).SetValue(row, fields[i + 1]);
+            }
+            return row;
+        }
+
+        /// <summary>F7 local music sends commands the plugin used to drop on the floor.</summary>
+        static void CheckLocalBrowserCommands(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            if (command == null)
+            {
+                Fail("local browser commands: Engine.Command is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-localcmd-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                string folder = "C:\\" + Guid.NewGuid().ToString("N");
+                var folders = (System.Collections.IList)engineType.GetField("_localFolders", f).GetValue(engine);
+                folders.Add(folder);
+                string key = BitConverter.ToString(System.Security.Cryptography.SHA256.Create()
+                    .ComputeHash(Encoding.UTF8.GetBytes(folder.ToLowerInvariant()))).Replace("-", "").ToLowerInvariant().Substring(0, 24);
+                command.Invoke(engine, new object[] { "local_music folder " + key, 0.0 });
+                if ((string)engineType.GetField("_localFolder", f).GetValue(engine) != folder)
+                {
+                    Fail("local browser commands: folder <hex> did not select the folder");
+                    return;
+                }
+                engineType.GetField("_localUiFirst", f).SetValue(engine, 1);
+                command.Invoke(engine, new object[] { "local_music next", 0.0 });
+                if ((int)engineType.GetField("_localUiFirst", f).GetValue(engine) <= 1)
+                {
+                    Fail("local browser commands: local_music next did not advance the page");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "local_music page 2", 0.0 });
+                if ((int)engineType.GetField("_localUiFirst", f).GetValue(engine) != 10)
+                {
+                    Fail("local browser commands: local_music page did not jump");
+                    return;
+                }
+                Pass("local_music folder/next/page commands drive the engine");
             }
             finally
             {
