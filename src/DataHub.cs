@@ -261,11 +261,16 @@ sealed partial class DataHub
 		{
 			// the mod withdrew its request (closed the phone), so the same text must be
 			// answered again next time instead of being treated as already delivered
+			// the shell stops rewriting start.dat once it has loaded, so an old request does
+			// not invalidate the version we already delivered to this game process
 			_approved = null;
 			lock (_stateLock)
 			{
 				_session = null;
-				_modVersion = null;
+				if (!Handshaked)
+				{
+					_modVersion = null;
+				}
 			}
 			return;
 		}
@@ -290,6 +295,11 @@ sealed partial class DataHub
 		}
 		if (_media == null && !FindMedia(request))
 		{
+			Acknowledge(request);
+			if (_note == null)
+			{
+				_note = "未知版本，需要导入发布 ZIP";
+			}
 			return;
 		}
 		Deliver(request);
@@ -360,7 +370,7 @@ sealed partial class DataHub
 				break;
 			}
 		}
-		foreach (string path in Candidates())
+		foreach (string path in Candidates(known != null))
 		{
 			try
 			{
@@ -429,7 +439,7 @@ sealed partial class DataHub
 		return false;
 	}
 
-	IEnumerable<string> Candidates()
+	IEnumerable<string> Candidates(bool includeCache)
 	{
 		string game = GameDataDir(_pid());
 		if (game != null)
@@ -450,10 +460,13 @@ sealed partial class DataHub
 				}
 			}
 		}
-		string cache = Path.Combine(_root, "hd2_music_stream.bin");
-		if (File.Exists(cache))
+		if (includeCache)
 		{
-			yield return cache;
+			string cache = Path.Combine(_root, "hd2_music_stream.bin");
+			if (File.Exists(cache))
+			{
+				yield return cache;
+			}
 		}
 	}
 
@@ -618,6 +631,22 @@ sealed partial class DataHub
 		try
 		{
 			Util.AtomicWrite(Path.Combine(_root, "hd2_music_data.dat"), _media);
+			Acknowledge(request);
+		}
+		catch (IOException error)
+		{
+			_note = "无法交付模组主体：" + error.Message;
+		}
+		catch (UnauthorizedAccessException error2)
+		{
+			_note = "无法交付模组主体：" + error2.Message;
+		}
+	}
+
+	void Acknowledge(string request)
+	{
+		try
+		{
 			Util.AtomicWrite(Path.Combine(_root, "hd2_music_ready.dat"), Encoding.ASCII.GetBytes(request));
 			_approved = request;
 			_handshaked = true;

@@ -245,6 +245,12 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			if (string.Equals(_session, row.Session, StringComparison.OrdinalIgnoreCase))
 			{
 				_modVersion = row.Version;
+				// The same request was acknowledged without a payload; re-answer it now that
+				// its unlock is known instead of waiting for the shell to change the text.
+				_approved = null;
+				_media = null;
+				_mediaSession = null;
+				_nextScan = DateTime.MinValue;
 			}
 		}
 	}
@@ -587,7 +593,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		{
 			Util.Log("import inner archive: " + error.Message);
 		}
-		foreach (string path in Candidates())
+		foreach (string path in Candidates(true))
 		{
 			try
 			{

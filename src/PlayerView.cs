@@ -2823,7 +2823,7 @@ namespace Hd2Qd.HD2Music
             if (!string.IsNullOrEmpty(state.ModImportStage)) return state.ModImportStage;
             if (!state.GameRunning) return "游戏未启动";
             if (!state.ModInstalled) return "Mod未安装";
-            if (!state.GameBeat) return "游戏启动中";
+            if (!state.GameBeat && !state.ModHandshaked) return "游戏启动中";
             if (!string.IsNullOrEmpty(state.ModVersion)) return I18n.Text("MODVERSION ") + state.ModVersion;
             return UnknownModKey;
         }

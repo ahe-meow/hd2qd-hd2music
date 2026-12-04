@@ -3075,6 +3075,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				GameRunning = Player != null && Player.GameWatch != null && Player.GameWatch.Pid > 0,
 				GameBeat = Player != null && Player.GameWatch != null && Player.GameWatch.Beat,
 				ModInstalled = _dataHub != null && _dataHub.ModInstalled,
+				ModHandshaked = _dataHub != null && _dataHub.Handshaked,
 				State = _state,
 				Title = ((track != null) ? track.Title : ""),
 				Artist = ((track != null) ? track.Artist : ""),

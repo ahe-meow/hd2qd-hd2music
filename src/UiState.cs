@@ -30,6 +30,8 @@ public sealed class UiState
 
 	public bool ModInstalled;
 
+	public bool ModHandshaked;
+
 	public string State = "idle";
 
 	public string Title = "";

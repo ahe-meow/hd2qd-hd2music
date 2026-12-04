@@ -142,6 +142,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckI18n(asm);
             CheckModStatusMapping(asm);
             CheckModInstalledProbe(asm);
+            CheckUnknownSessionHandshake(asm);
+            CheckStaleRequestKeepsVersion(asm);
             CheckModStatusVisual(asm);
             CheckQueuePersistence(asm);
             CheckUnplayableSkip(asm);
@@ -5590,27 +5592,37 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("PlayerView.ModStatusKey(UiState) is missing");
                 return;
             }
-            Func<string, bool, bool, bool, string, object> make = (stage, game, mod, beat, version) =>
+            FieldInfo handshakeField = stateType.GetField("ModHandshaked");
+            if (handshakeField == null || handshakeField.FieldType != typeof(bool))
+            {
+                Fail("UiState.ModHandshaked (bool) is missing for the status bar");
+                return;
+            }
+            Func<string, bool, bool, bool, bool, string, object> make = (stage, game, mod, beat, handshake, version) =>
             {
                 object s = Activator.CreateInstance(stateType);
                 stateType.GetField("ModImportStage").SetValue(s, stage);
                 stateType.GetField("GameRunning").SetValue(s, game);
                 stateType.GetField("ModInstalled").SetValue(s, mod);
                 stateType.GetField("GameBeat").SetValue(s, beat);
+                handshakeField.SetValue(s, handshake);
                 stateType.GetField("ModVersion").SetValue(s, version);
                 stateType.GetField("ModImportPercent").SetValue(s, 45);
                 return s;
             };
             // later signals are deliberately set on earlier cases: import beats no-game,
-            // no-mod and starting; no-mod beats starting; starting beats a known version.
+            // no-mod and starting; a handshake covers the missing heartbeat; starting still
+            // wins over a version when neither liveness signal is present.
             var cases = new[]
             {
-                new { Name = "importing", State = make("正在解压发布包…", false, false, false, ""), Key = "正在解压发布包…" },
-                new { Name = "no game", State = make("", false, false, false, ""), Key = "游戏未启动" },
-                new { Name = "no mod", State = make("", true, false, false, "2.3.7"), Key = "Mod未安装" },
-                new { Name = "starting", State = make("", true, true, false, "2.3.7"), Key = "游戏启动中" },
-                new { Name = "known", State = make("", true, true, true, "2.3.7"), Key = "Mod 2.3.7" },
-                new { Name = "unknown", State = make("", true, true, true, ""), Key = "Mod版本未知，点击导入发布文件" }
+                new { Name = "importing", State = make("正在解压发布包…", false, false, false, false, ""), Key = "正在解压发布包…" },
+                new { Name = "no game", State = make("", false, false, false, false, ""), Key = "游戏未启动" },
+                new { Name = "no mod", State = make("", true, false, false, false, "2.3.7"), Key = "Mod未安装" },
+                new { Name = "starting", State = make("", true, true, false, false, "2.3.7"), Key = "游戏启动中" },
+                new { Name = "handshake unknown", State = make("", true, true, false, true, ""), Key = "Mod版本未知，点击导入发布文件" },
+                new { Name = "heartbeat known", State = make("", true, true, true, false, "2.3.7"), Key = "Mod 2.3.7" },
+                new { Name = "handshake known", State = make("", true, true, false, true, "2.3.7"), Key = "Mod 2.3.7" },
+                new { Name = "heartbeat unknown", State = make("", true, true, true, false, ""), Key = "Mod版本未知，点击导入发布文件" }
             };
             foreach (var c in cases)
             {
@@ -5625,14 +5637,15 @@ namespace Hd2Qd.HD2Music.Verify
             // clickable while the handler silently refuses to open the file dialog.
             FieldInfo guard = player.GetField("UnknownModKey", BindingFlags.Static | BindingFlags.NonPublic);
             object guardKey = guard?.GetRawConstantValue();
-            object unknownKey = keyOf.Invoke(null, new object[] { cases[5].State });
+            var unknownCase = Array.Find(cases, c => c.Name == "handshake unknown");
+            object unknownKey = keyOf.Invoke(null, new object[] { unknownCase.State });
             if (!string.Equals(guardKey as string, unknownKey as string, StringComparison.Ordinal))
             {
                 Fail("the click guard key does not equal ModStatusKey's unknown result: guard=\""
                     + guardKey + "\" key=\"" + unknownKey + "\"");
                 return;
             }
-            Pass("mod status maps importing / no game / no mod / starting / known / unknown to six distinct keys");
+            Pass("mod status maps importing / no game / no mod / starting / handshake-unknown / known / unknown to distinct keys");
         }
 
         /// <summary>A library mod is a *HD2 Music* directory, never a file. Point the manager
@@ -5691,6 +5704,100 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>An unknown session has no unlock header, so the plugin must not offer its
+        /// own cached build as a candidate even when that cache hashes to a known digest.</summary>
+        static void CheckUnknownSessionHandshake(Assembly asm)
+        {
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            ConstructorInfo ctor = hub.GetConstructor(new[] { typeof(string), typeof(Func<int>) });
+            MethodInfo candidates = hub.GetMethod("Candidates", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (ctor == null || candidates == null)
+            {
+                Fail("DataHub.Candidates(bool) is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-unknown-session-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                string cache = Path.Combine(root, "hd2_music_stream.bin");
+                File.WriteAllText(cache, "cached build");
+                object live = ctor.Invoke(new object[] { root, (Func<int>)(() => 0) });
+                var withCache = (IEnumerable<string>)candidates.Invoke(live, new object[] { true });
+                var withoutCache = (IEnumerable<string>)candidates.Invoke(live, new object[] { false });
+                if (!withCache.Any(p => string.Equals(p, cache, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("a known session must still see the plugin's cached payload");
+                    return;
+                }
+                if (withoutCache.Any(p => string.Equals(p, cache, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("an unknown session was offered a payload cached from another build");
+                    return;
+                }
+                Pass("unknown sessions skip the plugin's cached payload");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>After a successful handshake the shell stops rewriting start.dat. Once it
+        /// ages past the stale-request window the delivered version must still be reported.</summary>
+        static void CheckStaleRequestKeepsVersion(Assembly asm)
+        {
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            ConstructorInfo ctor = hub.GetConstructor(new[] { typeof(string), typeof(Func<int>) });
+            MethodInfo tick = hub.GetMethod("Tick");
+            if (ctor == null || tick == null)
+            {
+                Fail("DataHub.Tick is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-stale-version-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("fixtures.hd2_music_135_stream.bin"))
+                {
+                    if (resource == null)
+                    {
+                        Fail("1.3.5 payload fixture is missing");
+                        return;
+                    }
+                    using (FileStream file = File.Create(Path.Combine(root, "hd2_music_stream.bin")))
+                    {
+                        resource.CopyTo(file);
+                    }
+                }
+                string request = "70909d96cbf1cec5555cec47:" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + ":table: 0x1\n";
+                File.WriteAllText(Path.Combine(root, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object live = ctor.Invoke(new object[] { root, (Func<int>)(() => 4242) });
+                tick.Invoke(live, null);
+                if (!File.Exists(Path.Combine(root, "hd2_music_data.dat"))
+                    || (string)hub.GetProperty("ModVersion").GetValue(live) != "1.3.5"
+                    || !(bool)hub.GetProperty("Handshaked").GetValue(live))
+                {
+                    Fail("stale-version setup handshake did not deliver the 1.3.5 payload");
+                    return;
+                }
+                File.Delete(Path.Combine(root, "hd2_music_start.dat"));
+                tick.Invoke(live, null);
+                if ((string)hub.GetProperty("ModVersion").GetValue(live) != "1.3.5"
+                    || !(bool)hub.GetProperty("Handshaked").GetValue(live))
+                {
+                    Fail("a stale handshake request wiped the version still valid for the current game pid");
+                    return;
+                }
+                Pass("stale handshake request keeps the delivered version for the current game pid");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         /// <summary>The painted attributes must come from the same key as the text, and the
         /// CJK font bump from I18n.Apply must be undone by the FFMPEG font sync each refresh.</summary>
         static void CheckModStatusVisual(Assembly asm)
@@ -5702,24 +5809,27 @@ namespace Hd2Qd.HD2Music.Verify
             if (visualOf == null) { Fail("PlayerView.ModStatusVisual(UiState) is missing"); return; }
             Brush yellow = (Brush)theme.GetProperty("Yellow", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
             Brush muted = (Brush)theme.GetProperty("Muted", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
-            Func<string, bool, bool, bool, string, object> make = (stage, game, mod, beat, version) =>
+            Func<string, bool, bool, bool, bool, string, object> make = (stage, game, mod, beat, handshake, version) =>
             {
                 object s = Activator.CreateInstance(stateType);
                 stateType.GetField("ModImportStage").SetValue(s, stage);
                 stateType.GetField("GameRunning").SetValue(s, game);
                 stateType.GetField("ModInstalled").SetValue(s, mod);
                 stateType.GetField("GameBeat").SetValue(s, beat);
+                stateType.GetField("ModHandshaked").SetValue(s, handshake);
                 stateType.GetField("ModVersion").SetValue(s, version);
                 return s;
             };
             var cases = new[]
             {
-                new { Name = "importing", State = make("正在解压发布包…", false, false, false, ""), Yellow = true, Hand = false, Tip = false },
-                new { Name = "no game", State = make("", false, false, false, ""), Yellow = false, Hand = false, Tip = false },
-                new { Name = "no mod", State = make("", true, false, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
-                new { Name = "starting", State = make("", true, true, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
-                new { Name = "known", State = make("", true, true, true, "2.3.7"), Yellow = false, Hand = false, Tip = false },
-                new { Name = "unknown", State = make("", true, true, true, ""), Yellow = true, Hand = true, Tip = true }
+                new { Name = "importing", State = make("正在解压发布包…", false, false, false, false, ""), Yellow = true, Hand = false, Tip = false },
+                new { Name = "no game", State = make("", false, false, false, false, ""), Yellow = false, Hand = false, Tip = false },
+                new { Name = "no mod", State = make("", true, false, false, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "starting", State = make("", true, true, false, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "handshake unknown", State = make("", true, true, false, true, ""), Yellow = true, Hand = true, Tip = true },
+                new { Name = "heartbeat known", State = make("", true, true, true, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "handshake known", State = make("", true, true, false, true, "2.3.7"), Yellow = false, Hand = false, Tip = false },
+                new { Name = "heartbeat unknown", State = make("", true, true, true, false, ""), Yellow = true, Hand = true, Tip = true }
             };
             foreach (var c in cases)
             {
