@@ -4315,7 +4315,9 @@ namespace Hd2Qd.HD2Music.Verify
 
         /// <summary>Task 2: the radio card exposes sort intent through two compact buttons and
         /// drops the old more-episodes control. The source check reads PlayerView.cs and both
-        /// language files; the sort-ui probe exercises the live buttons and snapshot.</summary>
+        /// language files; the sort-ui probe exercises the live buttons and snapshot.
+        /// Task 3 adds the complementary guards: an inert Engine.PodcastMore, a game-side
+        /// PodcastFilter, and a UI that only sends intent instead of keeping a sorted copy.</summary>
         static void CheckRadioSortUi(Assembly asm)
         {
             string root = Directory.GetCurrentDirectory();
@@ -4352,7 +4354,38 @@ namespace Hd2Qd.HD2Music.Verify
                     if (!text.Contains("\"" + key + "\"")) { Fail("radio sort UI: " + lang + " lacks the key " + key); return; }
                 }
             }
-            Pass("radio sort UI: time/title buttons, sort labels and bilingual keys present");
+
+            // Task 3 complementary guards. More-episodes is gone from the UI (asserted above);
+            // keep the Engine entry point inert so an old F7 caller cannot fetch a page again.
+            string enginePath = Path.Combine(root, "src", "Engine.cs");
+            if (!File.Exists(enginePath)) { Fail("radio sort UI: src/Engine.cs not found"); return; }
+            string engineSource = File.ReadAllText(enginePath);
+            int moreAt = engineSource.IndexOf("public void PodcastMore(string channel, string offset)", StringComparison.Ordinal);
+            if (moreAt < 0) { Fail("radio sort UI: Engine.PodcastMore(string, string) not found"); return; }
+            int moreEnd = engineSource.IndexOf("public void ", moreAt + 1, StringComparison.Ordinal);
+            if (moreEnd < 0) { Fail("radio sort UI: Engine.PodcastMore body is unterminated"); return; }
+            string moreBlock = engineSource.Substring(moreAt, moreEnd - moreAt);
+            string moreBody = moreBlock.Substring(moreBlock.IndexOf('{') + 1).Trim();
+            if (!moreBody.StartsWith("return;", StringComparison.Ordinal)
+                || Regex.IsMatch(moreBlock, @"\bApi\.|\bPost\s*\("))
+            { Fail("radio sort UI: Engine.PodcastMore is not an inert immediate return"); return; }
+
+            // Review Focus (filter/more): an active filter stays a game-side snapshot field —
+            // it touches only local state and issues no hidden network request.
+            int filterAt = engineSource.IndexOf("public void PodcastFilter(string text)", StringComparison.Ordinal);
+            if (filterAt < 0) { Fail("radio sort UI: Engine.PodcastFilter(string) not found"); return; }
+            int filterEnd = engineSource.IndexOf("public void ", filterAt + 1, StringComparison.Ordinal);
+            if (filterEnd < 0) { Fail("radio sort UI: Engine.PodcastFilter body is unterminated"); return; }
+            string filterBody = engineSource.Substring(filterAt, filterEnd - filterAt);
+            if (!filterBody.Contains("_podcastFilter = text") || !filterBody.Contains("_podcastFilterSerial++")
+                || Regex.IsMatch(filterBody, @"\bApi\.|\bPost\s*\("))
+            { Fail("radio sort UI: PodcastFilter is no longer a local, game-side filter"); return; }
+
+            // The UI sends sort intent and renders the published snapshot; it never sorts a
+            // private copy of the episode list (no local OrderBy/Sort, no PodcastTracks write).
+            if (Regex.IsMatch(source, @"\bOrderBy\s*\(|\.Sort\s*\(") || Regex.IsMatch(source, @"PodcastTracks\s*="))
+            { Fail("radio sort UI: PlayerView keeps a second sorted copy of podcast tracks"); return; }
+            Pass("radio sort UI: sort intent only, inert more/filter, labels and bilingual keys present");
         }
 
         /// <summary>The mod pages the radio and episode lists itself; it needs the next offset,

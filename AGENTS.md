@@ -27,6 +27,7 @@
 ## 3. 数据与状态
 
 - 一个状态源：`RoomView`（房间） / `UiState`（播放）。界面只读快照，不缓存第二份。
+- 列表完整加载后由 Engine 排序：界面只下发排序意图（`SetPodcastSort`），只读快照，绝不另存一份排好序的副本。
 - 助手占锁时走 `MirrorHelper` + `MirrorRoom`，插件端**只读**，不发起网络、不写状态文件。
 - 命令解析器只有一份：mod 的 `together …` 与插件页面的点击都必须落到 `Engine.RoomAct`。
 

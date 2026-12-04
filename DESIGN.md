@@ -106,6 +106,8 @@ Yellow stays the only accent. Shared styles: `Ghost`, `Primary`, `Chip`, `Tick`,
   (`TextBlock`, `Button`, `CheckBox`, `TabItem`, `ComboBoxItem`, `TextBox` Tag/ToolTip), so both
   `src/Lang/en.json` and `src/Lang/zh-CN.json` must carry the same key.
 - The UI reads snapshots from `UiState` / `RoomView`; it never keeps a second copy of the state.
+- A fully loaded list is sorted in the Engine; the UI only sends sort intent (`SetPodcastSort`)
+  and never keeps a sorted second copy of the rows.
 - An empty list renders `EmptyState`, never blank rows kept for height. A recommended playlist
   with no usable tracks shows the empty state, and Play All filters blank rows before
   `StartPlay` (id-only placeholders are dropped at the data-mapping layer as well).
