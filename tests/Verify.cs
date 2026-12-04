@@ -4317,10 +4317,15 @@ namespace Hd2Qd.HD2Music.Verify
                 ? postBody.Substring(catchAt, noticeAt - catchAt) : "";
             if (!catchBody.Contains("if (_podcastSerial == serial && _podcastChannel == channelId)"))
             { Fail("radio sort: stale program errors must not write the status notice"); return; }
-            foreach (string marker in new[] { "PodcastMaxPages = 50", "PodcastMaxTracks = 1000", "SetPodcastSort(string key)", "SortPodcastTracks()" })
+            foreach (string marker in new[] { "PodcastMaxPages = 50", "PodcastMaxTracks = 1000", "PodcastRequestGapMs = 1000", "PodcastRetryDelayMs = 1500", "SetPodcastSort(string key)", "SortPodcastTracks()" })
             {
                 if (!source["Engine.cs"].Contains(marker)) { Fail("radio sort: Engine.cs lacks " + marker); return; }
             }
+            if (!source["Engine.cs"].Contains("WaitForPodcastSlot") || !source["Engine.cs"].Contains("Thread.Sleep(PodcastRetryDelayMs)"))
+            { Fail("radio sort: program pages need throttling and one retry"); return; }
+            string radioPlay = MethodBody(source["Engine.cs"], "public void RadioPlay(RadioChannel channel)");
+            if (!radioPlay.Contains("WaitForAnyPodcastSlot()"))
+            { Fail("radio sort: RadioPlay must share the program-request throttle"); return; }
             foreach (string marker in new[] { "public string PodcastSortKey", "public bool PodcastSortDesc" })
             {
                 if (!source["UiState.cs"].Contains(marker)) { Fail("radio sort: UiState.cs lacks " + marker); return; }
@@ -4404,17 +4409,35 @@ namespace Hd2Qd.HD2Music.Verify
             };
 
             apply.Invoke(engine, null);   // default order without changing the sort keys
-            bool pass = step("default time descending", "time", "alpha,Zebra,Middle", true);
+            bool pass = step("default time ascending", "time", "Middle,Zebra,alpha", false);
             setSort.Invoke(engine, new object[] { "time" });
-            pass &= step("same key toggles time ascending", "time", "Middle,Zebra,alpha", false);
+            pass &= step("same key toggles time descending", "time", "alpha,Zebra,Middle", true);
             setSort.Invoke(engine, new object[] { "title" });
             pass &= step("title case-insensitive ascending", "title", "alpha,Middle,Zebra", false);
             setSort.Invoke(engine, new object[] { "title" });
             pass &= step("title reverse", "title", "Zebra,Middle,alpha", true);
             setSort.Invoke(engine, new object[] { "unknown" });
-            pass &= step("unknown key falls back to time descending", "time", "alpha,Zebra,Middle", true);
+            pass &= step("unknown key falls back to time ascending", "time", "Middle,Zebra,alpha", false);
             if (!pass) return;
-            Pass("radio sort runtime: time/title order and flags correct, no refetch on sort");
+
+            FieldInfo channelField = engineType.GetField("_podcastChannel", PrivateInstance);
+            FieldInfo lastField = engineType.GetField("_lastPodcastRequestAt", PrivateInstance);
+            MethodInfo waitSlot = engineType.GetMethod("WaitForPodcastSlot", PrivateInstance);
+            if (channelField == null || lastField == null || waitSlot == null)
+            { Fail("radio sort runtime: program throttle surface is missing"); return; }
+            serialField.SetValue(engine, 77);
+            channelField.SetValue(engine, "throttle");
+            lastField.SetValue(engine, Environment.TickCount);
+            int started = Environment.TickCount;
+            bool reserved = (bool)waitSlot.Invoke(engine, new object[] { 77, "throttle" });
+            int waited = unchecked(Environment.TickCount - started);
+            if (!reserved || waited < 800)
+            { Fail("radio sort runtime: program slot did not throttle a burst (" + waited + "ms)"); return; }
+            serialField.SetValue(engine, 78);
+            bool staleReserved = (bool)waitSlot.Invoke(engine, new object[] { 77, "throttle" });
+            if (staleReserved)
+            { Fail("radio sort runtime: superseded channel still reserved a program slot"); return; }
+            Pass("radio sort runtime: order, no-refetch, and program throttling correct");
         }
 
         /// <summary>Slice a method body by brace matching instead of stopping at the next

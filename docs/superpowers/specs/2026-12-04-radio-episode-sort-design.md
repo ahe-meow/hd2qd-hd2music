@@ -23,10 +23,10 @@ publish time or title, in ascending or descending order.
 
 - `AGENTS.md`: UI reads `UiState` snapshots; it must not keep a second copy of list state.
 - Every visible string must exist in both `src/Lang/zh-CN.json` and `src/Lang/en.json`.
-- Current behaviour loads 20 episodes per page via `/api/dj/program/byradio` with `asc=false`;
-  the newest-first order is the default users already know.
-- The endpoint returns each program's `publishTime` (milliseconds since epoch) alongside
-  `mainSong`; the current `Track` model does not retain it.
+- Current behaviour loads episodes via `/api/dj/program/byradio` with `asc=false`; the required
+  default is now **time ascending**.
+- The endpoint does not return `publishTime` on program rows; `createTime` is the timestamp used
+  for sorting. The current `Track` model must retain it.
 
 ## Approaches
 
@@ -51,9 +51,9 @@ publish time or title, in ascending or descending order.
   rows, keep `_podcastState = "loading"`, then set `ready` and apply the chosen sort at the end.
 - On truncation set a bilingual notice key, e.g. `节目仅显示前 1000 期`, in both language files.
 - Add `_podcastSortKey` (`"time"` or `"title"`) and `_podcastSortDesc` (bool). Defaults:
-  `"time"` + descending (newest first).
+  `"time"` + ascending (oldest first).
 - `SetPodcastSort(string key)`: same key toggles direction; a different key selects `"time"`
-  descending or `"title"` ascending. Sorting happens under `_lock` with a stable tiebreak on
+  ascending or `"title"` ascending. Sorting happens under `_lock` with a stable tiebreak on
   track Id. No refetch.
 - Remove the "更多节目" control from the radio page; `PodcastMore()` remains as an inert
   compatibility entry point for existing F7 calls.
@@ -74,7 +74,7 @@ publish time or title, in ascending or descending order.
   `SetPodcastSort`, and the absence of the "更多节目" UI control.
 - `Verify.exe` runtime assertion (durable): inject three `Track`s with distinct `PublishTime` and
   `Title` into the Engine's private `_podcastTracks`, call `SetPodcastSort` by reflection, and assert
-  snapshot order and sort flags for default time-descending, same-key toggle, title case-insensitive
+  snapshot order and sort flags for default time-ascending, same-key toggle, title case-insensitive
   ascending, title reverse and unknown-key fallback. It also asserts `_podcastSerial` and
   `_podcastRequesting` are unchanged across every sort call — that is the "no new API request"
   proof; an episode-count check alone cannot detect a refetch.
@@ -88,4 +88,4 @@ publish time or title, in ascending or descending order.
 
 - Title sort uses `StringComparer.CurrentCultureIgnoreCase`; ties break by track Id.
 - First switch to title uses ascending order because that is the natural reading order; first
-  switch back to time uses descending order to preserve the existing default.
+  switch back to time uses ascending order, the current default.

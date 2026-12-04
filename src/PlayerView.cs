@@ -1957,7 +1957,7 @@ namespace Hd2Qd.HD2Music
                 VerticalAlignment = VerticalAlignment.Center
             };
             DockPanel.SetDock(sortActions, Dock.Right);
-            _radioTimeSort = UiComponents.ActionButton("时间 ↓", delegate { _engine.SetPodcastSort("time"); });
+            _radioTimeSort = UiComponents.ActionButton("时间 ↑", delegate { _engine.SetPodcastSort("time"); });
             _radioTimeSort.Padding = new Thickness(10.0, 0.0, 10.0, 0.0);
             _radioTimeSort.FontSize = 10.0;
             _radioTimeSort.MinWidth = 52.0;
@@ -3400,10 +3400,10 @@ namespace Hd2Qd.HD2Music
             _channelMore.Visibility = state.RadioMore == "ready" || state.RadioMore == "error" ? Visibility.Visible : Visibility.Collapsed;
             _channelMore.Content = I18n.Text(state.RadioMore == "error" ? "重试" : (state.RadioState == "loading" ? "正在加载…" : "更多频道"));
             // The active key owns its real direction; the inactive one keeps its natural
-            // default (time descending, title ascending) so both labels stay readable.
+            // default (time ascending, title ascending) so both labels stay readable.
             bool timeActive = state.PodcastSortKey == "time";
             bool titleActive = state.PodcastSortKey == "title";
-            _radioTimeSort.Content = timeActive && !state.PodcastSortDesc ? "时间 ↑" : "时间 ↓";
+            _radioTimeSort.Content = timeActive && state.PodcastSortDesc ? "时间 ↓" : "时间 ↑";
             _radioTitleSort.Content = titleActive && state.PodcastSortDesc ? "标题 ↓" : "标题 ↑";
             _radioTimeSort.Style = Theme.S(timeActive ? "Primary" : "Ghost");
             _radioTitleSort.Style = Theme.S(titleActive ? "Primary" : "Ghost");

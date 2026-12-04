@@ -318,6 +318,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>The whole episode list is loaded up front; these bound a broken or endless API.</summary>
 	private const int PodcastMaxPages = 50;
 	private const int PodcastMaxTracks = 1000;
+	/// <summary>The program endpoint answers 405 after a short burst. Space requests and retry once.</summary>
+	private const int PodcastRequestGapMs = 1000;
+	private const int PodcastRetryDelayMs = 1500;
+	private int _lastPodcastRequestAt;
 
 	private readonly List<RadioChannel> _radios = new List<RadioChannel>();
 
@@ -368,7 +372,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _podcastSortKey = "time";
 
-	private bool _podcastSortDesc = true;
+	private bool _podcastSortDesc = false;
 
 	private string _recommendState = "";
 
@@ -4122,7 +4126,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (string.Equals(key, "time", StringComparison.Ordinal))
 			{
 				if (string.Equals(_podcastSortKey, "time", StringComparison.Ordinal)) _podcastSortDesc = !_podcastSortDesc;
-				else { _podcastSortKey = "time"; _podcastSortDesc = true; }
+				else { _podcastSortKey = "time"; _podcastSortDesc = false; }
 			}
 			else if (string.Equals(key, "title", StringComparison.Ordinal))
 			{
@@ -4132,10 +4136,73 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			else
 			{
 				_podcastSortKey = "time";
-				_podcastSortDesc = true;
+				_podcastSortDesc = false;
 			}
 			SortPodcastTracks();
 		}
+	}
+
+	private bool PodcastStillCurrent(int serial, string channelId)
+	{
+		lock (_lock) { return _podcastSerial == serial && _podcastChannel == channelId; }
+	}
+
+	/// <summary>Reserve a slot before a program request. A superseded channel never reaches the API.</summary>
+	private bool WaitForPodcastSlot(int serial, string channelId)
+	{
+		while (true)
+		{
+			int wait;
+			lock (_lock)
+			{
+				if (_podcastSerial != serial || _podcastChannel != channelId) return false;
+				wait = PodcastRequestGapMs - unchecked(Environment.TickCount - _lastPodcastRequestAt);
+				if (wait <= 0)
+				{
+					_lastPodcastRequestAt = Environment.TickCount;
+					return true;
+				}
+			}
+			Thread.Sleep(wait);
+		}
+	}
+
+	/// <summary>RadioPlay is a separate command path; it shares the same program-request throttle.</summary>
+	private void WaitForAnyPodcastSlot()
+	{
+		while (true)
+		{
+			int wait;
+			lock (_lock)
+			{
+				wait = PodcastRequestGapMs - unchecked(Environment.TickCount - _lastPodcastRequestAt);
+				if (wait <= 0)
+				{
+					_lastPodcastRequestAt = Environment.TickCount;
+					return;
+				}
+			}
+			Thread.Sleep(wait);
+		}
+	}
+
+	private BrowsePage<Track> LoadProgramPage(string channelId, Dictionary<string, string> cookies, int at, int serial)
+	{
+		for (int attempt = 0; attempt < 2; attempt++)
+		{
+			if (!WaitForPodcastSlot(serial, channelId)) return null;
+			try
+			{
+				return Api.RadioPrograms(channelId, cookies, at);
+			}
+			catch
+			{
+				if (attempt == 1) throw;
+				Thread.Sleep(PodcastRetryDelayMs);
+				if (!PodcastStillCurrent(serial, channelId)) return null;
+			}
+		}
+		return null;
 	}
 
 	void PostPodcast(Dictionary<string, string> cookies)
@@ -4165,7 +4232,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						truncated = true;
 						break;
 					}
-					BrowsePage<Track> page = Api.RadioPrograms(channelId, cookies, at);
+					BrowsePage<Track> page = LoadProgramPage(channelId, cookies, at, serial);
+					if (page == null) return;
 					pages++;
 					int before = at;
 					at = page.Offset;
@@ -4257,6 +4325,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
+				WaitForAnyPodcastSlot();
 				List<Track> list = Api.RadioPrograms(channel.Id, cookies, 0).Rows;
 				if (list.Count == 0)
 				{

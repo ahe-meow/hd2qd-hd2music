@@ -15,7 +15,7 @@
 - UI reads `UiState` snapshots; it never keeps a second copy of list state.
 - Every visible string must exist in both `src/Lang/zh-CN.json` and `src/Lang/en.json`.
 - Yellow is the only accent; use existing `Theme` / `Ui.xaml` tokens only.
-- Default order is publish time descending (newest first).
+- Default order is publish time ascending (oldest first).
 - Full load is bounded at `PodcastMaxPages = 50` and `PodcastMaxTracks = 1000`.
 - `cmd /c build.bat` must pass Full + Lite + Verify before the work is called done.
 - Do not push; local commit only after verification, following the project's existing workflow.
@@ -65,7 +65,7 @@
 - [ ] **Step 1: Add the failing sorting probe mode**
 
 Add a `sort` mode to `.analysis/radio/Program.cs`. Construct `Engine`, inject three `Track`s into private `_podcastTracks` with distinct `PublishTime` and titles, then assert:
-- default is time descending;
+- default is time ascending;
 - `SetPodcastSort("time")` reverses the order;
 - `SetPodcastSort("title")` sorts case-insensitively ascending;
 - calling `SetPodcastSort("title")` again reverses it;
