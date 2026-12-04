@@ -260,8 +260,8 @@ internal sealed class LocalMetadata
             }
             else if (version == 1 && box + 32 <= file.Length)
             {
-                uint timescale = Be32(file, box + 24);
-                ulong duration = Be64(file, box + 28);
+                uint timescale = Be32(file, box + 20);
+                ulong duration = Be64(file, box + 24);
                 if (timescale > 0 && duration > 0)
                 {
                     meta.Duration = (double)duration / timescale;

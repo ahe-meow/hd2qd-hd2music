@@ -1783,7 +1783,21 @@ namespace Hd2Qd.HD2Music.Verify
             return Mp4Box("mvhd", payload);
         }
 
-        static byte[] Mp4Fixture(byte[] png)
+        static byte[] MvhdV1(uint timescale, ulong duration)
+        {
+            // version 1: version+flags(4), creation(8), modification(8), timescale(4), duration(8)
+            byte[] payload = new byte[32];
+            payload[0] = 1;
+            payload[20] = (byte)(timescale >> 24); payload[21] = (byte)(timescale >> 16);
+            payload[22] = (byte)(timescale >> 8); payload[23] = (byte)timescale;
+            payload[24] = (byte)(duration >> 56); payload[25] = (byte)(duration >> 48);
+            payload[26] = (byte)(duration >> 40); payload[27] = (byte)(duration >> 32);
+            payload[28] = (byte)(duration >> 24); payload[29] = (byte)(duration >> 16);
+            payload[30] = (byte)(duration >> 8); payload[31] = (byte)duration;
+            return Mp4Box("mvhd", payload);
+        }
+
+        static byte[] Mp4Fixture(byte[] png, byte[] mvhd)
         {
             byte[] ilst = ConcatBytes(
                 Mp4Item("\u00a9nam", Mp4Data(1, new UTF8Encoding(false).GetBytes("晴天"))),
@@ -1791,7 +1805,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Mp4Item("\u00a9alb", Mp4Data(1, new UTF8Encoding(false).GetBytes("叶惠美"))),
                 Mp4Item("covr", Mp4Data(14, png)));
             byte[] meta = ConcatBytes(new byte[4], Mp4Box("ilst", ilst));
-            byte[] moov = Mp4Box("moov", ConcatBytes(Mvhd(1000, 210000),
+            byte[] moov = Mp4Box("moov", ConcatBytes(mvhd,
                 Mp4Box("udta", Mp4Box("meta", meta))));
             return ConcatBytes(Mp4Box("ftyp", Encoding.ASCII.GetBytes("M4A \0\0\0\0")),
                 moov, Mp4Box("mdat", new byte[64]));
@@ -1834,12 +1848,20 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
 
-            object mp4 = parse(Mp4Fixture(png));
+            object mp4 = parse(Mp4Fixture(png, Mvhd(1000, 210000)));
             if (str(mp4, "Title") != "晴天" || str(mp4, "Artist") != "周杰伦"
                 || Math.Abs(num(mp4) - 210.0) > 0.01 || cover(mp4).Length == 0 || cover(mp4)[0] != 0x89)
             {
                 Fail("local metadata: MP4 ILST/mvhd title/artist/cover/duration did not parse ("
                     + str(mp4, "Title") + "/" + num(mp4) + "/" + cover(mp4).Length + ")");
+                return;
+            }
+
+            // mvhd version 1 uses 64-bit times and places timescale/duration at box+20/+24.
+            object mp4v1 = parse(Mp4Fixture(png, MvhdV1(1000, 315000UL)));
+            if (Math.Abs(num(mp4v1) - 315.0) > 0.01 || num(mp4v1) <= 0)
+            {
+                Fail("local metadata: MP4 mvhd version 1 duration did not parse: " + num(mp4v1));
                 return;
             }
 
