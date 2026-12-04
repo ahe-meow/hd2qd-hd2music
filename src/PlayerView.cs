@@ -105,6 +105,8 @@ namespace Hd2Qd.HD2Music
 
         ListBox _queue;
         TextBlock _queueCount;
+        TextBlock _queueMatch;
+        Button _queueClear;
         TextBlock _queueEmpty;
         string _queueSignature = "";
 
@@ -1663,6 +1665,16 @@ namespace Hd2Qd.HD2Music
             _queueCount = Mono("0", 9.0, Theme.Muted);
             _queueCount.Margin = new Thickness(8.0, 0.0, 0.0, 0.0);
             title.Children.Add(_queueCount);
+            _queueMatch = Mono("", 9.0, Theme.Yellow);
+            _queueMatch.Margin = new Thickness(10.0, 0.0, 0.0, 0.0);
+            title.Children.Add(_queueMatch);
+            _queueClear = TinyButton("✕", "清除筛选", delegate
+            {
+                _queueFilter.Text = "";
+                LocalCmd("queue_filter local ");
+            });
+            _queueClear.Visibility = Visibility.Collapsed;
+            title.Children.Add(_queueClear);
             header.Children.Add(title);
             StackPanel queueActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _queueFilter = new TextBox
@@ -3353,7 +3365,13 @@ namespace Hd2Qd.HD2Music
         void RefreshQueue(UiState state)
         {
             _queueCount.Text = state.Count.ToString();
-            string signature = state.Count + ":" + state.Index + ":" + state.QueueRevision;
+            bool filtering = !string.IsNullOrEmpty(state.QueueQuery);
+            _queueMatch.Text = filtering
+                ? I18n.Text("筛选：") + state.QueueMatchCount + I18n.Text(" 首")
+                : "";
+            _queueClear.Visibility = filtering ? Visibility.Visible : Visibility.Collapsed;
+            string signature = state.Count + ":" + state.Index + ":" + state.QueueRevision
+                + ":" + state.QueueQuery + ":" + state.QueueMatchCount;
             if (signature == _queueSignature)
             {
                 return;
@@ -3362,6 +3380,9 @@ namespace Hd2Qd.HD2Music
             _queue.Items.Clear();
             for (int i = 0; i < state.Queue.Count; i++)
             {
+                // Filter only the view: `at` stays the original queue index so play and edit
+                // still address the engine's real row, not a position in the filtered list.
+                if (filtering && !QueueRowMatches(state.Queue[i], state.QueueQuery)) continue;
                 int at = i;
                 bool current = i == state.Index;
                 // the row being decoded is not editable: moving it would desync the stream
@@ -3374,7 +3395,16 @@ namespace Hd2Qd.HD2Music
                 };
                 _queue.Items.Add(ReadyRow(TrackRow(i, state.Queue[i], current, delegate { PlayQueueAt(at); }, actions, true)));
             }
-            _queueEmpty.Visibility = state.Queue.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            _queueEmpty.Text = I18n.Text(filtering ? "没有匹配的歌曲" : "队列为空。从音乐库选一张歌单，或搜索一首歌。");
+            _queueEmpty.Visibility = (filtering ? _queue.Items.Count == 0 : state.Queue.Count == 0)
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        static bool QueueRowMatches(Track track, string query)
+        {
+            return (track.Title ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+                || (track.Artist ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+                || (track.Album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         void SearchScrollChanged(object sender, ScrollChangedEventArgs e)

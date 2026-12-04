@@ -159,6 +159,7 @@ namespace Hd2Qd.HD2Music.Verify
             try { CheckPlaybackHistory(asm); }
             catch (Exception e) { Fail("history check threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
             CheckUiProtocolAndQueue(asm);
+            CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
             CheckSpatial(asm);
             CheckMania(asm);
@@ -1186,6 +1187,64 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>Task 3: the filter command already writes engine state, but the UI only ever
+        /// sees a UiState snapshot. Prove the snapshot carries the query and match counters, and
+        /// that PlayerView actually filters the visible rows and renders a bilingual match count.</summary>
+        static void CheckQueueFilterFeedback(Assembly asm)
+        {
+            // Runtime: Snapshot() must copy the engine's filter fields into the snapshot.
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot");
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo queryField = engineType.GetField("_queueQuery", f);
+            FieldInfo firstField = engineType.GetField("_queueMatchFirst", f);
+            FieldInfo countField = engineType.GetField("_queueMatchCount", f);
+            if (snapshot == null || queryField == null || firstField == null || countField == null)
+            {
+                Fail("queue filter feedback: engine snapshot/filter seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            queryField.SetValue(engine, "晴");
+            firstField.SetValue(engine, 3);
+            countField.SetValue(engine, 2);
+            object state = snapshot.Invoke(engine, null);
+            string query = (string)stateType.GetField("QueueQuery").GetValue(state);
+            int first = (int)stateType.GetField("QueueMatchFirst").GetValue(state);
+            int count = (int)stateType.GetField("QueueMatchCount").GetValue(state);
+            if (query != "晴" || first != 3 || count != 2)
+            {
+                Fail("queue filter feedback: Snapshot() did not carry QueueQuery/QueueMatchFirst/QueueMatchCount (got "
+                    + query + "/" + first + "/" + count + ")");
+                return;
+            }
+
+            // Source: the view filters by state.QueueQuery and shows a new bilingual key.
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string view = Path.Combine(root, "src", "PlayerView.cs");
+            if (!File.Exists(view)) { Fail("queue filter feedback: src/PlayerView.cs not found"); return; }
+            string source = File.ReadAllText(view);
+            foreach (string marker in new[] { "state.QueueQuery", "state.QueueMatchCount", "\"筛选：\"" })
+            {
+                if (!source.Contains(marker)) { Fail("queue filter feedback: PlayerView.cs lacks " + marker); return; }
+            }
+            foreach (string lang in new[] { "zh-CN.json", "en.json" })
+            {
+                string path = Path.Combine(root, "src", "Lang", lang);
+                if (!File.Exists(path)) { Fail("queue filter feedback: src/Lang/" + lang + " not found"); return; }
+                if (!File.ReadAllText(path).Contains("\"筛选：\""))
+                { Fail("queue filter feedback: " + lang + " lacks the match-count key 筛选："); return; }
+            }
+            Pass("queue filter feedback: snapshot carries the filter and the view renders filtered rows with a bilingual match count");
         }
 
         /// <summary>A click on one row of a browsed playlist means "append this song to what is

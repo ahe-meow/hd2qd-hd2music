@@ -1928,6 +1928,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					return;
 				}
 				_queueMatchFirst = 1;
+				// The UI reads the snapshot on its next tick, so refresh the count here instead
+				// of waiting for the throttled browser publish to recompute it.
+				lock (_lock)
+				{
+					_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t =>
+						(t.Title ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
+						|| (t.Artist ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0
+						|| (t.Album ?? "").IndexOf(_queueQuery, StringComparison.OrdinalIgnoreCase) >= 0);
+				}
 			}
 			else if (action == "filter_page" && int.TryParse(tail, out int first))
 			{
@@ -2970,6 +2979,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				Count = _queueTracks.Count,
 				TrackFirst = _trackFirst,
 				QueueRevision = _queueRevision,
+				QueueQuery = _queueQuery,
+				QueueMatchFirst = _queueMatchFirst,
+				QueueMatchCount = _queueMatchCount,
 				SearchSerial = _searchSerial,
 				SearchKeyword = _searchKeyword,
 				SearchState = _searchState,
