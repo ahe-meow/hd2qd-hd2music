@@ -199,6 +199,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckStreamWatchdog(asm);
             CheckQueueOrder(asm);
             CheckPaging(asm);
+            CheckSearchPaging(asm);
             CheckTab(asm, engineOf(asm));
             CheckPcWorkbenchComponents(asm);
             CheckInputBinding(asm);
@@ -4592,6 +4593,30 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("paging, lyric window and audition surface present");
+        }
+
+        /// <summary>Task 1: the search list loads the next page when it scrolls to the bottom.
+        /// The UI only reads the snapshot and sends the paging intent through Engine.SearchMore.</summary>
+        static void CheckSearchPaging(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string view = Path.Combine(root, "src", "PlayerView.cs");
+            if (!File.Exists(view)) { Fail("search paging: src/PlayerView.cs not found"); return; }
+            string source = File.ReadAllText(view);
+            foreach (string marker in new[]
+            {
+                "AddHandler(ScrollViewer.ScrollChangedEvent", "SearchScrollChanged", "_engine.SearchMore("
+            })
+            {
+                if (!source.Contains(marker)) { Fail("search paging: PlayerView.cs lacks " + marker); return; }
+            }
+            Pass("search paging: results list scroll handler requests the next page via Engine.SearchMore");
         }
 
         static void CheckBrowseUi(Assembly asm)

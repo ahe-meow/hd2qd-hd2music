@@ -178,6 +178,7 @@ namespace Hd2Qd.HD2Music
         TextBlock _searchEmpty;
         TextBlock _searchHint;
         string _searchSignature = "";
+        bool _searchPageRequested;
 
         ListBox _channels;
         ListBox _episodes;
@@ -1783,6 +1784,8 @@ namespace Hd2Qd.HD2Music
                 BorderThickness = new Thickness(0.0),
                 ItemContainerStyle = Theme.S("Row")
             };
+            _results.AddHandler(ScrollViewer.ScrollChangedEvent,
+                new ScrollChangedEventHandler(SearchScrollChanged));
             body.Children.Add(_results);
             _searchEmpty = new TextBlock
             {
@@ -3374,17 +3377,31 @@ namespace Hd2Qd.HD2Music
             _queueEmpty.Visibility = state.Queue.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        void SearchScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (!(e.OriginalSource is ScrollViewer viewer)) return;
+            if (viewer.VerticalOffset + viewer.ViewportHeight < viewer.ExtentHeight - 24.0) return;
+            if (_searchPageRequested) return;
+            UiState state = _engine.Snapshot();
+            if (state.SearchMore != "ready" && state.SearchMore != "error") return;
+            if (state.SearchResults.Count == 0) return;
+            _searchPageRequested = true;
+            _engine.SearchMore(state.SearchSerial.ToString(CultureInfo.InvariantCulture));
+        }
+
         void RefreshSearch(UiState state)
         {
             _searchHint.Text = string.IsNullOrEmpty(state.SearchKeyword)
                 ? "输入关键词后回车；结果会按歌曲列出。"
                 : "关键词：" + state.SearchKeyword + "   ·   " + state.SearchResults.Count + " 首   ·   单击结果开始播放，⇢ 插到当前歌曲之后";
-            string signature = state.SearchSerial + ":" + state.SearchResults.Count + ":" + state.SearchState;
+            string signature = state.SearchSerial + ":" + state.SearchOffset + ":" + state.SearchMore
+                + ":" + state.SearchResults.Count + ":" + state.SearchState;
             if (signature == _searchSignature)
             {
                 return;
             }
             _searchSignature = signature;
+            _searchPageRequested = false;
             _results.Items.Clear();
             for (int i = 0; i < state.SearchResults.Count; i++)
             {
