@@ -135,6 +135,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckBrowseState(asm);
             CheckRadioSort(asm);
             CheckRadioSortUi(asm);
+            CheckRadioSortRuntime(asm);
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
@@ -4313,6 +4314,135 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("radio sort: full-load bounds, PublishTime, sort command and snapshot fields present");
         }
 
+        /// <summary>Durable behavioural check for the Engine-owned sort. Source markers can be
+        /// satisfied by dead code, so inject a scrambled three-episode list into the private track
+        /// store, drive SetPodcastSort by reflection and assert both the published order and the
+        /// sort flags for every documented transition. The serial/requesting fields prove sorting
+        /// never issues a new API request — unlike an episode count, which cannot detect a refetch.</summary>
+        static void CheckRadioSortRuntime(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo tracksField = engineType?.GetField("_podcastTracks", PrivateInstance);
+            FieldInfo serialField = engineType?.GetField("_podcastSerial", PrivateInstance);
+            FieldInfo requestingField = engineType?.GetField("_podcastRequesting", PrivateInstance);
+            MethodInfo apply = engineType?.GetMethod("SortPodcastTracks", PrivateInstance);
+            MethodInfo setSort = engineType?.GetMethod("SetPodcastSort", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo snapshot = engineType?.GetMethod("Snapshot", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo publish = trackType?.GetField("PublishTime");
+            FieldInfo trackTitle = trackType?.GetField("Title");
+            FieldInfo trackId = trackType?.GetField("Id");
+            FieldInfo snapshotTracks = stateType?.GetField("PodcastTracks");
+            FieldInfo sortKey = stateType?.GetField("PodcastSortKey");
+            FieldInfo sortDesc = stateType?.GetField("PodcastSortDesc");
+            if (engineType == null || trackType == null || stateType == null || tracksField == null
+                || serialField == null || requestingField == null || apply == null || setSort == null
+                || snapshot == null || publish == null || trackTitle == null || trackId == null
+                || snapshotTracks == null || sortKey == null || sortDesc == null)
+            {
+                Fail("radio sort runtime: Engine/Track/UiState reflection surface is missing");
+                return;
+            }
+
+            object engine = engineOf(asm);
+            System.Collections.IList tracks = (System.Collections.IList)tracksField.GetValue(engine);
+            Action<string, string, long> add = (id, title, time) =>
+            {
+                object track = Activator.CreateInstance(trackType);
+                trackId.SetValue(track, id);
+                trackTitle.SetValue(track, title);
+                publish.SetValue(track, time);
+                tracks.Add(track);
+            };
+            // Deliberately scrambled: insertion, time and title orders all differ.
+            add("c", "Zebra", 200L);
+            add("b", "alpha", 300L);
+            add("a", "Middle", 100L);
+
+            Func<object> snap = () => snapshot.Invoke(engine, null);
+            Func<string> order = () =>
+            {
+                var names = new List<string>();
+                foreach (object row in (System.Collections.IList)snapshotTracks.GetValue(snap()))
+                    names.Add((string)trackTitle.GetValue(row));
+                return string.Join(",", names.ToArray());
+            };
+            Func<string> fetch = () => serialField.GetValue(engine) + ":" + requestingField.GetValue(engine);
+            string beforeFetch = fetch();
+            Func<string, string, string, bool, bool> step = (label, key, expected, desc) =>
+            {
+                object current = snap();
+                string actualKey = (string)sortKey.GetValue(current);
+                bool actualDesc = (bool)sortDesc.GetValue(current);
+                string actualOrder = order();
+                string fetchNow = fetch();
+                bool ok = string.Equals(actualKey, key, StringComparison.Ordinal)
+                    && actualDesc == desc && actualOrder == expected && fetchNow == beforeFetch;
+                if (!ok)
+                {
+                    Fail("radio sort runtime: " + label + " expected " + key + "/" + desc + "/" + expected
+                        + " but got " + actualKey + "/" + actualDesc + "/" + actualOrder
+                        + "; fetch " + beforeFetch + " -> " + fetchNow);
+                }
+                return ok;
+            };
+
+            apply.Invoke(engine, null);   // default order without changing the sort keys
+            bool pass = step("default time descending", "time", "alpha,Zebra,Middle", true);
+            setSort.Invoke(engine, new object[] { "time" });
+            pass &= step("same key toggles time ascending", "time", "Middle,Zebra,alpha", false);
+            setSort.Invoke(engine, new object[] { "title" });
+            pass &= step("title case-insensitive ascending", "title", "alpha,Middle,Zebra", false);
+            setSort.Invoke(engine, new object[] { "title" });
+            pass &= step("title reverse", "title", "Zebra,Middle,alpha", true);
+            setSort.Invoke(engine, new object[] { "unknown" });
+            pass &= step("unknown key falls back to time descending", "time", "alpha,Zebra,Middle", true);
+            if (!pass) return;
+            Pass("radio sort runtime: time/title order and flags correct, no refetch on sort");
+        }
+
+        /// <summary>Slice a method body by brace matching instead of stopping at the next
+        /// "public void", so a local function or a reordered method cannot truncate the guard.
+        /// Returns null when the signature or a balanced closing brace is absent.</summary>
+        static string MethodBody(string source, string signature)
+        {
+            int at = source.IndexOf(signature, StringComparison.Ordinal);
+            if (at < 0) return null;
+            int open = source.IndexOf('{', at + signature.Length);
+            if (open < 0) return null;
+            int depth = 0;
+            bool text = false, character = false, line = false, block = false;
+            for (int i = open; i < source.Length; i++)
+            {
+                char c = source[i];
+                char next = i + 1 < source.Length ? source[i + 1] : '\0';
+                if (line) { if (c == '\n') line = false; continue; }
+                if (block) { if (c == '*' && next == '/') { block = false; i++; } continue; }
+                if (text) { if (c == '\\') i++; else if (c == '"') text = false; continue; }
+                if (character) { if (c == '\\') i++; else if (c == '\'') character = false; continue; }
+                if (c == '/' && next == '/') { line = true; i++; continue; }
+                if (c == '/' && next == '*') { block = true; i++; continue; }
+                if (c == '"') { text = true; continue; }
+                if (c == '\'') { character = true; continue; }
+                if (c == '{') depth++;
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0) return source.Substring(open + 1, i - open - 1);
+                }
+            }
+            return null;
+        }
+
+        /// <summary>A leading comment before an immediate return is fine; comments are not code
+        /// and must not hide (or fake) a network call either.</summary>
+        static string WithoutComments(string body)
+        {
+            return Regex.Replace(body, @"//[^\n]*|/\*[\s\S]*?\*/", "").Trim();
+        }
+
         /// <summary>Task 2: the radio card exposes sort intent through two compact buttons and
         /// drops the old more-episodes control. The source check reads PlayerView.cs and both
         /// language files; the sort-ui probe exercises the live buttons and snapshot.
@@ -4360,25 +4490,20 @@ namespace Hd2Qd.HD2Music.Verify
             string enginePath = Path.Combine(root, "src", "Engine.cs");
             if (!File.Exists(enginePath)) { Fail("radio sort UI: src/Engine.cs not found"); return; }
             string engineSource = File.ReadAllText(enginePath);
-            int moreAt = engineSource.IndexOf("public void PodcastMore(string channel, string offset)", StringComparison.Ordinal);
-            if (moreAt < 0) { Fail("radio sort UI: Engine.PodcastMore(string, string) not found"); return; }
-            int moreEnd = engineSource.IndexOf("public void ", moreAt + 1, StringComparison.Ordinal);
-            if (moreEnd < 0) { Fail("radio sort UI: Engine.PodcastMore body is unterminated"); return; }
-            string moreBlock = engineSource.Substring(moreAt, moreEnd - moreAt);
-            string moreBody = moreBlock.Substring(moreBlock.IndexOf('{') + 1).Trim();
-            if (!moreBody.StartsWith("return;", StringComparison.Ordinal)
-                || Regex.IsMatch(moreBlock, @"\bApi\.|\bPost\s*\("))
+            string moreBody = MethodBody(engineSource, "public void PodcastMore(string channel, string offset)");
+            if (moreBody == null) { Fail("radio sort UI: Engine.PodcastMore(string, string) not found"); return; }
+            string moreCode = WithoutComments(moreBody);
+            if (!moreCode.StartsWith("return;", StringComparison.Ordinal)
+                || Regex.IsMatch(moreCode, @"\bApi\.|\bPost\s*\("))
             { Fail("radio sort UI: Engine.PodcastMore is not an inert immediate return"); return; }
 
             // Review Focus (filter/more): an active filter stays a game-side snapshot field —
             // it touches only local state and issues no hidden network request.
-            int filterAt = engineSource.IndexOf("public void PodcastFilter(string text)", StringComparison.Ordinal);
-            if (filterAt < 0) { Fail("radio sort UI: Engine.PodcastFilter(string) not found"); return; }
-            int filterEnd = engineSource.IndexOf("public void ", filterAt + 1, StringComparison.Ordinal);
-            if (filterEnd < 0) { Fail("radio sort UI: Engine.PodcastFilter body is unterminated"); return; }
-            string filterBody = engineSource.Substring(filterAt, filterEnd - filterAt);
-            if (!filterBody.Contains("_podcastFilter = text") || !filterBody.Contains("_podcastFilterSerial++")
-                || Regex.IsMatch(filterBody, @"\bApi\.|\bPost\s*\("))
+            string filterBody = MethodBody(engineSource, "public void PodcastFilter(string text)");
+            if (filterBody == null) { Fail("radio sort UI: Engine.PodcastFilter(string) not found"); return; }
+            string filterCode = WithoutComments(filterBody);
+            if (!filterCode.Contains("_podcastFilter = text") || !filterCode.Contains("_podcastFilterSerial++")
+                || Regex.IsMatch(filterCode, @"\bApi\.|\bPost\s*\("))
             { Fail("radio sort UI: PodcastFilter is no longer a local, game-side filter"); return; }
 
             // The UI sends sort intent and renders the published snapshot; it never sorts a

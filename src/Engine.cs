@@ -4082,6 +4082,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		Dictionary<string, string> cookies = Api.Session.Cookies;
 		lock (_lock)
 		{
+			// A previous (possibly truncated) channel's notice must not survive into this load.
+			_notice = "";
 			_podcastState = "loading";
 			if (_podcastChannel != channelId)
 			{
@@ -4198,6 +4200,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_podcastState = "ready";
 						_podcastMore = "end";
 						if (truncated) _notice = I18n.Text("节目仅显示前 1000 期");
+						else _notice = "";
 					}
 				}
 			}

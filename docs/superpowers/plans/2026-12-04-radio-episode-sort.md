@@ -22,10 +22,14 @@
 
 ## Review Focus
 
-- A channel with more than 1000 episodes: loading stops at the cap, shows the bilingual notice, and never loops forever. Tested in Task 1 Step 2 source assertions plus the cap branch in the probe.
-- An API page whose `Offset` does not advance: loading stops instead of replaying the same page. Tested in Task 1 Step 2 source assertions.
+- A channel with more than 1000 episodes: loading stops at the cap and shows the bilingual notice.
+  Guarded by the Task 1 Step 2 source assertions and the bounded loop's termination logic. There is
+  no runtime probe with a fake API for the cap/truncation branch — injecting one is outside this
+  plan's scope, so do not claim a runtime cap test.
+- An API page whose `Offset` does not advance: loading stops instead of replaying the same page.
+  Guarded by the Task 1 Step 2 source assertions and the `at <= before` termination condition.
 - Rapid channel switching while pages are loading: stale pages are discarded by the existing serial/channel guard. Tested in Task 1 Step 9 full Verify.
-- Sorting while a load is in progress: the latest sort key/direction is applied when loading finishes; sorting never triggers a new API call. Tested in Task 1 Step 8 probe and Task 3 Step 6 full Verify.
+- Sorting while a load is in progress: the latest sort key/direction is applied when loading finishes; sorting never triggers a new API call. Tested in Task 1 Step 8 probe and the Verify runtime sort assertion, which checks `_podcastSerial`/`_podcastRequesting` do not change across sort calls.
 - A filter is active: `PodcastFilter` remains a game-side filter and `PodcastMore` is inert; no hidden extra network requests. Tested in Task 3 Step 2 source assertions.
 
 ---
