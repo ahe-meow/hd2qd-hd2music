@@ -119,11 +119,15 @@ public sealed class UiState
 
 	public double Pos;
 
+	public double Position;
+
 	public double Duration;
 
 	public int Volume = 65;
 
 	public bool LyricsEnabled = true;
+
+	public int LyricOffsetMs;
 
 	public bool Automix = true;
 

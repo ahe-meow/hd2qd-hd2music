@@ -203,6 +203,8 @@ public sealed partial class Engine
 		if (!string.IsNullOrEmpty(room.ChatDraft))
 		{
 			rows.Add("room_chat_draft=" + Util.Clean(room.ChatDraft));
+			rows.Add("room_chat_draft_id=" + Util.Clean(room.ChatDraftId));
+			rows.Add("room_chat_draft_kind=" + Util.Clean(room.ChatDraftKind));
 		}
 		if (!string.IsNullOrEmpty(room.PendingNonce))
 		{

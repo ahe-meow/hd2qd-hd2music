@@ -203,6 +203,8 @@ namespace Hd2Qd.HD2Music
         readonly List<Segment> _orderSegments = new List<Segment>();
         CheckBox _lyricsTick;
         CheckBox _automixTick;
+        TextBlock _lyricOffsetText;
+        TextBlock _diagnosticsText;
         TextBlock _sheetAccount;
         TextBlock _sheetLock;
 
@@ -1572,7 +1574,7 @@ namespace Hd2Qd.HD2Music
             // 一个悬停下拉：默认「选择目录」走目录选择，悬停展开「粘贴目录」，不再多占一行。
             localActions.Children.Add(UiComponents.SplitActionButton("选择目录",
                 delegate { _engine.PickLocalDirectory(); }, "粘贴目录",
-                delegate { LocalCmd("local_music paste"); }));
+                delegate { LocalCmd("local_music paste_folder"); }));
             localActions.Children.Add(UiComponents.ActionButton("扫描", delegate { LocalCmd("local_music scan"); }));
             localActions.Children.Add(UiComponents.ActionButton("打开目录", delegate { LocalCmd("local_music open"); }));
             localActions.Children.Add(UiComponents.ActionButton("移除当前",
@@ -2368,6 +2370,30 @@ namespace Hd2Qd.HD2Music
             _automixTick.Checked += delegate { _engine.SetAutomix(enabled: true); };
             _automixTick.Unchecked += delegate { _engine.SetAutomix(enabled: false); };
             body.Children.Add(SettingRow("顺播", _automixTick));
+            _lyricOffsetText = new TextBlock
+            {
+                FontFamily = Theme.Font("Mono"),
+                FontSize = 11.0,
+                Foreground = Theme.Ink,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            StackPanel offsetRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            offsetRow.Children.Add(UiComponents.ActionButton("−100", delegate { SetLyricOffset(-100); }));
+            offsetRow.Children.Add(UiComponents.ActionButton("+100", delegate { SetLyricOffset(100); }));
+            offsetRow.Children.Add(UiComponents.ActionButton("重置偏移", delegate { SetLyricOffset(0); }));
+            body.Children.Add(SettingRow("歌词同步", offsetRow));
+            StackPanel auditionRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            auditionRow.Children.Add(UiComponents.ActionButton("试听本句", delegate { AuditionCurrentLyric(); }));
+            auditionRow.Children.Add(UiComponents.ActionButton("停止试听", delegate { _engine.StopAudition(); }));
+            body.Children.Add(SettingRow("试听", auditionRow));
+            body.Children.Add(new TextBlock
+            {
+                Text = I18n.Text("偏移说明"),
+                FontSize = 10.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(92.0, 0.0, 0.0, 6.0)
+            });
+            body.Children.Add(SettingRow("当前偏移", _lyricOffsetText));
 
             _languageMode = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (string mode in new[] { I18n.Follow, I18n.Chinese, I18n.English })
@@ -2458,6 +2484,25 @@ namespace Hd2Qd.HD2Music
                 Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
             };
             body.Children.Add(_sheetLock);
+
+            body.Children.Add(SheetSection("DIAGNOSTICS"));
+            _diagnosticsText = new TextBlock
+            {
+                FontFamily = Theme.Font("Mono"),
+                FontSize = 10.0,
+                Foreground = Theme.Muted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0.0, 4.0, 0.0, 8.0)
+            };
+            StackPanel diagnosticsRow = new StackPanel { Orientation = Orientation.Horizontal };
+            diagnosticsRow.Children.Add(UiComponents.ActionButton("连接诊断", delegate { RefreshDiagnostics(); }));
+            diagnosticsRow.Children.Add(UiComponents.ActionButton("导出诊断", delegate
+            {
+                _engine.ExportDiagnostics();
+                RefreshDiagnostics();
+            }));
+            body.Children.Add(diagnosticsRow);
+            body.Children.Add(_diagnosticsText);
 
             body.Children.Add(SheetSection("ABOUT"));
             body.Children.Add(new TextBlock
@@ -2627,6 +2672,36 @@ namespace Hd2Qd.HD2Music
         }
 
         // ---------------------------------------------------------------- refresh
+
+        void RefreshDiagnostics()
+        {
+            if (_diagnosticsText == null)
+            {
+                return;
+            }
+            string log = Engine.ReadHelperLog(_engine.Root);
+            _diagnosticsText.Text = string.IsNullOrEmpty(log) ? "—" : log;
+        }
+
+        void SetLyricOffset(int delta)
+        {
+            UiState current = _engine.Snapshot();
+            int target = delta == 0 ? 0 : current.LyricOffsetMs + delta;
+            _engine.SetLyricOffsetMs(target);
+            Refresh();
+        }
+
+        void AuditionCurrentLyric()
+        {
+            UiState current = _engine.Snapshot();
+            var row = current.LyricRows.FirstOrDefault(x => x.At > 0 && x.At >= current.Position - 0.2);
+            if (row == null)
+            {
+                return;
+            }
+            _engine.Audition(row.At, current.LyricRows.SkipWhile(x => x != row).Skip(1)
+                .Where(x => x.At > row.At).Select(x => x.At).DefaultIfEmpty(row.At + 3.0).First());
+        }
 
         void Refresh()
         {
@@ -2885,6 +2960,11 @@ namespace Hd2Qd.HD2Music
             MarkSegments(_orderSegments, state.Order);
             _lyricsTick.IsChecked = state.LyricsEnabled;
             _automixTick.IsChecked = state.Automix;
+            if (_lyricOffsetText != null)
+            {
+                int ms = state.LyricOffsetMs;
+                _lyricOffsetText.Text = ms.ToString(CultureInfo.InvariantCulture) + " ms";
+            }
             bool mf = PcmSource.MfAvailable;
             bool ffmpegFile = File.Exists(_engine.FfmpegPath);
             bool decoderReady = mf || ffmpegFile;

@@ -555,5 +555,13 @@
   "移除当前": "Remove current",
   "添加文件夹": "Add folder",
   "选择本地音乐文件夹": "Choose a local music folder",
-  "选择文件夹": "Choose folder"
+  "选择文件夹": "Choose folder",
+  "歌词同步": "Lyric sync",
+  "重置偏移": "Reset",
+  "偏移说明": "Positive is earlier, negative is later",
+  "连接诊断": "Connection diagnostics",
+  "最近变化": "Recent changes",
+  "助手最近日志": "Helper log",
+  "当前偏移": "Current offset",
+  "DIAGNOSTICS": "DIAGNOSTICS"
 }

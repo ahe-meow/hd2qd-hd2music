@@ -120,6 +120,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>Test seam for room-follow track lookup; null uses the live NetEase API.</summary>
 	internal static Func<string, object> RoomTrackLookup;
 
+	/// <summary>Test seam for clipboard-backed commands; null reads the real clipboard.</summary>
+	internal static Func<string> ClipboardText = null;
+
 	private readonly object _lock = new object();
 
 	private readonly BlockingCollection<Action> _queue = new BlockingCollection<Action>();
@@ -2060,8 +2063,29 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		case "paste":
 			try
 			{
-				string text = System.Windows.Application.Current == null ? "" :
-					System.Windows.Application.Current.Dispatcher.Invoke(() => Clipboard.GetText());
+				string text = ClipboardText != null ? ClipboardText() :
+					(System.Windows.Application.Current == null ? "" :
+					System.Windows.Application.Current.Dispatcher.Invoke(() => Clipboard.GetText()));
+				if (!string.IsNullOrWhiteSpace(text))
+				{
+					lock (_localGate)
+					{
+						_localQuery = text.Trim();
+						_localFirst = 1;
+						_localUiFirst = 0;
+					}
+				}
+			}
+			catch
+			{
+			}
+			break;
+		case "paste_folder":
+			try
+			{
+				string text = ClipboardText != null ? ClipboardText() :
+					(System.Windows.Application.Current == null ? "" :
+					System.Windows.Application.Current.Dispatcher.Invoke(() => Clipboard.GetText()));
 				if (!string.IsNullOrWhiteSpace(text))
 				{
 					AddLocalFolder(text.Trim());
@@ -2788,6 +2812,29 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	bool IsManiaRunDone()
+	{
+		try
+		{
+			string path = Path.Combine(Root, "ncm_mania_run.txt");
+			if (!File.Exists(path))
+			{
+				return false;
+			}
+			foreach (string line in File.ReadAllLines(path))
+			{
+				if (line.StartsWith("phase=", StringComparison.Ordinal))
+				{
+					return line.Substring(6).Trim() == "done";
+				}
+			}
+		}
+		catch
+		{
+		}
+		return false;
+	}
+
 	void ManiaCommand(string text)
 	{
 		if (_lockedOut || _mania == null)
@@ -2871,6 +2918,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				bool auto = parts.Length > 1 && parts[parts.Length - 1] == "1";
 				_mania.WriteRun(auto ? "auto" : "play", entry.Id, 0, entry.Keys, 1, false, _mania.Folder);
 				_mania.Notice = auto ? "自动演奏准备中" : "谱面准备中";
+			}
+			break;
+		case "replay":
+			{
+				string[] parts = arg.Split(' ');
+				if (parts.Length == 2 && parts[0] == _mania.Selected && Regex.IsMatch(parts[1], "^[0-9]{1,16}$")
+					&& IsManiaRunDone())
+				{
+					string folder = _mania.Folder;
+					try
+					{
+						Directory.CreateDirectory(folder);
+						File.WriteAllText(Path.Combine(folder, "hits.txt"), "");
+					}
+					catch
+					{
+						_mania.Notice = "无法重置谱面判定";
+						break;
+					}
+					_mania.WriteRun("ready", parts[1], -3001, 4, 1, false, folder);
+					_mania.Notice = "重玩准备中";
+				}
 			}
 			break;
 		case "ready":
@@ -3624,6 +3693,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				Duration = num2,
 				Volume = ((Player != null) ? Player.Volume : 65),
 				LyricsEnabled = _lyricsEnabled,
+				LyricOffsetMs = (int)Math.Round(_lyricOffset),
+				Position = num,
 				Automix = _automix,
 				Seeking = _seeking,
 				Audition = _audition,
@@ -5680,6 +5751,41 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return 0;
 		}
 		return Math.Max(-3000, Math.Min(3000, ms));
+	}
+
+	/// <summary>Persist the game's lyric calibration without touching the SMTC line.</summary>
+	public int SetLyricOffsetMs(int ms)
+	{
+		int clamped = Math.Max(-3000, Math.Min(3000, ms));
+		int smtc = 0;
+		try
+		{
+			string text = Util.ReadText(Path.Combine(Root, "ncm_lyric_offsets.txt")) ?? "";
+			Match match = Regex.Match(text, "smtc=(-?[0-9]{1,5})");
+			if (match.Success)
+			{
+				int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out smtc);
+			}
+		}
+		catch
+		{
+		}
+		try
+		{
+			Util.AtomicWrite(Path.Combine(Root, "ncm_lyric_offsets.txt"),
+				"netease=" + clamped.ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "smtc=" + smtc.ToString(CultureInfo.InvariantCulture) + "\n");
+		}
+		catch
+		{
+			return (int)Math.Round(_lyricOffset);
+		}
+		lock (_lock)
+		{
+			_lyricOffset = clamped;
+		}
+		_lyricOffsetAt = DateTime.UtcNow;
+		return clamped;
 	}
 
 	/// <summary>Re-read the calibration at most once a second: the game writes it from its own

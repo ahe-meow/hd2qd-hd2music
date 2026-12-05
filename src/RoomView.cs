@@ -122,6 +122,10 @@ public sealed class RoomView
 
 	public string ChatDraft = "";
 
+	public string ChatDraftId = "";
+
+	public string ChatDraftKind = "";
+
 	public string LobbyState = "idle";
 
 	public List<LobbyRoom> LobbyRooms = new List<LobbyRoom>();

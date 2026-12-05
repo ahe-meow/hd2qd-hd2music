@@ -212,6 +212,8 @@ internal sealed class RoomSession : IDisposable
 	string _name = "";
 	string _title = "";
 	string _chatDraft = "";
+	string _chatDraftId = "";
+	string _chatDraftKind = "";
 	bool _reconnecting;
 	bool _resume;
 	bool _auto;
@@ -404,6 +406,8 @@ internal sealed class RoomSession : IDisposable
 				view.Chat.Add(line);
 			}
 			view.ChatDraft = _chatDraft;
+			view.ChatDraftId = _chatDraftId;
+			view.ChatDraftKind = _chatDraftKind;
 			view.LobbyState = _lobbyState;
 			view.LobbyRooms.Clear();
 			foreach (RoomListing row in _lobby)
@@ -568,6 +572,16 @@ internal sealed class RoomSession : IDisposable
 			break;
 		case "chat_clipboard":
 			_chatDraft = RoomHex.Text(ClipboardText(), RoomPacket.ChatLimit);
+			_chatDraftId = DateTimeOffset.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+			_chatDraftKind = "chat";
+			break;
+		case "title_clipboard":
+			if (_id != null && _id.Host)
+			{
+				_chatDraft = RoomHex.Text(ClipboardText(), RoomPacket.TitleLimit);
+				_chatDraftId = DateTimeOffset.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+				_chatDraftKind = "title";
+			}
 			break;
 		case "name":
 			_name = RoomHex.Text(Decode(argument), 48);

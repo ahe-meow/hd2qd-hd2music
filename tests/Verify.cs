@@ -194,6 +194,13 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("local favorites threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckUpstreamProtocolGaps(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("upstream protocol gaps threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            CheckLyricSyncAndDiagnosticsUi(asm);
             CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
             CheckSpatial(asm);
@@ -1636,6 +1643,172 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
         }
+
+        /// <summary>The three 1.3.9 commands the helper still implements but the plugin dropped.</summary>
+        static void CheckUpstreamProtocolGaps(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            if (command == null)
+            {
+                Fail("upstream protocol gaps: Engine.Command is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-upstream-gaps-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            string step = "start";
+            try
+            {
+                step = "clipboard seam";
+                // The F7 local paste is a library search, not a folder addition.
+                var folders = (System.Collections.IList)engineType.GetField("_localFolders", f).GetValue(engine);
+                int before = folders.Count;
+                FieldInfo clip = engineType.GetField("ClipboardText", BindingFlags.Static | BindingFlags.NonPublic);
+                clip.SetValue(null, new Func<string>(() => "晴天"));
+                command.Invoke(engine, new object[] { "local_music paste", 0.0 });
+                string query = (string)engineType.GetField("_localQuery", f).GetValue(engine);
+                if (query != "晴天" || folders.Count != before)
+                {
+                    Fail("local_music paste must search the library, not add a folder: query=" + query + " folders=" + folders.Count);
+                    return;
+                }
+                // The PC button needs an explicit paste-folder command to keep its old behavior.
+                clip.SetValue(null, new Func<string>(() => root));
+                command.Invoke(engine, new object[] { "local_music paste_folder", 0.0 });
+                if (folders.Count != before + 1)
+                {
+                    Fail("local_music paste_folder did not add the clipboard folder");
+                    return;
+                }
+                step = "mania replay";
+                // Mania replay rewrites the run file from done to ready with a fresh request.
+                object mania = Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true), root);
+                engineType.GetField("_mania", f).SetValue(engine, mania);
+                Type maniaType = mania.GetType();
+                maniaType.GetField("Selected").SetValue(mania, "123456789012345678901234");
+                string runPath = Path.Combine(root, "ncm_mania_run.txt");
+                File.WriteAllText(runPath, "request=123456789012345678901234\nphase=done\nkeys=4\n");
+                command.Invoke(engine, new object[] { "mania replay 123456789012345678901234 42", 0.0 });
+                string replay = File.ReadAllText(runPath);
+                if (!replay.Contains("request=42") || !replay.Contains("phase=ready") || !replay.Contains("position=-3001"))
+                {
+                    Fail("mania replay did not reset the run to ready with the new request:\n" + replay);
+                    return;
+                }
+                step = "room title paste";
+                // Room title paste publishes the draft id/kind so F7 can fill the title box.
+                Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+                step = "room title paste: session";
+                object session = engineType.GetField("_session", f).GetValue(engine);
+                Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+                object id = idType.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .First(c => c.GetParameters().Length == 4)
+                    .Invoke(new object[] { true, null, null, null });
+                sessionType.GetField("_id", f).SetValue(session, id);
+                step = "room title paste: handle";
+                MethodInfo handle = sessionType.GetMethod("Handle", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                handle.Invoke(session, new object[] { "title_clipboard", "" });
+                step = "room title paste: snapshot";
+                object view = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                object room = view.GetType().GetField("Room").GetValue(view);
+                string draftId = (string)room.GetType().GetField("ChatDraftId").GetValue(room);
+                string draftKind = (string)room.GetType().GetField("ChatDraftKind").GetValue(room);
+                if (string.IsNullOrEmpty(draftId) || draftKind != "title")
+                {
+                    Fail("together title_clipboard did not publish a title draft: " + draftId + "/" + draftKind);
+                    return;
+                }
+                Pass("local paste search, Mania replay and room title paste work offline");
+            }
+            catch (Exception e)
+            {
+                Fail("upstream protocol gaps at " + step + ": " + e.GetType().Name + " " + e.Message);
+            }
+            finally
+            {
+                engineType.GetField("ClipboardText", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, null);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void ClipboardSetText(string text)
+        {
+            var app = Application.Current;
+            if (app == null)
+            {
+                return;
+            }
+            app.Dispatcher.Invoke(new Action(delegate { Clipboard.SetDataObject(text, true); }));
+        }
+
+        /// <summary>Lyric sync and diagnostics are file-protocol features: the engine must
+        /// preserve the SMTC line, and both settings labels must exist in every language.</summary>
+        static void CheckLyricSyncAndDiagnosticsUi(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo setOffset = engineType.GetMethod("SetLyricOffsetMs");
+            MethodInfo export = engineType.GetMethod("ExportDiagnostics");
+            if (setOffset == null || export == null)
+            {
+                Fail("lyric sync / diagnostics engine seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-syncdiag-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                File.WriteAllText(Path.Combine(root, "ncm_lyric_offsets.txt"), "netease=0\nsmtc=250\n");
+                int written = (int)setOffset.Invoke(engine, new object[] { -150 });
+                string body = File.ReadAllText(Path.Combine(root, "ncm_lyric_offsets.txt"));
+                if (written != -150 || !body.Contains("netease=-150") || !body.Contains("smtc=250"))
+                {
+                    Fail("SetLyricOffsetMs did not preserve the SMTC line:\n" + body);
+                    return;
+                }
+                object state = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                int current = (int)state.GetType().GetField("LyricOffsetMs").GetValue(state);
+                if (current != -150)
+                {
+                    Fail("Snapshot did not carry the lyric offset: " + current);
+                    return;
+                }
+                foreach (string key in new[] { "歌词同步", "重置偏移", "偏移说明", "当前偏移", "连接诊断", "最近变化", "助手最近日志", "DIAGNOSTICS" })
+                {
+                    if (!WordsHas(key))
+                    {
+                        Fail("missing bilingual key for settings UI: " + key);
+                        return;
+                    }
+                }
+                Pass("lyric sync preserves SMTC, reaches the snapshot, and settings keys are bilingual");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static bool WordsHas(string key)
+        {
+            string root = Environment.CurrentDirectory;
+            while (root != null && !File.Exists(Path.Combine(root, "src", "Lang", "zh-CN.json")))
+            {
+                root = Directory.GetParent(root)?.FullName;
+            }
+            if (root == null)
+            {
+                return false;
+            }
+            string zh = File.ReadAllText(Path.Combine(root, "src", "Lang", "zh-CN.json"));
+            string en = File.ReadAllText(Path.Combine(root, "src", "Lang", "en.json"));
+            return zh.Contains("\"" + key + "\"") && en.Contains("\"" + key + "\"");
+        }
+
 
         /// <summary>Task 3: the filter command already writes engine state, but the UI only ever
         /// sees a UiState snapshot. Prove the snapshot carries the query and match counters, and
