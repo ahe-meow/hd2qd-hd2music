@@ -188,6 +188,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUiProtocolAndQueue(asm);
             CheckBrowserBrowseRows(asm);
             CheckBrowserQueueHits(asm);
+            CheckBrowserRecentMissing(asm);
             CheckLocalBrowserCommands(asm);
             try { CheckLocalFavorites(asm); }
             catch (Exception e)
@@ -1496,6 +1497,88 @@ namespace Hd2Qd.HD2Music.Verify
                 type.GetField((string)fields[i]).SetValue(row, fields[i + 1]);
             }
             return row;
+        }
+
+        static bool RoomHexRow(string id) => id.Length == 24 && id.All(c =>
+            (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+
+        /// <summary>While F7 is open the mod reads only ncm_browser.txt, so a recently played
+        /// local song whose file went missing must be flagged there too. The unavailable flag
+        /// comes from history_check (the engine's _recentMissing state), not from a second list
+        /// computed by the test or by the browser publisher.</summary>
+        static void CheckBrowserRecentMissing(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publish = engineType.GetMethod("PublishBrowser", BindingFlags.Instance | BindingFlags.NonPublic);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            if (command == null || publish == null || engineType.GetField("_recentMissing", f) == null)
+            {
+                Fail("browser recent_missing: engine seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-browser-missing-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string missingId = new string('a', 24);
+            string presentId = new string('b', 24);
+            string missingPath = Path.Combine(root, "gone.mp3").Replace("\\", "\\\\");
+            string presentPath = Path.Combine(root, "present.mp3");
+            File.WriteAllText(presentPath, new string('x', 256));
+            File.WriteAllText(Path.Combine(root, "ncm_playback_history.json"),
+                "{\"version\":1,\"checkpoint\":{\"list_id\":\"local\",\"name\":\"本地音乐\",\"index\":0,\"position\":0.0,\"tracks\":[]},"
+                + "\"recent\":[{\"id\":\"" + missingId + "\",\"title\":\"已删除\",\"artist\":\"甲\",\"path\":\"" + missingPath + "\"},"
+                + "{\"id\":\"" + presentId + "\",\"title\":\"仍在\",\"artist\":\"乙\",\"path\":\"" + presentPath.Replace("\\", "\\\\") + "\"}]}");
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                command.Invoke(engine, new object[] { "history_check", 0.0 });
+                var source = (System.Collections.ICollection)engineType.GetField("_recentMissing", f).GetValue(engine);
+                if (source.Count != 1 || !source.Cast<object>().Contains(missingId))
+                {
+                    Fail("browser recent_missing: history_check did not mark the unavailable song as the single source of truth");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                publish.Invoke(engine, null);
+                string path = Path.Combine(root, "ncm_browser.txt");
+                if (!File.Exists(path))
+                {
+                    Fail("browser recent_missing: PublishBrowser did not write ncm_browser.txt");
+                    return;
+                }
+                string body = File.ReadAllText(path);
+                var published = body.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Where(row => row.StartsWith("recent_missing=", StringComparison.Ordinal)).ToList();
+                if (published.Count != 1
+                    || !published.Contains("recent_missing=" + missingId)
+                    || published.Any(row => !RoomHexRow(row.Substring("recent_missing=".Length))))
+                {
+                    Fail("browser recent_missing: ncm_browser.txt must carry exactly the 24-hex unavailable id(s):\n" + body);
+                    return;
+                }
+                // Prove the browser greys from the _recentMissing state, not a second scan:
+                // swap that state and republish; the file must follow it.
+                string swappedId = new string('c', 24);
+                var sourceList = (System.Collections.IList)source;
+                sourceList.Clear();
+                sourceList.Add(swappedId);
+                engineType.GetField("_browserAt", f).SetValue(engine, DateTime.MinValue);
+                publish.Invoke(engine, null);
+                string body2 = File.ReadAllText(path);
+                var published2 = body2.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Where(row => row.StartsWith("recent_missing=", StringComparison.Ordinal)).ToList();
+                if (published2.Count != 1 || !published2.Contains("recent_missing=" + swappedId))
+                {
+                    Fail("browser recent_missing: ncm_browser.txt did not follow _recentMissing:\n" + body2);
+                    return;
+                }
+                Pass("ncm_browser.txt mirrors _recentMissing for F7 recently-played greying");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         /// <summary>F7 local music sends commands the plugin used to drop on the floor.</summary>

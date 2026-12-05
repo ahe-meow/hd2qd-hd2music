@@ -2520,6 +2520,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			rows.Add("recent_track=" + recent.Id + "\t" + Util.Clean(recent.Title) + "\t" + Util.Clean(recent.Artist));
 		}
+		// The 1.3.9 mod reads only ncm_browser.txt while F7 is open; draw_recent greys a row
+		// from these ids. Mirror the same _recentMissing state ncm_state.txt uses, and keep
+		// only exact 24-hex ids because the mod's gmatch requires #_c67 == 24.
+		foreach (string id in _recentMissing)
+		{
+			if (RoomHex.Hex(id, 24, 24))
+			{
+				rows.Add("recent_missing=" + id);
+			}
+		}
 	}
 
 	/// <summary>Rows the game's F7 pages read from ncm_browser.txt while the UI is open. The 1.3.9
