@@ -187,7 +187,7 @@ public sealed class ManiaCatalog
 		Query = query ?? "";
 		Cursor = 0;
 		OnlineResults.Clear();
-		Fetch(Query, 0);
+		Fetch(Query, 0, false);
 	}
 
 	/// <summary>Append the next Sayobot page. A page is only available while the last answer
@@ -198,10 +198,10 @@ public sealed class ManiaCatalog
 		{
 			return;
 		}
-		Fetch(Query, Cursor);
+		Fetch(Query, Cursor, true);
 	}
 
-	void Fetch(string query, int cursor)
+	void Fetch(string query, int cursor, bool more)
 	{
 		Busy = true;
 		Notice = "正在搜索…";
@@ -212,8 +212,7 @@ public sealed class ManiaCatalog
 				: HttpJson.Send(SayoApi + "/beatmaplist?0=" + SayoPageSize.ToString(CultureInfo.InvariantCulture)
 					+ "&1=" + cursor.ToString(CultureInfo.InvariantCulture) + "&2=4&3=" + Uri.EscapeDataString(query ?? "")
 					+ "&5=8", null, null, "GET", 10);
-			ApplyPage(json);
-			Notice = OnlineResults.Count == 0 ? "没有搜到谱面" : "";
+			ApplyPage(json, cursor, more);
 		}
 		catch (Exception error)
 		{
@@ -225,15 +224,13 @@ public sealed class ManiaCatalog
 		}
 	}
 
-	void ApplyPage(string json)
+	void ApplyPage(string json, int cursor, bool more)
 	{
 		Dictionary<string, object> answer = Util.Obj(Util.Parse(json ?? ""));
 		long status = Util.Long(answer, "status", -2);
 		if (status == -1)
 		{
-			OnlineResults.Clear();
-			Cursor = 0;
-			Serial++;
+			Exhausted(more);
 			return;
 		}
 		if (status != 0)
@@ -263,9 +260,33 @@ public sealed class ManiaCatalog
 				break;
 			}
 		}
-		OnlineResults.AddRange(page);
 		long end = Util.Long(answer, "endid", 0);
-		Cursor = page.Count > 0 && end > Cursor && end <= int.MaxValue ? (int)end : 0;
+		int next = page.Count > 0 && end > cursor && end <= int.MaxValue ? (int)end : 0;
+		if (more && next == 0)
+		{
+			Exhausted(true);
+			return;
+		}
+		// 1.3.9 resets mania_first on serial change, so publish only the newly fetched page.
+		OnlineResults.Clear();
+		OnlineResults.AddRange(page.Take(40));
+		Cursor = next;
+		Notice = page.Count == 0 ? "没有搜到谱面" : "";
+		Serial++;
+	}
+
+	/// <summary>Upstream keeps the last page when a "more" page is exhausted and only shows a
+	/// notice; a fresh search with no answer clears the page like upstream's empty result.</summary>
+	void Exhausted(bool more)
+	{
+		Cursor = 0;
+		if (more)
+		{
+			Notice = "没有更多谱面";
+			return;
+		}
+		OnlineResults.Clear();
+		Notice = "没有搜到谱面";
 		Serial++;
 	}
 
@@ -340,39 +361,88 @@ public sealed class ManiaCatalog
 		}
 	}
 
+	/// <summary>Upstream's SayobotRedirect: only HTTPS hosts below sayobot.cn may be followed,
+	/// with no embedded credentials. Netease API calls in HttpJson keep their own redirect policy.</summary>
+	internal static bool AllowedRedirect(string location)
+	{
+		if (string.IsNullOrWhiteSpace(location) || !Uri.TryCreate(location, UriKind.Absolute, out Uri uri))
+		{
+			return false;
+		}
+		if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+			|| !string.IsNullOrEmpty(uri.UserInfo))
+		{
+			return false;
+		}
+		string host = uri.Host.ToLowerInvariant();
+		return host.Length > ".sayobot.cn".Length && host.EndsWith(".sayobot.cn", StringComparison.Ordinal);
+	}
+
+	static bool IsSayoRedirect(HttpWebResponse response)
+	{
+		int code = (int)response.StatusCode;
+		return code >= 300 && code < 400 && !string.IsNullOrEmpty(response.Headers[HttpResponseHeader.Location]);
+	}
+
 	static byte[] DownloadBytes(string url)
 	{
 		Uri uri = new Uri(url);
-		var request = (HttpWebRequest)WebRequest.Create(uri);
-		if (HttpProxyHelper.TryGet(uri, out WebProxy proxy))
+		for (int hop = 0; hop < 6; hop++)
 		{
-			request.Proxy = proxy;
-		}
-		request.UserAgent = "HD2-Music-Mania/1";
-		request.Timeout = 14000;
-		request.ReadWriteTimeout = 14000;
-		request.AllowAutoRedirect = true;
-		using (WebResponse response = request.GetResponse())
-		{
-			long advertised = response.ContentLength;
-			if (advertised > MaxArchive)
+			var request = (HttpWebRequest)WebRequest.Create(uri);
+			if (HttpProxyHelper.TryGet(uri, out WebProxy proxy))
 			{
-				throw new InvalidDataException("archive too large");
+				request.Proxy = proxy;
 			}
-			using (var target = new MemoryStream())
+			request.UserAgent = "HD2-Music-Mania/1";
+			request.Timeout = 14000;
+			request.ReadWriteTimeout = 14000;
+			request.AllowAutoRedirect = false;
+			try
 			{
-				byte[] buffer = new byte[128 * 1024];
-				int read;
-				while ((read = response.GetResponseStream().Read(buffer, 0, buffer.Length)) > 0)
+				using (WebResponse response = request.GetResponse())
 				{
-					if (target.Length + read > MaxArchive)
-					{
-						throw new InvalidDataException("archive too large");
-					}
-					target.Write(buffer, 0, read);
+					return ReadArchive(response);
 				}
-				return target.ToArray();
 			}
+			catch (WebException error)
+			{
+				if (!(error.Response is HttpWebResponse redirected) || !IsSayoRedirect(redirected))
+				{
+					throw;
+				}
+				string location = redirected.Headers[HttpResponseHeader.Location];
+				if (!AllowedRedirect(location))
+				{
+					throw new InvalidDataException("unsafe redirect target");
+				}
+				uri = new Uri(location);
+			}
+		}
+		throw new InvalidDataException("too many redirects");
+	}
+
+	static byte[] ReadArchive(WebResponse response)
+	{
+		long advertised = response.ContentLength;
+		if (advertised > MaxArchive)
+		{
+			throw new InvalidDataException("archive too large");
+		}
+		using (var target = new MemoryStream())
+		{
+			byte[] buffer = new byte[128 * 1024];
+			int read;
+			Stream source = response.GetResponseStream();
+			while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+			{
+				if (target.Length + read > MaxArchive)
+				{
+					throw new InvalidDataException("archive too large");
+				}
+				target.Write(buffer, 0, read);
+			}
+			return target.ToArray();
 		}
 	}
 

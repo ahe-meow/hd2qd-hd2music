@@ -1652,15 +1652,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		lock (_localGate)
 		{
-			if (!_localFavoritesReady || saved == _localFavorites.ContainsKey(id))
+			if (!_localFavoritesReady)
+			{
+				_localNotice = "无法读取本地收藏文件";
+				return;
+			}
+			if (saved == _localFavorites.ContainsKey(id))
 			{
 				return;
 			}
 			if (saved)
 			{
 				LocalTrack track = _localTracks.FirstOrDefault(x => x.Id == id);
-				if (track == null || _localFavorites.Count >= LocalMaxTracks)
+				if (track == null)
 				{
+					_localNotice = "歌曲已不在曲库中";
+					return;
+				}
+				if (_localFavorites.Count >= LocalMaxTracks)
+				{
+					_localNotice = "本地收藏已满";
 					return;
 				}
 				_localFavorites[id] = new LocalFavorite
@@ -1672,14 +1683,59 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				_localFavorites.Remove(id);
 			}
+			_localNotice = saved ? "已收藏" : "已取消收藏";
 		}
 		SaveLocalFavorites();
 	}
 
-	/// <summary>Flags for the rows the F7 page is rendering, plus the rows of favorites whose
-	/// files left the index. The mod reads all local_favorite_row lines before the local_row
-	/// lines, so the flags may be written after the rows they describe.</summary>
-	void AppendLocalFavoriteRows(List<string> rows, IEnumerable<string> shownIds, bool favoritesMode)
+	/// <summary>1.3.9 favorites browse: rows come from the retained favorites file in its own
+	/// order. An indexed track keeps its local path; one whose file left the index falls back to
+	/// the saved title/artist with no path, exactly like upstream's track_by_key.get(key, meta).
+	/// Only the F7 browse rows use this; the plugin's own UI still lists indexed tracks only.</summary>
+	List<LocalTrack> FavoriteBrowseRows(string query)
+	{
+		LocalTrack[] all;
+		KeyValuePair<string, LocalFavorite>[] favorites;
+		lock (_localGate)
+		{
+			all = _localTracks.ToArray();
+			favorites = _localFavorites.ToArray();
+		}
+		var indexed = new Dictionary<string, LocalTrack>(StringComparer.Ordinal);
+		foreach (LocalTrack track in all)
+		{
+			indexed[track.Id] = track;
+		}
+		bool Matches(string title, string artist, string album)
+		{
+			return string.IsNullOrEmpty(query)
+				|| (title ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (artist ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+		}
+		var result = new List<LocalTrack>();
+		foreach (KeyValuePair<string, LocalFavorite> pair in favorites)
+		{
+			if (indexed.TryGetValue(pair.Key, out LocalTrack track))
+			{
+				if (Matches(track.Title, track.Artist, track.Album))
+				{
+					result.Add(track);
+				}
+				continue;
+			}
+			if (Matches(pair.Value.Title, pair.Value.Artist, ""))
+			{
+				result.Add(new LocalTrack { Id = pair.Key, Title = pair.Value.Title, Artist = pair.Value.Artist, Path = "" });
+			}
+		}
+		return result;
+	}
+
+	/// <summary>Flags for the rows the F7 page is rendering. Upstream flags only favorites on the
+	/// current page and derives the bit from a missing local path; it never synthesizes rows for
+	/// favorites that merely fell outside the page.</summary>
+	void AppendLocalFavoriteRows(List<string> rows, IEnumerable<LocalTrack> shown)
 	{
 		KeyValuePair<string, LocalFavorite>[] favorites;
 		bool ready;
@@ -1690,26 +1746,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		rows.Add("local_favorites=1");
 		rows.Add("local_favorites_ready=" + (ready ? 1 : 0).ToString(CultureInfo.InvariantCulture));
-		var shown = new HashSet<string>(shownIds, StringComparer.Ordinal);
-		foreach (var pair in favorites)
+		var favoriteIds = new HashSet<string>(favorites.Select(x => x.Key), StringComparer.Ordinal);
+		foreach (LocalTrack track in shown)
 		{
-			if (shown.Contains(pair.Key))
-			{
-				rows.Add("local_favorite_row=" + pair.Key + "\t0");
-			}
-		}
-		if (!favoritesMode)
-		{
-			return;
-		}
-		foreach (var pair in favorites)
-		{
-			if (shown.Contains(pair.Key))
+			if (!favoriteIds.Contains(track.Id))
 			{
 				continue;
 			}
-			rows.Add("local_favorite_row=" + pair.Key + "\t1");
-			rows.Add("local_row=" + pair.Key + "\t" + Util.Clean(pair.Value.Title) + "\t\t" + Util.Clean(pair.Value.Artist));
+			int unavailable = string.IsNullOrEmpty(track.Path) ? 1 : 0;
+			rows.Add("local_favorite_row=" + track.Id + "\t" + unavailable.ToString(CultureInfo.InvariantCulture));
 		}
 	}
 
@@ -2374,31 +2419,29 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			query = _localQuery; mode = _localMode; group = _localGroup;
 			folderFilter = _localFolder; first = _localUiFirst;
 		}
-		IEnumerable<LocalTrack> visible = all;
-		if (!string.IsNullOrEmpty(folderFilter))
-		{
-			visible = visible.Where(x => string.Equals(LocalKey(Path.GetDirectoryName(x.Path)), folderFilter, StringComparison.OrdinalIgnoreCase)
-				|| (x.Path ?? "").StartsWith(folderFilter, StringComparison.OrdinalIgnoreCase));
-		}
-		if (!string.IsNullOrEmpty(query))
-		{
-			visible = visible.Where(x => (x.Title ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
-				|| (x.Artist ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
-				|| (x.Album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
-		}
-		if (!string.IsNullOrEmpty(group) && (mode == "artist" || mode == "album"))
-		{
-			visible = visible.Where(x => string.Equals(mode == "artist" ? x.Artist : x.Album, group, StringComparison.OrdinalIgnoreCase));
-		}
+		IEnumerable<LocalTrack> visible;
 		if (mode == "favorites")
 		{
-			string[] favoriteIds;
-			lock (_localGate)
+			visible = FavoriteBrowseRows(query);
+		}
+		else
+		{
+			visible = all;
+			if (!string.IsNullOrEmpty(folderFilter))
 			{
-				favoriteIds = _localFavorites.Keys.ToArray();
+				visible = visible.Where(x => string.Equals(LocalKey(Path.GetDirectoryName(x.Path)), folderFilter, StringComparison.OrdinalIgnoreCase)
+					|| (x.Path ?? "").StartsWith(folderFilter, StringComparison.OrdinalIgnoreCase));
 			}
-			var ids = new HashSet<string>(favoriteIds, StringComparer.Ordinal);
-			visible = visible.Where(x => ids.Contains(x.Id));
+			if (!string.IsNullOrEmpty(query))
+			{
+				visible = visible.Where(x => (x.Title ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+					|| (x.Artist ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+					|| (x.Album ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+			}
+			if (!string.IsNullOrEmpty(group) && (mode == "artist" || mode == "album"))
+			{
+				visible = visible.Where(x => string.Equals(mode == "artist" ? x.Artist : x.Album, group, StringComparison.OrdinalIgnoreCase));
+			}
 		}
 		List<LocalTrack> page = visible.Skip(first).Take(10).ToList();
 		rows.Add("local_notice=" + Util.Clean(_localNotice));
@@ -2431,13 +2474,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			// the mod expects title / detail / artist, while the plugin's own state file uses
 			// title / artist / album; detail is the album or the containing folder's name
 			string detail = Util.Clean(local.Album);
-			if (string.IsNullOrEmpty(detail))
+			if (string.IsNullOrEmpty(detail) && !string.IsNullOrEmpty(local.Path))
 			{
 				detail = Path.GetFileName(Path.GetDirectoryName(local.Path) ?? "");
 			}
 			rows.Add("local_row=" + local.Id + "\t" + Util.Clean(local.Title) + "\t" + detail + "\t" + Util.Clean(local.Artist));
 		}
-		AppendLocalFavoriteRows(rows, page.Select(x => x.Id), mode == "favorites");
+		AppendLocalFavoriteRows(rows, page);
 		if (_mania != null)
 		{
 			foreach (string row in _mania.StateRows())
@@ -6599,6 +6642,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		HashSet<string> hashSet;
 		bool flag;
 		string localMode;
+		string localQuery;
 		lock (_lock)
 		{
 			state = _state;
@@ -6773,6 +6817,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_localGate)
 		{
 			localMode = _localMode;
+			localQuery = _localQuery;
 			list8.Add("source=" + Util.Clean(_currentListId));
 			list8.Add("local_notice=" + Util.Clean(_localNotice));
 			list8.Add("local_busy=" + (_localBusy ? 1 : 0));
@@ -6810,12 +6855,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			list8.Add("recent_missing=" + Util.Clean(id));
 		}
-		List<LocalTrack> visibleLocal = LocalVisible();
+		List<LocalTrack> visibleLocal = localMode == "favorites" ? FavoriteBrowseRows(localQuery) : LocalVisible();
 		foreach (LocalTrack local in visibleLocal)
 		{
 			list8.Add("local_row=" + local.Id + "\t" + Util.Clean(local.Title) + "\t" + Util.Clean(local.Artist) + "\t" + Util.Clean(local.Album));
 		}
-		AppendLocalFavoriteRows(list8, visibleLocal.Select(x => x.Id), localMode == "favorites");
+		AppendLocalFavoriteRows(list8, visibleLocal);
 		list8.Add("audio_preference=" + (string.IsNullOrEmpty(_audioDeviceKey) ? "default" : Util.Clean(_audioDeviceKey)));
 		list8.Add("audio_output=" + Util.Clean(_audioOutput));
 		list8.Add("audio_fallback=" + (_audioFallback ? 1 : 0));

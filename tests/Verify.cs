@@ -204,6 +204,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Mania online check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckFinalReviewFindings(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("final review check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckRoomProtocol(asm);
             CheckHandoffProtocol(asm);
             CheckRoomStateMachine(asm);
@@ -2004,14 +2010,17 @@ namespace Hd2Qd.HD2Music.Verify
             Directory.CreateDirectory(charts);
             File.WriteAllBytes(Path.Combine(charts, "local.osz"), ManiaOsz("Local Song"));
             const string page1 = "{\"status\":0,\"data\":[{\"sid\":1001,\"titleU\":\"歌曲一\",\"artistU\":\"歌手一\",\"creator\":\"谱师一\",\"modes\":8},{\"sid\":1002,\"title\":\"Song Two\",\"artist\":\"Artist Two\",\"creator\":\"Mapper\",\"modes\":8},{\"sid\":1003,\"title\":\"Not Mania\",\"artist\":\"X\",\"creator\":\"Y\",\"modes\":4}],\"endid\":77}";
-            const string page2 = "{\"status\":0,\"data\":[{\"sid\":1004,\"title\":\"Song Four\",\"artist\":\"Artist Four\",\"creator\":\"Mapper\",\"modes\":8}],\"endid\":0}";
+            const string page2 = "{\"status\":0,\"data\":[{\"sid\":1004,\"title\":\"Song Four\",\"artist\":\"Artist Four\",\"creator\":\"Mapper\",\"modes\":8}],\"endid\":150}";
+            const string noMore = "{\"status\":-1}";
             int lastCursor = -1;
             int searchCalls = 0;
             Func<string, int, string> fakePage = (query, cursor) =>
             {
                 searchCalls++;
                 lastCursor = cursor;
-                return cursor == 0 ? page1 : page2;
+                if (cursor == 0) return page1;
+                if (cursor == 77) return page2;
+                return noMore;
             };
             Func<string, byte[]> fakeOsz = sid => ManiaOsz("Downloaded " + sid);
             object previousPage = fetchPage.GetValue(null);
@@ -2038,9 +2047,24 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 more.Invoke(instance, null);
-                if (results.Count != 3 || lastCursor != 77)
+                if (results.Count != 1 || lastCursor != 77 || (int)pageCursor.GetValue(instance) != 150
+                    || (int)pageSerial.GetValue(instance) != 2
+                    || !"1004".Equals(results[0].GetType().GetField("Id").GetValue(results[0])))
                 {
-                    Fail("Mania more did not append the next page with the previous cursor: count=" + results.Count + " cursor=" + lastCursor);
+                    Fail("Mania more did not replace the page with the next Sayobot rows: count=" + results.Count
+                        + " cursor=" + lastCursor + " serial=" + pageSerial.GetValue(instance));
+                    return;
+                }
+                int serialAfterMore = (int)pageSerial.GetValue(instance);
+
+                // Upstream keeps the last page on a -1/cursor-exhausted answer and only shows a notice.
+                more.Invoke(instance, null);
+                if (results.Count != 1 || !"1004".Equals(results[0].GetType().GetField("Id").GetValue(results[0]))
+                    || (int)pageCursor.GetValue(instance) != 0 || (int)pageSerial.GetValue(instance) != serialAfterMore
+                    || !"没有更多谱面".Equals(catalog.GetField("Notice").GetValue(instance)))
+                {
+                    Fail("Mania 'no more' wiped the last page or lost the notice: count=" + results.Count
+                        + " cursor=" + pageCursor.GetValue(instance) + " notice=" + catalog.GetField("Notice").GetValue(instance));
                     return;
                 }
                 if (entries.Count != 1)
@@ -2068,9 +2092,8 @@ namespace Hd2Qd.HD2Music.Verify
                 string body = string.Join("\n", rows);
                 foreach (string expected in new[]
                 {
-                    "mania_result=1001\t歌曲一\t歌手一\t谱师一",
                     "mania_result=1004\tSong Four\tArtist Four\tMapper",
-                    "mania_busy=0", "mania_more=0", "mania_serial=2", "mania_notice="
+                    "mania_busy=0", "mania_more=0", "mania_serial=2", "mania_notice=本地谱面 2 个"
                 })
                 {
                     if (!body.Contains(expected))
@@ -2078,6 +2101,11 @@ namespace Hd2Qd.HD2Music.Verify
                         Fail("Mania state rows are missing \"" + expected + "\":\n" + body);
                         return;
                     }
+                }
+                if (body.Contains("mania_result=1001"))
+                {
+                    Fail("Mania state rows still carry the replaced first page:\n" + body);
+                    return;
                 }
                 if (!Regex.IsMatch(body, @"\nmania_art=[0-9a-f]{24}\t[0-9a-f]{64}"))
                 {
@@ -2096,9 +2124,10 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 command.Invoke(engine, new object[] { "mania more", 0.0 });
-                if (results.Count != 3 || searchCalls < 4)
+                if (results.Count != 1 || searchCalls < 4
+                    || !"1004".Equals(results[0].GetType().GetField("Id").GetValue(results[0])))
                 {
-                    Fail("mania more did not reach the catalog");
+                    Fail("mania more did not publish the next page through the catalog: count=" + results.Count);
                     return;
                 }
                 command.Invoke(engine, new object[] { "mania art " + localId, 0.0 });
@@ -2119,9 +2148,10 @@ namespace Hd2Qd.HD2Music.Verify
                 string browser = File.ReadAllText(Path.Combine(root, "ncm_browser.txt"));
                 foreach (string file in new[] { state, browser })
                 {
-                    if (!file.Contains("mania_result=1001\t歌曲一\t歌手一\t谱师一") || !file.Contains("mania_art="))
+                    if (!file.Contains("mania_result=1004\tSong Four\tArtist Four\tMapper") || !file.Contains("mania_art=")
+                        || file.Contains("mania_result=1001"))
                     {
-                        Fail("Mania online rows are missing from a state file:\n" + file);
+                        Fail("Mania online rows are missing/replaced wrongly in a state file:\n" + file);
                         return;
                     }
                 }
@@ -2131,6 +2161,231 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 fetchPage.SetValue(null, previousPage);
                 fetchOsz.SetValue(null, previousOsz);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Final review: (2) favorites paging must not flag available favorites;
+        /// (4) Sayobot downloads must only follow HTTPS *.sayobot.cn redirects;
+        /// (5) favorite toggles must report the upstream Chinese notice.</summary>
+        static void CheckFinalReviewFindings(Assembly asm)
+        {
+            Type catalog = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            MethodInfo guard = catalog.GetMethod("AllowedRedirect", sf);
+            if (guard == null)
+            {
+                Fail("final review: ManiaCatalog.AllowedRedirect guard is missing");
+            }
+            else
+            {
+                var redirects = new[]
+                {
+                    new KeyValuePair<string, bool>("https://txy1.sayobot.cn/beatmaps/1", true),
+                    new KeyValuePair<string, bool>("https://cdn.eu.sayobot.cn/osz/2", true),
+                    new KeyValuePair<string, bool>("http://txy1.sayobot.cn/x", false),
+                    new KeyValuePair<string, bool>("https://sayobot.cn/x", false),
+                    new KeyValuePair<string, bool>("https://evil-sayobot.cn/x", false),
+                    new KeyValuePair<string, bool>("https://txy1.sayobot.cn.attacker.test/x", false),
+                    new KeyValuePair<string, bool>("https://user@txy1.sayobot.cn/x", false),
+                    new KeyValuePair<string, bool>("not a url", false)
+                };
+                foreach (var pair in redirects)
+                {
+                    if (!((bool)guard.Invoke(null, new object[] { pair.Key })).Equals(pair.Value))
+                    {
+                        Fail("final review: redirect " + pair.Key + " was allowed=" + !pair.Value + ", expected " + pair.Value);
+                        return;
+                    }
+                }
+                if ((bool)guard.Invoke(null, new object[] { null }))
+                {
+                    Fail("final review: a null redirect location was allowed");
+                    return;
+                }
+                Pass("Sayobot downloads only follow HTTPS *.sayobot.cn redirects");
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type favoriteType = engineType.GetNestedType("LocalFavorite", BindingFlags.NonPublic);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            FieldInfo noticeField = engineType.GetField("_localNotice", f);
+            FieldInfo favoritesField = engineType.GetField("_localFavorites", f);
+            FieldInfo tracksField = engineType.GetField("_localTracks", f);
+            if (command == null || publish == null || publishBrowser == null || browserAt == null
+                || noticeField == null || favoritesField == null || tracksField == null || favoriteType == null)
+            {
+                Fail("final review: local favorites engine seam is missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-final-review-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var serializer = new JavaScriptSerializer();
+                var trackRows = new List<Dictionary<string, object>>();
+                var favoriteRows = new Dictionary<string, object>();
+                var ids = new string[12];
+                var paths = new string[12];
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    ids[i] = (i + 1).ToString("x24", CultureInfo.InvariantCulture);
+                    paths[i] = Path.Combine(root, "track" + i + ".mp3");
+                    File.WriteAllText(paths[i], new string('x', 256));
+                    trackRows.Add(new Dictionary<string, object>
+                    {
+                        { "id", ids[i] }, { "path", paths[i] }, { "title", "曲" + i }, { "artist", "艺" + i },
+                        { "album", "专" + i }, { "duration", 1.0 }
+                    });
+                    favoriteRows[ids[i]] = new Dictionary<string, object> { { "title", "曲" + i }, { "artist", "艺" + i } };
+                }
+                string favoritesFile = Path.Combine(root, "ncm_local_favorites.json");
+                File.WriteAllText(Path.Combine(root, "ncm_local_index.json"), serializer.Serialize(new Dictionary<string, object>
+                {
+                    { "version", 2 }, { "tracks", trackRows.ToArray() }
+                }));
+                Action saveFavorites = () => File.WriteAllText(favoritesFile, serializer.Serialize(new Dictionary<string, object>
+                {
+                    { "version", 1 }, { "tracks", favoriteRows }
+                }));
+                saveFavorites();
+
+                Func<object> newEngine = () =>
+                {
+                    object e = engineOf(asm);
+                    engineType.GetField("Root").SetValue(e, root);
+                    object p = Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                    engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(e, p);
+                    return e;
+                };
+                Func<object, string, string> noticeAfter = (e, action) =>
+                {
+                    command.Invoke(e, new object[] { action, 0.0 });
+                    return (string)noticeField.GetValue(e);
+                };
+                Func<object, string[]> publishBoth = e =>
+                {
+                    browserAt.SetValue(e, DateTime.MinValue);
+                    publish.Invoke(e, null);
+                    string state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                    browserAt.SetValue(e, DateTime.MinValue);
+                    publishBrowser.Invoke(e, null);
+                    return new[] { state, File.ReadAllText(Path.Combine(root, "ncm_browser.txt")) };
+                };
+
+                object engine = newEngine();
+                command.Invoke(engine, new object[] { "local_music load", 0.0 });
+                command.Invoke(engine, new object[] { "local_music browse favorites", 0.0 });
+                string[] files = publishBoth(engine);
+                string statePage = files[0], browserPage = files[1];
+                if (Regex.Matches(statePage, "local_favorite_row=").Count != 12
+                    || Regex.Matches(browserPage, "local_favorite_row=").Count != 10
+                    || Regex.Matches(browserPage, "local_row=").Count != 10
+                    || Regex.IsMatch(statePage, @"local_favorite_row=[0-9a-f]{24}\t1")
+                    || Regex.IsMatch(browserPage, @"local_favorite_row=[0-9a-f]{24}\t1")
+                    || browserPage.Contains("local_favorite_row=" + ids[10])
+                    || browserPage.Contains("local_favorite_row=" + ids[11]))
+                {
+                    Fail("final review: favorites outside the current page were flagged unavailable or synthesized:\n" + browserPage);
+                    return;
+                }
+                foreach (string body in files)
+                {
+                    if (!body.Contains("local_favorite_row=" + ids[0] + "\t0"))
+                    {
+                        Fail("final review: an indexed favorite lost its available flag:\n" + body);
+                        return;
+                    }
+                }
+
+                // A favorite whose file left the index is retained, shown, and flagged 1 like upstream.
+                File.Delete(paths[0]);
+                var indexed = (System.Collections.IList)tracksField.GetValue(engine);
+                for (int i = indexed.Count - 1; i >= 0; i--)
+                    if (ids[0].Equals(indexed[i].GetType().GetField("Id").GetValue(indexed[i]))) indexed.RemoveAt(i);
+                files = publishBoth(engine);
+                foreach (string body in files)
+                {
+                    if (!body.Contains("local_favorite_row=" + ids[0] + "\t1") || !body.Contains("local_row=" + ids[0] + "\t"))
+                    {
+                        Fail("final review: an unavailable favorite was not shown and flagged:\n" + body);
+                        return;
+                    }
+                }
+                if (Regex.Matches(files[0], "local_favorite_row=").Count != 12
+                    || Regex.Matches(files[1], "local_favorite_row=").Count != 10
+                    || Regex.Matches(files[1], @"local_favorite_row=[0-9a-f]{24}\t1").Count != 1
+                    || files[1].Contains("local_favorite_row=" + ids[10])
+                    || files[1].Contains("local_favorite_row=" + ids[11]))
+                {
+                    Fail("final review: unavailable flags leaked to favorites outside the page:\n" + files[1]);
+                    return;
+                }
+                var persisted = (Dictionary<string, object>)serializer.DeserializeObject(File.ReadAllText(favoritesFile));
+                if (!((Dictionary<string, object>)persisted["tracks"]).ContainsKey(ids[0]))
+                {
+                    Fail("final review: an unavailable favorite was pruned from ncm_local_favorites.json");
+                    return;
+                }
+                Pass("favorites paging flags only the current page, and only favorites whose file left the index");
+
+                // Notices: success, cancellation, missing track, full set, unreadable favorites file.
+                string missing = "cccccccccccccccccccccccc";
+                var cases = new[]
+                {
+                    new KeyValuePair<string, string>("local_music unfavorite " + ids[2], "已取消收藏"),
+                    new KeyValuePair<string, string>("local_music favorite " + ids[2], "已收藏"),
+                    new KeyValuePair<string, string>("local_music favorite " + missing, "歌曲已不在曲库中")
+                };
+                foreach (var pair in cases)
+                {
+                    string got = noticeAfter(engine, pair.Key);
+                    if (pair.Value != got)
+                    {
+                        Fail("final review: " + pair.Key + " notice was \"" + got + "\", expected \"" + pair.Value + "\"");
+                        return;
+                    }
+                }
+
+                object full = newEngine();
+                command.Invoke(full, new object[] { "local_music load", 0.0 });
+                System.Collections.IDictionary favorites = (System.Collections.IDictionary)favoritesField.GetValue(full);
+                favorites.Clear();
+                for (int i = 0; i < 5000; i++)
+                {
+                    object meta = Activator.CreateInstance(favoriteType, true);
+                    favoriteType.GetField("Title").SetValue(meta, "T" + i);
+                    favoriteType.GetField("Artist").SetValue(meta, "A" + i);
+                    favorites[(i + 100).ToString("x24", CultureInfo.InvariantCulture)] = meta;
+                }
+                string fullNotice = noticeAfter(full, "local_music favorite " + ids[2]);
+                if (fullNotice != "本地收藏已满")
+                {
+                    Fail("final review: a full favorites file notice was \"" + fullNotice + "\"");
+                    return;
+                }
+
+                File.WriteAllText(favoritesFile, "not json");
+                object broken = newEngine();
+                command.Invoke(broken, new object[] { "local_music load", 0.0 });
+                string brokenNotice = noticeAfter(broken, "local_music favorite " + ids[2]);
+                if (brokenNotice != "无法读取本地收藏文件")
+                {
+                    Fail("final review: an unreadable favorites file notice was \"" + brokenNotice + "\"");
+                    return;
+                }
+                saveFavorites();
+                Pass("favorite toggles report 已收藏 / 已取消收藏 / 无法读取本地收藏文件 / 本地收藏已满 / 歌曲已不在曲库中");
+            }
+            finally
+            {
                 try { Directory.Delete(root, true); } catch { }
             }
         }
