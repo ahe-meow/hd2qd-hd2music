@@ -187,6 +187,7 @@ namespace Hd2Qd.HD2Music.Verify
             catch (Exception e) { Fail("history check threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
             CheckUiProtocolAndQueue(asm);
             CheckBrowserBrowseRows(asm);
+            CheckBrowserQueueHits(asm);
             CheckLocalBrowserCommands(asm);
             try { CheckLocalFavorites(asm); }
             catch (Exception e)
@@ -1427,6 +1428,59 @@ namespace Hd2Qd.HD2Music.Verify
                     }
                 }
                 Pass("ncm_browser.txt mirrors playlists, radios and podcast episodes for F7");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>While F7 is open the 1.3.9 mod ignores ncm_state.txt and renders the queue search
+        /// from ncm_browser.txt's queue_hit rows; prove the filtered hits (and only those) land there
+        /// in the same format the upstream helper writes.</summary>
+        static void CheckBrowserQueueHits(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publish = engineType.GetMethod("PublishBrowser", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (command == null || publish == null || trackType == null)
+            {
+                Fail("browser queue hits: engine seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-hits-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                var queue = (System.Collections.IList)engineType.GetField("_queueTracks", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                foreach (string title in new[] { "晴天", "七里香", "夜曲" })
+                {
+                    queue.Add(CreateRow(trackType, "Id", "song", "Title", title));
+                }
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                command.Invoke(engine, new object[] { "queue_filter local " + BitConverter.ToString(Encoding.UTF8.GetBytes("晴")).Replace("-", "").ToLowerInvariant(), 0.0 });
+                publish.Invoke(engine, null);
+                string path = Path.Combine(root, "ncm_browser.txt");
+                if (!File.Exists(path))
+                {
+                    Fail("browser queue hits: PublishBrowser did not write ncm_browser.txt");
+                    return;
+                }
+                string body = File.ReadAllText(path);
+                if (!body.Contains("\nqueue_hit=1\t晴天\t"))
+                {
+                    Fail("browser queue hits: ncm_browser.txt is missing the hit row:\n" + body);
+                    return;
+                }
+                if (body.Contains("\nqueue_hit=2\t") || body.Contains("\nqueue_hit=3\t"))
+                {
+                    Fail("browser queue hits: ncm_browser.txt contains an unmatched queue row:\n" + body);
+                    return;
+                }
+                Pass("ncm_browser.txt mirrors filtered queue_hit rows for F7 queue search");
             }
             finally
             {
