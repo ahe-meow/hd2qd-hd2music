@@ -242,6 +242,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckChatCommandPaths(asm);
             CheckLobbyNonBlocking(asm);
             CheckLobbyFailureRecovery(asm);
+            CheckLobbyWithdrawRetry(asm);
             CheckDecoderSettingsUi(asm);
             CheckTwoNodeRoom(asm);
             CheckHandoffFlow(asm);
@@ -5523,6 +5524,190 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 hookField.SetValue(null, null);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>A failed "make room private"/leave withdraw must not be dropped after one
+        /// POST: it goes on a bounded outbox, is retried by the Step loop off the worker with
+        /// capped exponential backoff, and is cleared on success or at the attempt cap.</summary>
+        static void CheckLobbyWithdrawRetry(Assembly asm)
+        {
+            try { CheckLobbyWithdrawRetryBody(asm); }
+            catch (Exception e)
+            {
+                Fail("lobby withdraw retry threw " + e.GetType().FullName + ": " + e.Message);
+            }
+        }
+
+        static Queue<Exception> _withdrawResults;
+        static int _withdrawCalls;
+
+        static void WithdrawSendStub(string payload)
+        {
+            Interlocked.Increment(ref _withdrawCalls);
+            Exception error = _withdrawResults != null && _withdrawResults.Count > 0
+                ? _withdrawResults.Dequeue() : null;
+            if (error != null)
+            {
+                throw error;
+            }
+        }
+
+        static object FirstValue(System.Collections.IDictionary map)
+        {
+            foreach (System.Collections.DictionaryEntry e in map)
+            {
+                return e.Value;
+            }
+            return null;
+        }
+
+        static void WaitWithdraw(FieldInfo writeField, object session)
+        {
+            for (int i = 0; i < 80; i++)
+            {
+                object task = writeField.GetValue(session);
+                if (task == null || (bool)task.GetType().GetProperty("IsCompleted").GetValue(task))
+                {
+                    return;
+                }
+                Thread.Sleep(25);
+            }
+        }
+
+        static void CheckLobbyWithdrawRetryBody(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo hookField = sessionType.GetField("_withdrawSendHook", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo pendingField = sessionType.GetField("_withdrawals", priv);
+            FieldInfo writeField = sessionType.GetField("_withdrawWrite", priv);
+            MethodInfo setPublic = sessionType.GetMethod("SetPublic", priv);
+            MethodInfo leaveRoom = sessionType.GetMethod("LeaveRoom", priv);
+            MethodInfo stepLobby = sessionType.GetMethod("StepLobby", priv);
+            MethodInfo handle = sessionType.GetMethod("Handle", priv);
+            FieldInfo idField = sessionType.GetField("_id", priv);
+            FieldInfo listedField = sessionType.GetField("_listed", priv);
+            FieldInfo publishAtField = sessionType.GetField("_lobbyPublishAt", priv);
+            FieldInfo requestedField = sessionType.GetField("_lobbyRequested", priv);
+            FieldInfo jobField = sessionType.GetField("_lobbyJob", priv);
+            Type withdrawalType = asm.GetType("Hd2Qd.HD2Music.RoomWithdrawal", false);
+            FieldInfo attemptsField = withdrawalType?.GetField("Attempts", BindingFlags.Public | BindingFlags.Instance);
+            if (hookField == null || pendingField == null || writeField == null || setPublic == null
+                || leaveRoom == null || stepLobby == null || attemptsField == null)
+            {
+                Fail("room withdraw outbox seam is missing");
+                return;
+            }
+
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-withdraw-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            object session = engineType.GetField("_session", priv).GetValue(engine);
+            string logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "HD2Phone", "ncm_plugin.log");
+            long logAt = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
+            try
+            {
+                hookField.SetValue(null, Delegate.CreateDelegate(typeof(Action<string>), typeof(Program)
+                    .GetMethod("WithdrawSendStub", BindingFlags.Static | BindingFlags.NonPublic)));
+                handle.Invoke(session, new object[] { "create", "" });
+                object id = idField.GetValue(session);
+                if (id == null)
+                {
+                    Fail("withdraw test could not create a host room");
+                    return;
+                }
+                listedField.SetValue(session, true);
+                publishAtField.SetValue(session, long.MaxValue);
+                requestedField.SetValue(session, false);
+                jobField.SetValue(session, null);
+
+                // (a) going private enqueues a withdraw; it does not fire-and-forget one POST.
+                _withdrawCalls = 0;
+                _withdrawResults = new Queue<Exception>();
+                setPublic.Invoke(session, new object[] { false });
+                var pending = (System.Collections.ICollection)pendingField.GetValue(session);
+                if (pending.Count != 1 || _withdrawCalls != 0)
+                {
+                    Fail("setPrivate did not enqueue a withdraw: pending=" + pending.Count + " sends=" + _withdrawCalls);
+                    return;
+                }
+
+                // (b) a failure is retried, and a success clears the outbox.
+                _withdrawResults.Enqueue(new IOException("stub withdraw timeout"));
+                _withdrawResults.Enqueue(null);
+                long mono = (long)sessionType.GetMethod("Mono", priv).Invoke(session, null);
+                stepLobby.Invoke(session, new object[] { id, mono });
+                WaitWithdraw(writeField, session);
+                mono += 5000L;
+                stepLobby.Invoke(session, new object[] { id, mono });
+                pending = (System.Collections.ICollection)pendingField.GetValue(session);
+                object entry = FirstValue((System.Collections.IDictionary)pendingField.GetValue(session));
+                if (pending.Count != 1 || entry == null || (int)attemptsField.GetValue(entry) != 1)
+                {
+                    Fail("a failed withdraw was dropped instead of queued for retry: pending=" + pending.Count);
+                    return;
+                }
+                mono += 5000L;
+                stepLobby.Invoke(session, new object[] { id, mono });
+                WaitWithdraw(writeField, session);
+                mono += 5000L;
+                stepLobby.Invoke(session, new object[] { id, mono });
+                pending = (System.Collections.ICollection)pendingField.GetValue(session);
+                if (pending.Count != 0 || _withdrawCalls != 2)
+                {
+                    Fail("withdraw success did not clear the outbox: pending=" + pending.Count + " sends=" + _withdrawCalls);
+                    return;
+                }
+                string failureLog = LogSince(logAt);
+                if (!failureLog.Contains("lobby withdraw failed:") || !failureLog.Contains("stub withdraw timeout"))
+                {
+                    Fail("withdraw failure was not logged with its cause: " + failureLog);
+                    return;
+                }
+
+                // (c) leaving a public room also enqueues, and the attempt cap stops retrying.
+                listedField.SetValue(session, true);
+                _withdrawCalls = 0;
+                _withdrawResults = new Queue<Exception>(Enumerable.Repeat<Exception>(new IOException("stub always down"), 12));
+                leaveRoom.Invoke(session, new object[] { "", false });
+                pending = (System.Collections.ICollection)pendingField.GetValue(session);
+                if (pending.Count != 1)
+                {
+                    Fail("leaving a public room did not enqueue a withdraw: pending=" + pending.Count);
+                    return;
+                }
+                mono = (long)sessionType.GetMethod("Mono", priv).Invoke(session, null);
+                for (int i = 0; i < 24 && ((System.Collections.ICollection)pendingField.GetValue(session)).Count > 0; i++)
+                {
+                    stepLobby.Invoke(session, new object[] { null, mono });
+                    WaitWithdraw(writeField, session);
+                    mono += 5000L;
+                }
+                pending = (System.Collections.ICollection)pendingField.GetValue(session);
+                string capLog = LogSince(logAt);
+                if (_withdrawCalls != 5 || pending.Count != 0)
+                {
+                    Fail("withdraw retry cap failed: sends=" + _withdrawCalls + " pending=" + pending.Count);
+                    return;
+                }
+                if (!capLog.Contains("lobby withdraw gave up"))
+                {
+                    Fail("withdraw cap was not diagnosed in the log: " + capLog);
+                    return;
+                }
+                Pass("lobby withdraw: enqueue on private/leave, retry once, clear on success, stop at cap");
+            }
+            finally
+            {
+                if (hookField != null)
+                {
+                    hookField.SetValue(null, null);
+                }
                 try { Directory.Delete(root, true); } catch { }
             }
         }

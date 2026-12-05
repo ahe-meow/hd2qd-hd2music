@@ -177,6 +177,21 @@ internal interface IRoomHost
 	void Notice(string text);
 }
 
+internal sealed class RoomWithdrawal
+{
+	/// <summary>The signed "invisible" listing that hides the room in the public lobby.</summary>
+	public readonly string Payload;
+	public readonly long Expires;
+	public long RetryAt;
+	public int Attempts;
+
+	public RoomWithdrawal(string payload, long expires)
+	{
+		Payload = payload;
+		Expires = expires;
+	}
+}
+
 /// <summary>The room state machine ported from the helper's 1.3.0 block. Network work happens
 /// on one worker thread: ntfy is long-polled, control messages are sent at most one per second,
 /// and packets are validated on arrival. The UI only reads <see cref="Publish"/> output.</summary>
@@ -188,6 +203,9 @@ internal sealed class RoomSession : IDisposable
 	const int QueueLimit = 12;
 	const int ChatLimit = 24;
 	const int OutboxLimit = 24;
+	const int WithdrawLimit = 8;
+	const int WithdrawMaxAttempts = 5;
+	const long WithdrawTtlMs = 125000L;
 
 	readonly IRoomHost _host;
 	readonly object _gate = new object();
@@ -271,6 +289,14 @@ internal sealed class RoomSession : IDisposable
 	long _lobbyUpdatedAt;
 	Dictionary<string, RoomListing> _lobbyNewest = new Dictionary<string, RoomListing>(StringComparer.Ordinal);
 	static bool _feedDisabled;
+
+	// A failed withdraw is a small bounded outbox rather than a fire-and-forget POST: the helper
+	// keeps the same listing until its TTL expires, retrying with exponential backoff. The seam
+	// lets Verify inject a failing/succeeding transport without touching the network.
+	static Action<string> _withdrawSendHook = null;
+	readonly Dictionary<string, RoomWithdrawal> _withdrawals = new Dictionary<string, RoomWithdrawal>(StringComparer.Ordinal);
+	Task<Exception> _withdrawWrite;
+	string _withdrawInvitation;
 
 	public RoomSession(IRoomHost host)
 	{
@@ -936,6 +962,8 @@ internal sealed class RoomSession : IDisposable
 	{
 		RoomIdentity id;
 		string departure = null;
+		string withdrawPayload = null;
+		string withdrawInvitation = null;
 		RoomFeed feed;
 		lock (_gate)
 		{
@@ -952,6 +980,13 @@ internal sealed class RoomSession : IDisposable
 			else if (id != null && notify)
 			{
 				departure = RoomPacket.Packet(id, "leave", _name, "guest");
+			}
+			// A listed host must leave a withdraw behind, otherwise the room stays in the
+			// public lobby until the listing TTL expires. Build it while the id is alive.
+			if (id != null && id.Host && _listed)
+			{
+				withdrawInvitation = id.Invitation;
+				withdrawPayload = RoomListing.Build(id, false, _name, LobbyMembers(_members.Count), CurrentSong(), _title);
 			}
 			_id = null;
 		}
@@ -984,6 +1019,10 @@ internal sealed class RoomSession : IDisposable
 			_notice = string.IsNullOrEmpty(notice) ? "已离开房间" : notice;
 		}
 		Notice(_notice);
+		if (withdrawPayload != null)
+		{
+			EnqueueWithdraw(withdrawInvitation, withdrawPayload, Mono());
+		}
 	}
 
 	Dictionary<string, object> HandoffPayload(RoomIdentity id)
@@ -1157,6 +1196,7 @@ internal sealed class RoomSession : IDisposable
 	{
 		RoomIdentity id;
 		string payload = null;
+		long now = Mono();
 		lock (_gate)
 		{
 			id = _id;
@@ -1172,11 +1212,12 @@ internal sealed class RoomSession : IDisposable
 			else
 			{
 				_lobbyPublishAt = 0L;
+				_withdrawals.Remove(id.Invitation);
 			}
 		}
 		if (payload != null)
 		{
-			LobbySend(payload);
+			EnqueueWithdraw(id.Invitation, payload, now);
 		}
 	}
 
@@ -1404,6 +1445,120 @@ internal sealed class RoomSession : IDisposable
 		}
 		catch
 		{
+		}
+	}
+
+	/// <summary>Queue the "invisible" listing under its invitation. The outbox is capped so a
+	/// room toggling public/private cannot grow state without bound; the least urgent entry is
+	/// dropped when full. Re-enqueueing the same invitation restarts its TTL and retry budget.</summary>
+	void EnqueueWithdraw(string invitation, string payload, long now)
+	{
+		if (string.IsNullOrEmpty(invitation) || payload == null)
+		{
+			return;
+		}
+		lock (_gate)
+		{
+			if (!_withdrawals.ContainsKey(invitation) && _withdrawals.Count >= WithdrawLimit)
+			{
+				string oldest = _withdrawals.OrderByDescending(x => x.Value.RetryAt).First().Key;
+				_withdrawals.Remove(oldest);
+				Util.Log("lobby withdraw queue full, dropped " + oldest);
+			}
+			_withdrawals[invitation] = new RoomWithdrawal(payload, now + WithdrawTtlMs);
+		}
+	}
+
+	/// <summary>The send itself returns its exception instead of swallowing it, so the Step loop
+	/// can tell a permanent 4xx from a transient failure or a 429 with Retry-After.</summary>
+	Exception SendWithdraw(string payload)
+	{
+		try
+		{
+			if (_withdrawSendHook != null)
+			{
+				_withdrawSendHook(payload);
+			}
+			else
+			{
+				RoomTransport.Send(RoomPacket.LobbyUrl, payload);
+			}
+			return null;
+		}
+		catch (Exception e)
+		{
+			return e;
+		}
+	}
+
+	/// <summary>Drain one finished withdraw write and start the next due one. Runs on the room
+	/// worker but never does I/O inline: the POST is a Task, matching the helper's lobby pool.</summary>
+	void StepWithdraw(long mono)
+	{
+		Task<Exception> write = _withdrawWrite;
+		string invitation = _withdrawInvitation;
+		if (write != null && write.IsCompleted)
+		{
+			_withdrawWrite = null;
+			_withdrawInvitation = null;
+			Exception error;
+			try
+			{
+				error = write.Result;
+			}
+			catch (Exception e)
+			{
+				error = e;
+			}
+			RoomWithdrawal entry = null;
+			bool pending = invitation != null && _withdrawals.TryGetValue(invitation, out entry);
+			if (pending)
+			{
+				if (error == null)
+				{
+					_withdrawals.Remove(invitation);
+				}
+				else
+				{
+					// 4xx except 408/429 is permanent (the payload itself was rejected).
+					bool permanent = error is WebException web && web.Response is HttpWebResponse response
+						&& (int)response.StatusCode >= 400 && (int)response.StatusCode < 500
+						&& (int)response.StatusCode != 408 && (int)response.StatusCode != 429;
+					long delay = permanent ? 0L : RetryDelay(error, 1000L << entry.Attempts);
+					entry.RetryAt = mono + delay;
+					if (permanent || entry.Attempts >= WithdrawMaxAttempts || entry.RetryAt >= entry.Expires)
+					{
+						_withdrawals.Remove(invitation);
+						Util.Log("lobby withdraw gave up: " + error.Message);
+					}
+					else
+					{
+						Util.Log("lobby withdraw failed: " + error.Message);
+					}
+				}
+			}
+		}
+		if (_withdrawWrite != null)
+		{
+			return;
+		}
+		foreach (string key in _withdrawals.Keys.ToArray())
+		{
+			if (mono >= _withdrawals[key].Expires)
+			{
+				_withdrawals.Remove(key);
+				Util.Log("lobby withdraw expired: " + key);
+			}
+		}
+		foreach (var pair in _withdrawals.OrderBy(x => x.Value.RetryAt).ToArray())
+		{
+			if (mono >= pair.Value.RetryAt)
+			{
+				pair.Value.Attempts++;
+				_withdrawInvitation = pair.Key;
+				_withdrawWrite = Task.Run(() => SendWithdraw(pair.Value.Payload));
+				break;
+			}
 		}
 	}
 
@@ -2244,6 +2399,7 @@ internal sealed class RoomSession : IDisposable
 
 	void StepLobby(RoomIdentity id, long mono)
 	{
+		StepWithdraw(mono);
 		// Collect a finished job first. The long-poll can hang for seconds; running it on the
 		// room worker blocked every room command behind it (create/join/chat/queue froze).
 		// All lobby I/O runs on its own task; the worker only starts and collects jobs, exactly
