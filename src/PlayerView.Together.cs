@@ -719,10 +719,10 @@ namespace Hd2Qd.HD2Music
                 }
             }
             _roomLobbyEmpty.Visibility = (room.LobbyRooms == null || room.LobbyRooms.Count == 0) ? Visibility.Visible : Visibility.Collapsed;
-            _roomLobbyHint.Text = room.LobbyState == "loading" ? "正在读取大厅…"
+            _roomLobbyHint.Text = room.LobbyState == "loading" ? I18n.Text("正在读取大厅…")
                 : room.LobbyState == "error"
                     ? ((room.LobbyRooms != null && room.LobbyRooms.Count > 0)
-                        ? "大厅暂不可用，显示上次结果。" : "大厅读取失败，请稍后重试。")
+                        ? I18n.Text("大厅暂不可用，显示上次结果。") : I18n.Text("大厅读取失败，请稍后重试。"))
                     : "还没有公开房间。也可以让好友把邀请码发给你。";
             _roomRejoin.Visibility = string.IsNullOrEmpty(room.LastInvitation)
                 ? Visibility.Collapsed : Visibility.Visible;

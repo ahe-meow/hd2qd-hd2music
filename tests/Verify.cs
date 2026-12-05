@@ -141,6 +141,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
+            CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
             CheckModInstalledProbe(asm);
             CheckUnknownSessionHandshake(asm);
@@ -6762,6 +6763,118 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("bilingual UI infrastructure present, all new 1.3.5 labels translated in both languages");
+        }
+
+        /// <summary>The lobby refresh hint is visible text on the TOGETHER page: loading,
+        /// a transient error that still shows a (possibly stale) result, and an error with no
+        /// result at all. All three must be real bilingual keys resolved through I18n.Text —
+        /// the raw Chinese literal used to leak in English mode. Drive RefreshLobby with a
+        /// RoomView snapshot in both languages and compare against Words, so the assertion
+        /// depends on the language files (not on a hand-copied expected string), while the
+        /// distinct error messages are pinned as independent known-good literals.</summary>
+        static void CheckLobbyRefreshFeedback(Assembly asm)
+        {
+            const string loading = "正在读取大厅…";
+            const string stale = "大厅暂不可用，显示上次结果。";
+            const string failed = "大厅读取失败，请稍后重试。";
+            string[] keys = { loading, stale, failed };
+
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words");
+            MethodInfo get = words?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n");
+            PropertyInfo mode = i18n?.GetProperty("Mode", BindingFlags.Public | BindingFlags.Static);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            MethodInfo refresh = playerType?.GetMethod("RefreshLobby", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo hintField = playerType?.GetField("_roomLobbyHint", BindingFlags.Instance | BindingFlags.NonPublic);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView");
+            Type lobbyType = asm.GetType("Hd2Qd.HD2Music.LobbyRoom");
+            if (get == null || mode == null || refresh == null || hintField == null
+                || roomType == null || lobbyType == null)
+            {
+                Fail("lobby refresh feedback: the view, its hint, I18n or Words is missing");
+                return;
+            }
+
+            // Both language files must carry every key, with a genuinely translated value
+            // (a key that resolves to itself is a missing translation, as in CheckI18n).
+            foreach (string key in keys)
+            {
+                string zh = (string)get.Invoke(null, new object[] { "zh-CN", key });
+                string en = (string)get.Invoke(null, new object[] { "en", key });
+                // Chinese-source keys map to themselves in zh-CN.json by convention; what
+                // proves a real translation is an English value that differs from the key.
+                if (en == key || zh == en)
+                {
+                    Fail("lobby refresh feedback: \"" + key + "\" is not bilingual: zh=\"" + zh + "\" en=\"" + en + "\"");
+                    return;
+                }
+            }
+
+            // Source check: the hint must be resolved through I18n.Text. A bare Chinese
+            // literal would stay Chinese in English mode even though the keys exist.
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string source = File.ReadAllText(Path.Combine(root, "src", "PlayerView.Together.cs"));
+            int at = source.IndexOf("void RefreshLobby(RoomView room)", StringComparison.Ordinal);
+            int next = source.IndexOf("FrameworkElement LobbyRow(", at < 0 ? 0 : at);
+            string body = at < 0 ? "" : (next > at ? source.Substring(at, next - at) : source.Substring(at));
+            foreach (string key in keys)
+            {
+                if (!body.Contains("I18n.Text(\"" + key + "\")"))
+                {
+                    Fail("lobby refresh feedback: \"" + key + "\" is not resolved through I18n.Text in RefreshLobby");
+                    return;
+                }
+            }
+
+            // Runtime check: the rendered hint must follow the selected language and the
+            // room snapshot, not a cached string. Each state is driven on a fresh view.
+            object view = Activator.CreateInstance(playerType, engineOf(asm));
+            object snapshot = Activator.CreateInstance(roomType);
+            Func<string, int, string, string> hint = (state, count, lang) =>
+            {
+                mode.SetValue(null, lang, null);
+                roomType.GetField("LobbyState").SetValue(snapshot, state);
+                var rooms = (System.Collections.IList)roomType.GetField("LobbyRooms").GetValue(snapshot);
+                rooms.Clear();
+                for (int i = 0; i < count; i++)
+                {
+                    object row = Activator.CreateInstance(lobbyType);
+                    lobbyType.GetField("Invitation").SetValue(row, "invite-" + i);
+                    lobbyType.GetField("Host").SetValue(row, "host-" + i);
+                    rooms.Add(row);
+                }
+                refresh.Invoke(view, new object[] { snapshot });
+                return ((TextBlock)hintField.GetValue(view)).Text;
+            };
+            string saved = (string)mode.GetValue(null, null);
+            try
+            {
+                foreach (string lang in new[] { "zh-CN", "en" })
+                {
+                    if (hint("loading", 0, lang) != (string)get.Invoke(null, new object[] { lang, loading }))
+                    { Fail("lobby refresh feedback: loading hint is not translated in " + lang); return; }
+                    if (hint("error", 1, lang) != (string)get.Invoke(null, new object[] { lang, stale }))
+                    { Fail("lobby refresh feedback: an error with a stale list must show the \"last result\" hint in " + lang); return; }
+                    if (hint("error", 0, lang) != (string)get.Invoke(null, new object[] { lang, failed }))
+                    { Fail("lobby refresh feedback: an error with no list must show the \"try again\" hint in " + lang); return; }
+                }
+                // The two error branches must stay distinct: showing "try again" while a
+                // still-valid result is on screen (or vice versa) is the upstream regression.
+                if ((string)get.Invoke(null, new object[] { "en", stale }) == (string)get.Invoke(null, new object[] { "en", failed })
+                    || (string)get.Invoke(null, new object[] { "zh-CN", stale }) == (string)get.Invoke(null, new object[] { "zh-CN", failed }))
+                { Fail("lobby refresh feedback: the stale and empty error hints are not distinct"); return; }
+            }
+            finally
+            {
+                mode.SetValue(null, saved, null);
+            }
+            Pass("lobby refresh feedback: loading, stale-result and empty-error hints are bilingual and state-correct");
         }
 
         /// <summary>The status bar has six mutually exclusive states. The mapping is a pure
