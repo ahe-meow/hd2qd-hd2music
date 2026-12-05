@@ -357,6 +357,7 @@
   "下移": "Move down",
   "移出队列": "Remove from queue",
   "设为下一首": "Play next",
+  "已设为下一首：最近一次选择优先，随机模式也先播这首，播完恢复原播放模式": "Playing this next: your latest pick takes priority, even in shuffle, then the original play order resumes",
   "下一首播放": "Play next",
   "加入下一首": "Queue behind the current song",
   "EDIT": "EDIT",

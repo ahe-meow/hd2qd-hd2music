@@ -188,6 +188,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUiProtocolAndQueue(asm);
             CheckBrowserBrowseRows(asm);
             CheckLocalBrowserCommands(asm);
+            try { CheckPlayNextFeedback(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("play-next feedback check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckLocalFavorites(asm); }
             catch (Exception e)
             {
@@ -1491,6 +1497,59 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>The play-next logic already beats shuffle and restores the old order once the
+        /// inserted song plays. What the listener never sees is that promise: the click only says
+        /// "已设为下一首". Prove the notice explains the whole behaviour, reaches the PC workbench
+        /// (UiState.Notice, the source of the status bar and F7's published notice) and is
+        /// translated in both languages.</summary>
+        static void CheckPlayNextFeedback(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo playNext = engineType.GetMethod("PlayNextTrack");
+            MethodInfo snapshot = engineType.GetMethod("Snapshot");
+            FieldInfo noticeField = engineType.GetField("_notice", f);
+            MethodInfo wordsGet = asm.GetType("Hd2Qd.HD2Music.Words", true)
+                .GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            if (playNext == null || snapshot == null || noticeField == null
+                || trackType == null || stateType == null || wordsGet == null)
+            {
+                Fail("play-next feedback: engine notice/snapshot seam is missing");
+                return;
+            }
+
+            object engine = engineOf(asm);
+            object track = Activator.CreateInstance(trackType);
+            trackType.GetField("Id").SetValue(track, new string('p', 24));
+            trackType.GetField("Title").SetValue(track, "下一首反馈测试曲");
+            playNext.Invoke(engine, new[] { track });
+            string key = (string)noticeField.GetValue(engine);
+            string snapshotNotice = (string)stateType.GetField("Notice").GetValue(snapshot.Invoke(engine, null));
+            if (string.IsNullOrEmpty(key) || key != snapshotNotice)
+            {
+                Fail("play-next feedback did not reach UiState.Notice: key=\"" + key
+                    + "\" snapshot=\"" + snapshotNotice + "\"");
+                return;
+            }
+
+            // The notice is a bilingual key: each language must explain the priority, the
+            // shuffle exception and the restore, and neither may just echo the raw key.
+            string zh = (string)wordsGet.Invoke(null, new object[] { "zh-CN", key });
+            string en = (string)wordsGet.Invoke(null, new object[] { "en", key });
+            string[] zhParts = { "下一首", "随机", "恢复" };
+            string[] enParts = { "next", "shuffle", "resume" };
+            if (string.IsNullOrEmpty(zh) || string.IsNullOrEmpty(en) || en == key || en == zh
+                || zhParts.Any(p => !zh.Contains(p)) || enParts.Any(p => !en.ToLowerInvariant().Contains(p)))
+            {
+                Fail("the play-next notice \"" + key + "\" does not explain the priority in both languages: zh=\""
+                    + zh + "\" en=\"" + en + "\"");
+                return;
+            }
+            Pass("play-next notice explains the priority/shuffle/restore and reaches the workbench in both languages");
         }
 
         /// <summary>1.3.9 local favorites: the helper keeps an offline id/title/artist file, F7

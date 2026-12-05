@@ -4293,7 +4293,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.Insert(at, track);
 			_priorityNext = at;
 			_queueRevision++;
-			_notice = "已设为下一首";
+			_notice = "已设为下一首：最近一次选择优先，随机模式也先播这首，播完恢复原播放模式";
 		}
 	}
 
