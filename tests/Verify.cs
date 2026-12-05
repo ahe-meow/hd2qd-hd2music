@@ -184,6 +184,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("local metadata wiring threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckSidecarCover(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("sidecar cover threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckPlaybackHistory(asm); }
             catch (Exception e) { Fail("history check threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
             CheckUiProtocolAndQueue(asm);
@@ -3372,6 +3378,169 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!reloadedCover.SequenceEqual(saved))
                 { Fail("local metadata wiring: saved v2 cover bytes were not decoded on load"); return; }
                 Pass("local metadata wiring: parsed fields reach Track/CoverService/GetLocalArt and old index rows upgrade and keep their cover across reloads");
+            }
+            finally
+            {
+                try { Directory.Delete(temp, true); } catch { }
+            }
+        }
+
+        /// <summary>Upstream 1.3.9 parity: a sidecar image next to a local track wins over the
+        /// embedded APIC/PICTURE/covr picture, in the order same-name jpg/jpeg/png then the
+        /// folder's cover.jpg/png. The chosen file's size+mtime is persisted with the index and
+        /// folded into the art cache key, so replacing a cover invalidates the cached texture.
+        /// With no sidecar at all the old embedded behaviour must remain unchanged.</summary>
+        static void CheckSidecarCover(Assembly asm)
+        {
+            Type metaType = asm.GetType("Hd2Qd.HD2Music.LocalMetadata", false);
+            MethodInfo read = metaType?.GetMethod("Read", BindingFlags.Public | BindingFlags.Static,
+                null, new[] { typeof(string) }, null);
+            FieldInfo coverField = metaType?.GetField("Cover");
+            FieldInfo stampField = metaType?.GetField("CoverStamp");
+            if (read == null || coverField == null || stampField == null)
+            {
+                Fail("sidecar cover: LocalMetadata.Read/Cover/CoverStamp seam is missing");
+                return;
+            }
+            Func<string, object> readFile = p => read.Invoke(null, new object[] { p });
+            Func<object, byte[]> coverOf = o => (byte[])coverField.GetValue(o);
+            Func<object, string> stampOf = o => (string)stampField.GetValue(o);
+
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            FieldInfo trackStamp = trackType.GetField("CoverStamp");
+            MethodInfo artKey = engineType.GetMethod("LocalArtKey",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (trackStamp == null || artKey == null)
+            {
+                Fail("sidecar cover: Track.CoverStamp or Engine.LocalArtKey seam is missing");
+                return;
+            }
+            Func<byte[], string, string> keyOf = (bytes, stamp) =>
+            {
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "sidecar-track");
+                trackType.GetField("CoverBytes").SetValue(track, bytes);
+                trackStamp.SetValue(track, stamp);
+                return (string)artKey.Invoke(null, new object[] { track, 160, false });
+            };
+
+            // Real, WIC-decodable images: a magic-byte blob would only test the file guard.
+            Func<System.Windows.Media.Color, byte[]> png = color =>
+            {
+                var target = new System.Windows.Media.Imaging.RenderTargetBitmap(8, 8, 96, 96, PixelFormats.Pbgra32);
+                var rect = new System.Windows.Shapes.Rectangle
+                {
+                    Width = 8, Height = 8, Fill = new SolidColorBrush(color)
+                };
+                rect.Arrange(new Rect(0, 0, 8, 8));
+                target.Render(rect);
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(target));
+                using (var stream = new MemoryStream())
+                {
+                    encoder.Save(stream);
+                    return stream.ToArray();
+                }
+            };
+            byte[] byJpg = png(System.Windows.Media.Colors.Red);
+            byte[] byPng = png(System.Windows.Media.Colors.Blue);
+            byte[] embedded = png(System.Windows.Media.Colors.Green);
+
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-sidecar-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try
+            {
+                string mp3 = Path.Combine(temp, "track.mp3");
+                File.WriteAllBytes(mp3, Id3File(3, ConcatBytes(
+                    Id3Frame("TIT2", Id3Text("sidecar", 3)),
+                    Id3Frame("APIC", Id3Apic(embedded)))));
+
+                // Same-name .jpg outranks .png and the embedded APIC, and carries a stamp.
+                string jpg = Path.Combine(temp, "track.jpg");
+                string samePng = Path.Combine(temp, "track.png");
+                File.WriteAllBytes(jpg, byJpg);
+                File.WriteAllBytes(samePng, byPng);
+                object withJpg = readFile(mp3);
+                if (!coverOf(withJpg).SequenceEqual(byJpg) || string.IsNullOrEmpty(stampOf(withJpg)))
+                {
+                    Fail("sidecar cover: same-name .jpg did not beat .png and the embedded APIC");
+                    return;
+                }
+                string firstStamp = stampOf(withJpg);
+
+                // Same-name .png outranks the folder cover once the jpg is gone.
+                File.Delete(jpg);
+                object withPng = readFile(mp3);
+                if (!coverOf(withPng).SequenceEqual(byPng))
+                { Fail("sidecar cover: same-name .png did not win once .jpg was removed"); return; }
+
+                // The folder's cover.jpg is used when no same-name image exists.
+                File.Delete(samePng);
+                string folderCover = Path.Combine(temp, "cover.jpg");
+                File.WriteAllBytes(folderCover, byJpg);
+                object withFolder = readFile(mp3);
+                if (!coverOf(withFolder).SequenceEqual(byJpg))
+                { Fail("sidecar cover: folder cover.jpg was not used after same-name sidecars were removed"); return; }
+
+                // No sidecar at all: the embedded APIC is unchanged and has no sidecar stamp.
+                File.Delete(folderCover);
+                object embeddedOnly = readFile(mp3);
+                if (!coverOf(embeddedOnly).SequenceEqual(embedded)
+                    || !string.IsNullOrEmpty(stampOf(embeddedOnly)))
+                {
+                    Fail("sidecar cover: removing every sidecar did not fall back to the embedded APIC");
+                    return;
+                }
+
+                // Replacing the sidecar changes its stamp and therefore the art cache key.
+                File.WriteAllBytes(jpg, byJpg);
+                object first = readFile(mp3);
+                string stampA = stampOf(first);
+                Thread.Sleep(30);
+                File.WriteAllBytes(jpg, byPng);
+                File.SetLastWriteTimeUtc(jpg, DateTime.UtcNow.AddSeconds(5));
+                object second = readFile(mp3);
+                string stampB = stampOf(second);
+                if (string.IsNullOrEmpty(stampA) || stampA == stampB
+                    || keyOf(coverOf(first), stampA) == keyOf(coverOf(second), stampB))
+                {
+                    Fail("sidecar cover: replacing the sidecar did not change its stamp and the art cache key");
+                    return;
+                }
+
+                // The chosen stamp must survive an index save, not just live in memory.
+                object engine = engineOf(asm);
+                Type localType = engineType.GetNestedType("LocalTrack", BindingFlags.NonPublic);
+                Type utilType = asm.GetType("Hd2Qd.HD2Music.Util", true);
+                MethodInfo parse = utilType.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .FirstOrDefault(m => m.Name == "Parse" && !m.IsGenericMethodDefinition
+                        && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string));
+                MethodInfo save = engineType.GetMethod("SaveLocalIndex", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo rowsField = engineType.GetField("_localTracks", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (localType == null || parse == null || save == null || rowsField == null)
+                { Fail("sidecar cover: local index persistence seam is missing"); return; }
+                object row = Activator.CreateInstance(localType, true);
+                localType.GetField("Id").SetValue(row, "sidecar-id");
+                localType.GetField("Path").SetValue(row, mp3);
+                localType.GetField("Cover").SetValue(row, byPng);
+                localType.GetField("CoverStamp").SetValue(row, stampB);
+                engineType.GetField("Root").SetValue(engine, temp);
+                var rows = (System.Collections.IList)rowsField.GetValue(engine);
+                rows.Clear();
+                rows.Add(row);
+                save.Invoke(engine, null);
+                var stored = (Dictionary<string, object>)parse.Invoke(null,
+                    new object[] { File.ReadAllText(Path.Combine(temp, "ncm_local_index.json")) });
+                var savedRows = (object[])stored["tracks"];
+                var savedRow = (Dictionary<string, object>)savedRows[0];
+                if (!savedRow.TryGetValue("art_stamp", out object persisted)
+                    || !string.Equals(Convert.ToString(persisted, CultureInfo.InvariantCulture), stampB))
+                {
+                    Fail("sidecar cover: the chosen stamp was not persisted in the local index");
+                    return;
+                }
+                Pass("sidecar cover: jpg/jpeg/png then folder precedence, embedded fallback, stamp-keyed cache invalidation and persisted art_stamp");
             }
             finally
             {

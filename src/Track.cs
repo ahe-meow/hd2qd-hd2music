@@ -17,8 +17,13 @@ public sealed class Track
 	/// <summary>Non-empty for local-library tracks: the file path handed to the decoder.</summary>
 	public string LocalPath = "";
 
-	/// <summary>Embedded cover bytes of a local track, decoded by CoverService.LoadBytes.</summary>
+	/// <summary>Embedded cover bytes of a local track, decoded by CoverService.LoadBytes. A sidecar
+	/// image is read into this same field at index time so the decode path stays shared.</summary>
 	public byte[] CoverBytes = new byte[0];
+
+	/// <summary>art_stamp of the chosen sidecar (size + mtime), empty for an embedded cover. Part
+	/// of the art cache key so replacing the image invalidates the decoded texture.</summary>
+	public string CoverStamp = "";
 
 	/// <summary>Populated only for radio programs: publish time in milliseconds since epoch.</summary>
 	public long PublishTime;

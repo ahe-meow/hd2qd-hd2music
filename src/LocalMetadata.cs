@@ -23,6 +23,11 @@ internal sealed class LocalMetadata
     /// <summary>Raw image bytes (JPEG/PNG/WebP), capped before they can reach the index.</summary>
     public byte[] Cover = new byte[0];
 
+    /// <summary>Size + UTC mtime of the chosen sidecar image, empty when the picture came from
+    /// the audio file itself. Upstream calls the same tuple art_stamp and keys its cover cache on
+    /// it, so replacing a cover.jpg invalidates the already decoded texture.</summary>
+    public string CoverStamp = "";
+
     /// <summary>One cap for the persisted index and the loader that reads it back.</summary>
     internal const int MaxCoverBytes = 262144;
     private const int HeadScanBytes = 512 * 1024;
@@ -45,12 +50,66 @@ internal sealed class LocalMetadata
     private static readonly byte[] WebpMagic = Encoding.ASCII.GetBytes("WEBP");
     private static readonly byte[] FlacMagic = Encoding.ASCII.GetBytes("fLaC");
 
+    /// <summary>Same-name .jpg/.jpeg/.png first, then the directory's cover.jpg/cover.png: the
+    /// exact order of upstream's cover_paths(). No audio extension can appear here, so the track
+    /// itself is never mistaken for a sidecar.</summary>
+    internal static string[] CoverPaths(string path)
+    {
+        string directory = Path.GetDirectoryName(path) ?? "";
+        string stem = Path.GetFileNameWithoutExtension(path);
+        return new[]
+        {
+            Path.Combine(directory, stem + ".jpg"),
+            Path.Combine(directory, stem + ".jpeg"),
+            Path.Combine(directory, stem + ".png"),
+            Path.Combine(directory, "cover.jpg"),
+            Path.Combine(directory, "cover.png")
+        };
+    }
+
+    /// <summary>Sidecar first, matching upstream: a replaced image wins without a re-tag and the
+    /// embedded APIC/PICTURE/covr read below stays the fallback when no sidecar is usable.</summary>
+    private static void ReadSidecar(string path, LocalMetadata result)
+    {
+        foreach (string image in CoverPaths(path))
+        {
+            try
+            {
+                var info = new FileInfo(image);
+                if (!info.Exists || info.Length <= 0 || info.Length > MaxCoverBytes)
+                {
+                    continue;
+                }
+                byte[] bytes = File.ReadAllBytes(image);
+                if (!IsImage(bytes))
+                {
+                    continue;
+                }
+                result.Cover = bytes;
+                result.CoverStamp = info.Length.ToString(CultureInfo.InvariantCulture) + ":"
+                    + info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);
+                return;
+            }
+            catch
+            {
+                // A locked or vanishing sidecar must not hide the embedded cover.
+            }
+        }
+    }
+
+    private static bool IsImage(byte[] bytes)
+    {
+        return Matches(bytes, 0, JpegMagic) || Matches(bytes, 0, PngMagic)
+            || (Matches(bytes, 0, RiffMagic) && Matches(bytes, 8, WebpMagic));
+    }
+
     /// <summary>Read bounded windows plus the moov atom itself, so a long mdat cannot hide tags.</summary>
     public static LocalMetadata Read(string path)
     {
         var result = new LocalMetadata();
         try
         {
+            ReadSidecar(path, result);
             using (FileStream stream = File.OpenRead(path))
             {
                 long length = stream.Length;

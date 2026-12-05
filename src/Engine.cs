@@ -34,6 +34,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// Written to the version 2 index as base64. Task 5 fills it from LocalMetadata;
 		// until then it stays empty and old rows without a cover still load.
 		public byte[] Cover = new byte[0];
+		// art_stamp of the chosen sidecar (size + mtime), empty for an embedded cover. Kept in the
+		// index and in the art cache key so replacing a cover invalidates the decoded texture.
+		public string CoverStamp = "";
 	}
 
 	/// <summary>1.3.9 local favorites: an id/title/artist triplet that survives a rescan even
@@ -536,16 +539,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	/// <summary>Local embedded covers get their own cache key so they can never collide with an
-	/// URL, and reuse the same decode/cache pipeline as a downloaded image.</summary>
+	/// <summary>Local covers get their own cache key so they can never collide with a URL, and
+	/// reuse the same decode/cache pipeline as a downloaded image. A sidecar's size+mtime is
+	/// part of the key (upstream's art_stamp): replacing the file invalidates a cached texture
+	/// even when the track id is unchanged.</summary>
+	internal static string LocalArtKey(Track track, int size, bool thumbnail)
+	{
+		return "local|" + track.Id + "|" + track.CoverStamp + "|"
+			+ CoverHash(track.CoverBytes) + "|" + size + "|" + (thumbnail ? "t" : "f");
+	}
+
 	private CoverArt GetLocalArt(Track track, int size, bool thumbnail)
 	{
 		if (track == null || track.CoverBytes == null || track.CoverBytes.Length == 0)
 		{
 			return null;
 		}
-		string key = "local|" + track.Id + "|" + CoverHash(track.CoverBytes) + "|" + size + "|" + (thumbnail ? "t" : "f");
-		return GetArtCore(key, delegate { return CoverService.LoadBytes(track.CoverBytes, size, thumbnail); }, thumbnail ? 2 : 7);
+		return GetArtCore(LocalArtKey(track, size, thumbnail),
+			delegate { return CoverService.LoadBytes(track.CoverBytes, size, thumbnail); }, thumbnail ? 2 : 7);
 	}
 
 	private CoverArt GetArtCore(string key, Func<CoverArt> load, int maxParallel)
@@ -1375,7 +1386,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			Id = LocalKey(path), Path = path, Title = RoomHex.Text(title, 96),
 			Artist = RoomHex.Text(artist, 64), Album = RoomHex.Text(album, 64),
-			Duration = meta.Duration, Cover = meta.Cover ?? new byte[0]
+			Duration = meta.Duration, Cover = meta.Cover ?? new byte[0],
+			CoverStamp = meta.CoverStamp ?? ""
 		});
 	}
 
@@ -1504,7 +1516,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					{ "id", x.Id }, { "path", x.Path }, { "title", x.Title },
 					{ "artist", x.Artist }, { "album", x.Album }, { "duration", x.Duration },
-					{ "cover", Convert.ToBase64String(x.Cover ?? new byte[0]) }
+					{ "cover", Convert.ToBase64String(x.Cover ?? new byte[0]) },
+					{ "art_stamp", x.CoverStamp ?? "" }
 				}).ToArray() }
 			};
 			Util.AtomicWrite(LocalIndexFile, Util.Serialize(body));
@@ -1546,7 +1559,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						Id = Util.Str(item, "id"), Path = path, Title = Util.Str(item, "title"),
 						Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
-						Duration = Util.Double(item, "duration"), Cover = DecodeCover(Util.Str(item, "cover"))
+						Duration = Util.Double(item, "duration"), Cover = DecodeCover(Util.Str(item, "cover")),
+						CoverStamp = Util.Str(item, "art_stamp") ?? ""
 					};
 					// Old rows carry a filename title, a zero duration and no cover. Re-parse them
 					// on load so users see tags without having to click 扫描, then persist the upgrade.
@@ -1558,6 +1572,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						if (!string.IsNullOrEmpty(meta.Album)) track.Album = RoomHex.Text(meta.Album, 64);
 						if (meta.Duration > 0) track.Duration = meta.Duration;
 						if (track.Cover.Length == 0 && meta.Cover.Length > 0) track.Cover = meta.Cover;
+						if (string.IsNullOrEmpty(track.CoverStamp) && !string.IsNullOrEmpty(meta.CoverStamp))
+							track.CoverStamp = meta.CoverStamp;
 						upgraded = true;
 					}
 					_localTracks.Add(track);
@@ -1842,7 +1858,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_queueTracks.Add(new Track
 				{
 					Id = item.Id, Title = item.Title, Artist = item.Artist, Album = item.Album,
-					Duration = item.Duration, LocalPath = item.Path, CoverBytes = item.Cover ?? new byte[0]
+					Duration = item.Duration, LocalPath = item.Path, CoverBytes = item.Cover ?? new byte[0],
+					CoverStamp = item.CoverStamp ?? ""
 				});
 			}
 			_index = Math.Max(0, all.ToList().FindIndex(x => x.Id == id));
@@ -1982,7 +1999,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						PlayNextTrack(new Track
 						{
 							Id = track.Id, Title = track.Title, Artist = track.Artist, Album = track.Album,
-							Duration = track.Duration, LocalPath = track.Path, CoverBytes = track.Cover ?? new byte[0]
+							Duration = track.Duration, LocalPath = track.Path, CoverBytes = track.Cover ?? new byte[0],
+							CoverStamp = track.CoverStamp ?? ""
 						});
 					}
 				}
