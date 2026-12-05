@@ -151,9 +151,11 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUnplayableSkip(asm);
             CheckPlaybackTolerance(asm);
             CheckDiagnosticsLink(asm);
+            CheckDiagnosticsMirror(asm);
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
             CheckTogetherUi(asm);
+            CheckNavigationFeedback(asm);
             CheckRoomToggleFlicker(asm);
             try { CheckLayoutPolish(asm); }
             catch (Exception e) { Fail("layout polish threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
@@ -244,6 +246,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLobbyFailureRecovery(asm);
             CheckLobbyWithdrawRetry(asm);
             CheckDecoderSettingsUi(asm);
+            CheckTranslationToggle(asm);
             CheckTwoNodeRoom(asm);
             CheckHandoffFlow(asm);
             CheckReceiveLobbyLink(asm);
@@ -3870,6 +3873,160 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("the TOGETHER tab: six pages, lobby when idle, host and guest rooms, reconnecting banner, 120-character chat cap, chat and pending card above the transport, bilingual labels");
         }
 
+        /// <summary>F7's "回到最新" / "回当前" become one-click jumps in the PC workbench. They
+        /// only move the viewport — never the room or queue snapshot — so they must work on a
+        /// plain scrolled list without issuing a command.</summary>
+        static void CheckNavigationFeedback(Assembly asm)
+        {
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView");
+            Type chatType = asm.GetType("Hd2Qd.HD2Music.RoomChatLine");
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            if (playerType == null || stateType == null || roomType == null || chatType == null)
+            {
+                Fail("the TOGETHER navigation types are missing");
+                return;
+            }
+            FieldInfo chatButton = playerType.GetField("_roomChatLatest", priv);
+            FieldInfo queueButton = playerType.GetField("_roomQueueCurrent", priv);
+            MethodInfo chatJump = playerType.GetMethod("ScrollRoomChatToLatest", priv);
+            MethodInfo queueJump = playerType.GetMethod("ScrollRoomQueueToCurrent", priv);
+            FieldInfo chatListField = playerType.GetField("_roomChatList", priv);
+            FieldInfo queueListField = playerType.GetField("_roomQueueList", priv);
+            FieldInfo currentField = playerType.GetField("_roomQueueCurrentRow", priv);
+            if (chatButton == null || queueButton == null || chatJump == null || queueJump == null
+                || chatListField == null || queueListField == null || currentField == null)
+            {
+                Fail("the chat/queue navigation buttons or their scroll handlers are missing");
+                return;
+            }
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words");
+            MethodInfo get = words?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            if (get == null) { Fail("Words.Get is missing, so the navigation labels cannot be checked"); return; }
+            foreach (string key in new[] { "回到最新", "回当前" })
+            {
+                string zh = (string)get.Invoke(null, new object[] { "zh-CN", key });
+                string en = (string)get.Invoke(null, new object[] { "en", key });
+                if (en == key || zh == en)
+                {
+                    Fail("the navigation label \"" + key + "\" is not bilingual: zh=\"" + zh + "\" en=\"" + en + "\"");
+                    return;
+                }
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(playerType, engineOf(asm));
+            playerType.GetMethod("ShowPage", priv).Invoke(view, new object[] { "together" });
+            Layout(view);
+            object state = Activator.CreateInstance(stateType);
+            object room = stateType.GetField("Room").GetValue(state);
+            roomType.GetField("Role").SetValue(room, "host");
+            var chatLines = (System.Collections.IList)roomType.GetField("Chat").GetValue(room);
+            for (int i = 0; i < 60; i++)
+            {
+                object line = Activator.CreateInstance(chatType);
+                chatType.GetField("Nonce").SetValue(line, "n" + i);
+                chatType.GetField("Name").SetValue(line, "who");
+                chatType.GetField("Text").SetValue(line, "line " + i);
+                chatLines.Add(line);
+            }
+            var rows = new List<string>();
+            for (int i = 1; i <= 60; i++) rows.Add("track " + i);
+            roomType.GetField("QueueRows").SetValue(room, rows);
+            roomType.GetField("QueueFirst").SetValue(room, 1);
+            roomType.GetField("QueueTotal").SetValue(room, 60);
+            roomType.GetField("QueueCurrent").SetValue(room, 55);
+            playerType.GetMethod("RefreshTogether", priv).Invoke(view, new object[] { state });
+            Layout(view);
+            var chat = (ListBox)chatListField.GetValue(view);
+            var queue = (ListBox)queueListField.GetValue(view);
+            ScrollViewer chatViewer = ViewerOf(chat);
+            ScrollViewer queueViewer = ViewerOf(queue);
+            if (chatViewer == null || chatViewer.ScrollableHeight <= 0.0
+                || queueViewer == null || queueViewer.ScrollableHeight <= 0.0)
+            {
+                Fail("the navigation harness could not build scrollable chat and queue lists");
+                return;
+            }
+            int currentIndex = -1;
+            for (int i = 0; i < queue.Items.Count; i++)
+                if (queue.Items[i] is ListBoxItem currentRow && currentRow.Tag is int currentNumber && currentNumber == 55)
+                {
+                    currentIndex = i;
+                    break;
+                }
+            if (currentIndex < 0)
+            {
+                Fail("the navigation harness did not tag the current queue row");
+                return;
+            }
+            chatViewer.ScrollToVerticalOffset(0.0);
+            Layout(view);
+            chatJump.Invoke(view, null);
+            Layout(view);
+            if (OffsetOf(chat) < 10.0)
+            {
+                Fail("回到最新 did not jump the chat to its newest message: offset " + OffsetOf(chat));
+                return;
+            }
+            queueViewer.ScrollToVerticalOffset(0.0);
+            Layout(view);
+            queueJump.Invoke(view, null);
+            Layout(view);
+            if (OffsetOf(queue) < 10.0)
+            {
+                Fail("回当前 did not jump the queue to the current track: offset " + OffsetOf(queue));
+                return;
+            }
+            // A non-virtualizing ScrollViewer reports ViewportHeight/ExtentHeight in device
+            // pixels while a row index is dimensionless. The jump must scale the index by the
+            // realized row height (26 px chat, 34 px room queue) before comparing; subtracting
+            // a pixel viewport from a bare row index clamps to zero and leaves the target
+            // off screen. This pass pins that unit mismatch down.
+            chatViewer.CanContentScroll = false;
+            queueViewer.CanContentScroll = false;
+            Layout(view);
+            double chatRowPx = ((FrameworkElement)chat.Items[chat.Items.Count - 1]).ActualHeight;
+            double queueRowPx = ((FrameworkElement)queue.Items[currentIndex]).ActualHeight;
+            if (chatRowPx <= 0.0 || queueRowPx <= 0.0)
+            {
+                Fail("the navigation harness did not realize row heights: chat=" + chatRowPx + " queue=" + queueRowPx);
+                return;
+            }
+            double chatTargetPx = Math.Max(0.0, chat.Items.Count * chatRowPx - chatViewer.ViewportHeight);
+            double queueTargetPx = Math.Max(0.0, currentIndex * queueRowPx + queueRowPx / 2.0
+                - queueViewer.ViewportHeight / 2.0);
+            chatViewer.ScrollToVerticalOffset(0.0);
+            queueViewer.ScrollToVerticalOffset(0.0);
+            Layout(view);
+            chatJump.Invoke(view, null);
+            queueJump.Invoke(view, null);
+            Layout(view);
+            double chatPx = OffsetOf(chat);
+            double queuePx = OffsetOf(queue);
+            if (Math.Abs(chatPx - chatTargetPx) > 2.0)
+            {
+                Fail("回到最新 mixed row indices with a pixel viewport: offset " + chatPx.ToString("0.0")
+                    + ", expected " + chatTargetPx.ToString("0.0") + " (row=" + chatRowPx.ToString("0.0")
+                    + "px, viewport=" + chatViewer.ViewportHeight.ToString("0.0") + "px)");
+                return;
+            }
+            if (Math.Abs(queuePx - queueTargetPx) > 2.0)
+            {
+                Fail("回当前 mixed row indices with a pixel viewport: offset " + queuePx.ToString("0.0")
+                    + ", expected " + queueTargetPx.ToString("0.0") + " (row=" + queueRowPx.ToString("0.0")
+                    + "px, viewport=" + queueViewer.ViewportHeight.ToString("0.0") + "px)");
+                return;
+            }
+            if (chatPx + chatViewer.ViewportHeight < chat.Items.Count * chatRowPx - 2.0
+                || queuePx > currentIndex * queueRowPx
+                || queuePx + queueViewer.ViewportHeight < (currentIndex + 1) * queueRowPx)
+            {
+                Fail("the pixel-viewport jump left the target row outside the viewport");
+                return;
+            }
+            Pass("chat jumps to the newest line and the room queue to the current track in both logical-row and pixel viewports, without touching state");
+        }
+
         /// <summary>Interop with the real 1.3.0 helper, not with a C# copy of it. The vectors are
         /// generated by ncm_together.py in .analysis/upstream130/vectors.py and embedded here so
         /// the check runs without the Python package installed.</summary>
@@ -5763,6 +5920,69 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("decoder settings separate active decoder from the ffmpeg fallback");
         }
 
+        /// <summary>The F7 translation switch writes ncm_player_appearance.txt for the game, so
+        /// the plugin must flip only translation= and leave theme/opacity/hue intact for the
+        /// game's own appearance page.</summary>
+        static void CheckTranslationToggle(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            MethodInfo set = engineType?.GetMethod("SetTranslation", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            FieldInfo rootField = engineType?.GetField("Root", BindingFlags.Public | BindingFlags.Instance);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            FieldInfo tickField = playerType?.GetField("_translationTick", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (set == null || rootField == null || tickField == null)
+            {
+                Fail("the settings translation toggle or its writer is missing");
+                return;
+            }
+            string dir = Path.Combine(Path.GetTempPath(), "hd2qd-translation-" + Guid.NewGuid());
+            Directory.CreateDirectory(dir);
+            try
+            {
+                string file = Path.Combine(dir, "ncm_player_appearance.txt");
+                File.WriteAllText(file, "theme=dark\nopacity=0.700\nhue=0.500\n");
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, dir);
+                set.Invoke(engine, new object[] { false });
+                string off = File.ReadAllText(file);
+                if (!off.Contains("translation=0") || !off.Contains("theme=dark")
+                    || !off.Contains("opacity=0.700") || !off.Contains("hue=0.500"))
+                {
+                    Fail("translation=0 did not preserve the other appearance keys: " + off.Replace("\n", "|"));
+                    return;
+                }
+                set.Invoke(engine, new object[] { true });
+                string on = File.ReadAllText(file);
+                if (!on.Contains("translation=1") || !on.Contains("theme=dark") || !on.Contains("hue=0.500"))
+                {
+                    Fail("translation=1 did not preserve the other appearance keys: " + on.Replace("\n", "|"));
+                    return;
+                }
+                Type words = asm.GetType("Hd2Qd.HD2Music.Words");
+                MethodInfo get = words?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+                foreach (string key in new[] { "游戏内译文（重新启用模组后生效）", "译文" })
+                {
+                    string zh = (string)get.Invoke(null, new object[] { "zh-CN", key });
+                    string en = (string)get.Invoke(null, new object[] { "en", key });
+                    if (en == key || zh == en)
+                    {
+                        Fail("the translation toggle label \"" + key + "\" is not bilingual: zh=\"" + zh + "\" en=\"" + en + "\"");
+                        return;
+                    }
+                }
+                Pass("the translation toggle writes translation=0/1, keeps the appearance keys and is bilingual");
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("translation toggle check threw " + inner.GetType().Name + ": " + inner.Message);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
         /// <summary>End-to-end host/guest run over the in-memory relay: two independent engines
         /// on a shared topic, driven by hand so timing is deterministic. It covers create, join
         /// by invitation, member discovery on both sides, chat both ways and leave.</summary>
@@ -6523,6 +6743,18 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("no game/handshake gate: offline playback, join and host room-name editing intact");
+        }
+
+        static ScrollViewer ViewerOf(DependencyObject node)
+        {
+            if (node is ScrollViewer viewer) return viewer;
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                ScrollViewer found = ViewerOf(VisualTreeHelper.GetChild(node, i));
+                if (found != null) return found;
+            }
+            return null;
         }
 
         static double OffsetOf(DependencyObject node)        {
@@ -7815,6 +8047,84 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("diagnostics check threw " + inner.GetType().Name + ": " + inner.Message);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        /// <summary>The game's diagnostics modal reads ncm_helper_diagnostics.txt. When the helper
+        /// is not the one running, the plugin has to publish its own events there or the page
+        /// shows "未读取到助手日志" — the exact failure this check pins down.</summary>
+        static void CheckDiagnosticsMirror(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            MethodInfo note = engineType?.GetMethod("Diagnostic", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            MethodInfo read = engineType?.GetMethod("ReadHelperLog", BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo import = engineType?.GetMethod("ImportUnlock");
+            FieldInfo rootField = engineType?.GetField("Root", BindingFlags.Public | BindingFlags.Instance);
+            if (note == null || read == null || import == null || rootField == null)
+            {
+                Fail("Engine.Diagnostic / the helper-log mirror is missing");
+                return;
+            }
+            string dir = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-diag-" + Guid.NewGuid());
+            Directory.CreateDirectory(dir);
+            try
+            {
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, dir);
+                note.Invoke(engine, new object[] { "playback-fault", "attempts=2,error=boom" });
+                string file = Path.Combine(dir, "ncm_helper_diagnostics.txt");
+                if (!File.Exists(file))
+                {
+                    Fail("a plugin diagnostic event did not publish ncm_helper_diagnostics.txt for the game page");
+                    return;
+                }
+                string first = File.ReadAllText(file);
+                if (!first.Contains("playback-fault") || !first.Contains("boom"))
+                {
+                    Fail("the mirrored diagnostic line lost its event or fields: " + first);
+                    return;
+                }
+                string viaRead = (string)read.Invoke(null, new object[] { dir });
+                if (viaRead == null || !viaRead.Contains("playback-fault") || viaRead.Contains("未读取到助手日志"))
+                {
+                    Fail("the game diagnostics page cannot see plugin events through ReadHelperLog");
+                    return;
+                }
+                // a failed unlock import is a real plugin handshake/import event
+                import.Invoke(engine, new object[] { Path.Combine(dir, "no-such-release.zip") });
+                string afterImport = File.ReadAllText(file);
+                if (!afterImport.Contains("unlock-import") || !afterImport.Contains("no-such-release.zip"))
+                {
+                    Fail("a failed unlock import did not reach the mirrored helper log");
+                    return;
+                }
+                // bounded: last 64 lines, under 32 KiB the game reader caps at
+                for (int i = 0; i < 200; i++)
+                {
+                    note.Invoke(engine, new object[] { "lobby-refresh", "tick=" + i });
+                }
+                string[] lines = File.ReadAllLines(file);
+                byte[] bytes = File.ReadAllBytes(file);
+                if (lines.Length > 64)
+                {
+                    Fail("the mirrored helper log is not capped at ~64 lines: " + lines.Length);
+                    return;
+                }
+                if (bytes.Length > 32768)
+                {
+                    Fail("the mirrored helper log exceeds the game's 32 KiB read cap: " + bytes.Length);
+                    return;
+                }
+                Pass("plugin events mirror into a bounded ncm_helper_diagnostics.txt the game page reads");
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("diagnostics mirror check threw " + inner.GetType().Name + ": " + inner.Message);
             }
             finally
             {

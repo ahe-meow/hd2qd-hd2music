@@ -250,6 +250,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// the game's diagnostics page shows it, and the export writes the same line.</summary>
 	private string _recovery = "";
 
+	/// <summary>Plugin-side events mirrored into ncm_helper_diagnostics.txt for the game's
+	/// diagnostics page. Bounded to the last ~64 lines and 32 KiB, the same cap the game reads;
+	/// without this the page shows "未读取到助手日志" whenever the helper is not running.</summary>
+	const int DiagnosticLineLimit = 64;
+	const int DiagnosticByteLimit = 32 * 1024;
+	readonly List<string> _diagnosticLog = new List<string>();
+	string _lastLobbyDiagnostic = "";
+	string _lastHandshakeDiagnostic = "";
+
 	/// <summary>Song ids that yielded no playable stream this run: skip them instead of retrying
 	/// the same VIP or unlicensed track on every pass through the queue.</summary>
 	private readonly HashSet<string> _unavailable = new HashSet<string>(StringComparer.Ordinal);
@@ -971,6 +980,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return Player.GameWatch.Pid;
 		}, delegate(string key)
 		{
+			Diagnostic("unlock-import", "result=" + key);
 			Post(delegate
 			{
 				lock (_lock)
@@ -1148,6 +1158,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// worker; the handshake and every other command must keep running while it works.</summary>
 	public void ImportUnlock(string path)
 	{
+		Diagnostic("unlock-import", "request=" + Path.GetFileName(path ?? ""));
 		if (_dataHub != null)
 		{
 			_dataHub.ImportUnlock(path);
@@ -3353,6 +3364,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			state = _state;
 		}
 		DataHub hub = _dataHub;
+		string handshakeNote = hub != null ? (hub.Note ?? "") : "";
+		if (!string.IsNullOrEmpty(handshakeNote) && handshakeNote != _lastHandshakeDiagnostic)
+		{
+			_lastHandshakeDiagnostic = handshakeNote;
+			Diagnostic("handshake-failed", "detail=" + handshakeNote);
+		}
 		Util.Log("tick locked_out=" + (_lockedOut ? "yes" : "no")
 			+ " pid=" + Player.GameWatch.Pid.ToString(CultureInfo.InvariantCulture)
 			+ " beat=" + (Player.GameWatch.Beat ? "yes" : "no")
@@ -5597,6 +5614,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_state = "idle";
 				_notice = string.IsNullOrEmpty(Player.LastError) ? "无法启动音频解码" : Player.LastError;
 				_playbackError = _notice;
+				Diagnostic("decoder-failed", "error=" + _notice);
 				return;
 			}
 		}
@@ -5609,6 +5627,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (_resumeAttempts > 0)
 			{
 				_recovery = "resumed:" + _resumeAttempts + ":" + Moment(position);
+				Diagnostic("playback-recovered", "attempts=" + _resumeAttempts + ",position=" + Moment(position));
 			}
 		}
 		LoadLyrics(track.Id, track.LocalPath);
@@ -6513,6 +6532,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (!string.IsNullOrEmpty(error))
 			{
 				_playbackError = error;
+				Diagnostic("audio-failed", "error=" + error);
 			}
 			if (endedPosition <= 0.0 && _playbackQuality == null && _quality != "standard")
 			{
@@ -6539,6 +6559,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_resumePosition = endedPosition;
 				}
 				_recovery = "failed:" + resumeAttempts + ":" + Moment(endedPosition);
+				Diagnostic("playback-fault", "attempts=" + resumeAttempts + ",position=" + Moment(endedPosition)
+					+ ",error=" + _playbackError);
 			}
 			else
 			{
@@ -6549,6 +6571,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					? Words.F(I18n.CurrentLang, "正在用标准音质重试播放（{0}/{1}）…", resumeAttempts + 1, total)
 					: Words.F(I18n.CurrentLang, "正在从断开位置续播（{0}/{1}）…", resumeAttempts + 1, total);
 				_recovery = "retry:" + (resumeAttempts + 1) + ":" + Moment(endedPosition);
+				Diagnostic("playback-retry", "attempts=" + (resumeAttempts + 1) + ",position=" + Moment(endedPosition));
 			}
 		}
 		if (giveUp)
@@ -7168,6 +7191,48 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Append one plugin-side event to the file the game's diagnostics page labels
+	/// "助手最近日志". The upstream helper writes the same path when it is the one playing; in a
+	/// helper-free run these lines are the only evidence the page has. Never throws: playback,
+	/// handshake and room paths must not break because a log write failed.</summary>
+	internal void Diagnostic(string eventName, string detail = null)
+	{
+		// while the helper holds the lock it owns this file too; the plugin is read-only there
+		if (_lockedOut)
+		{
+			return;
+		}
+		try
+		{
+			DateTime now = DateTime.Now;
+			string line = now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+				+ "." + now.Millisecond.ToString("000", CultureInfo.InvariantCulture)
+				+ " " + Util.Clean(eventName);
+			if (!string.IsNullOrEmpty(detail))
+			{
+				line += " | " + Util.Clean(detail);
+			}
+			lock (_diagnosticLog)
+			{
+				_diagnosticLog.Add(line);
+				while (_diagnosticLog.Count > DiagnosticLineLimit)
+				{
+					_diagnosticLog.RemoveAt(0);
+				}
+				while (_diagnosticLog.Count > 1
+					&& Encoding.UTF8.GetByteCount(string.Join("\n", _diagnosticLog)) >= DiagnosticByteLimit)
+				{
+					_diagnosticLog.RemoveAt(0);
+				}
+				Util.AtomicWrite(Path.Combine(Root, "ncm_helper_diagnostics.txt"),
+					string.Join("\n", _diagnosticLog) + "\n");
+			}
+		}
+		catch
+		{
+		}
+	}
+
 	/// <summary>The upstream helper's rolling log, when it is the one running. Bounded so a large
 	/// log cannot inflate a bug report; a missing file is a normal state, not a failure.</summary>
 	internal static string ReadHelperLog(string root)
@@ -7182,6 +7247,64 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return "未读取到助手日志";
 		}
+	}
+
+	/// <summary>The game's own F7 translation switch, mirrored from ncm_player_appearance.txt.</summary>
+	internal static bool ReadTranslation(string root)
+	{
+		try
+		{
+			foreach (string line in File.ReadAllLines(Path.Combine(root ?? "", "ncm_player_appearance.txt")))
+			{
+				if (line.StartsWith("translation=", StringComparison.OrdinalIgnoreCase))
+				{
+					return line.Substring("translation=".Length).Trim() != "0";
+				}
+			}
+		}
+		catch
+		{
+		}
+		return true;
+	}
+
+	public bool TranslationEnabled => ReadTranslation(Root);
+
+	/// <summary>Flip only translation= in the game's appearance file: theme, opacity, hue and the
+	/// rest belong to the game's own appearance page. The mod reads this on (re)enable, so the
+	/// plugin does not pretend the change is live in a running game.</summary>
+	public void SetTranslation(bool on)
+	{
+		string path = Path.Combine(Root, "ncm_player_appearance.txt");
+		List<string> lines = new List<string>();
+		bool found = false;
+		try
+		{
+			if (File.Exists(path))
+			{
+				foreach (string line in File.ReadAllLines(path))
+				{
+					if (line.StartsWith("translation=", StringComparison.OrdinalIgnoreCase))
+					{
+						lines.Add("translation=" + (on ? "1" : "0"));
+						found = true;
+					}
+					else
+					{
+						lines.Add(line);
+					}
+				}
+			}
+		}
+		catch
+		{
+		}
+		if (!found)
+		{
+			lines.Add("translation=" + (on ? "1" : "0"));
+		}
+		Util.AtomicWrite(path, string.Join("\n", lines) + "\n");
+		Diagnostic("translation", "value=" + (on ? "1" : "0"));
 	}
 
 	/// <summary>Write everything a bug report needs into one file next to the state file: what the

@@ -99,6 +99,20 @@ public sealed partial class Engine
 			return _room.Copy();
 		}
 		_session.Publish(_room);
+		// the lobby poll has no other plugin-side trace: mirror its outcome into the same
+		// bounded file the game's diagnostics page reads, once per transition.
+		if (_room.LobbyState != _lastLobbyDiagnostic)
+		{
+			_lastLobbyDiagnostic = _room.LobbyState;
+			if (_room.LobbyState == "error")
+			{
+				Diagnostic("lobby-refresh-failed", "state=error");
+			}
+			else if (_room.LobbyState == "ready")
+			{
+				Diagnostic("lobby-refresh-ok", "state=ready");
+			}
+		}
 		return _room.Copy();
 	}
 

@@ -205,6 +205,7 @@ namespace Hd2Qd.HD2Music
         CheckBox _automixTick;
         TextBlock _lyricOffsetText;
         TextBlock _diagnosticsText;
+        CheckBox _translationTick;
         TextBlock _sheetAccount;
         TextBlock _sheetLock;
 
@@ -2394,6 +2395,18 @@ namespace Hd2Qd.HD2Music
                 Margin = new Thickness(92.0, 0.0, 0.0, 6.0)
             });
             body.Children.Add(SettingRow("当前偏移", _lyricOffsetText));
+            // F7's translation switch lives in the game's appearance file, not in the plugin's
+            // own lyrics state. The label says it plainly: the mod only reads it when re-enabled.
+            _translationTick = new CheckBox
+            {
+                Content = "游戏内译文（重新启用模组后生效）",
+                Style = Theme.S("Tick"),
+                Foreground = Theme.Ink,
+                IsChecked = _engine.TranslationEnabled
+            };
+            _translationTick.Checked += delegate { _engine.SetTranslation(true); };
+            _translationTick.Unchecked += delegate { _engine.SetTranslation(false); };
+            body.Children.Add(SettingRow("译文", _translationTick));
 
             _languageMode = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (string mode in new[] { I18n.Follow, I18n.Chinese, I18n.English })

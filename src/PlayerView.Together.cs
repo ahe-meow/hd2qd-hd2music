@@ -37,6 +37,9 @@ namespace Hd2Qd.HD2Music
         ListBox _roomQueueList;
         ListBox _roomChatList;
         ListBox _roomLobbyList;
+        int _roomQueueCurrentRow = -1;
+        Button _roomChatLatest;
+        Button _roomQueueCurrent;
 
         StackPanel _roomMembers;
         StackPanel _roomSuggestions;
@@ -458,6 +461,9 @@ namespace Hd2Qd.HD2Music
             StackPanel pager = new StackPanel { Orientation = Orientation.Horizontal };
             pager.Children.Add(RoomBarButton("上一页", delegate { _engine.RoomAct("queue_page", "-24"); }));
             pager.Children.Add(RoomBarButton("下一页", delegate { _engine.RoomAct("queue_page", "24"); }));
+            _roomQueueCurrent = RoomBarButton("回当前", ScrollRoomQueueToCurrent);
+            _roomQueueCurrent.Margin = new Thickness(8.0, 0.0, 0.0, 0.0);
+            pager.Children.Add(_roomQueueCurrent);
             DockPanel.SetDock(pager, Dock.Right);
             head.Children.Add(pager);
             host.Children.Add(head);
@@ -481,9 +487,18 @@ namespace Hd2Qd.HD2Music
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             DockPanel head = new DockPanel { LastChildFill = false };
             head.Children.Add(SectionLabel("房间聊天"));
+            StackPanel chatHead = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
             _roomChatCount = Mono("0/" + RoomChatLimit, 9.0, Theme.Muted);
-            DockPanel.SetDock(_roomChatCount, Dock.Right);
-            head.Children.Add(_roomChatCount);
+            _roomChatCount.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
+            chatHead.Children.Add(_roomChatCount);
+            _roomChatLatest = RoomBarButton("回到最新", ScrollRoomChatToLatest);
+            chatHead.Children.Add(_roomChatLatest);
+            DockPanel.SetDock(chatHead, Dock.Right);
+            head.Children.Add(chatHead);
             host.Children.Add(head);
 
             _roomChatList = new ListBox
@@ -919,6 +934,58 @@ namespace Hd2Qd.HD2Music
             return button;
         }
 
+        // UI navigation only: these move the viewport, never RoomAct or a queue command.
+
+        /// <summary>A ListBox scrolls in logical rows while it virtualizes, and in device pixels
+        /// once its ScrollViewer scrolls physically. ExtentHeight tells us which: it is the row
+        /// count in the first case and count × row height in the second. Scaling a row index
+        /// into the viewer's own unit keeps both jumps correct without a magic constant.</summary>
+        static double RowInViewerUnits(ListBox list, ScrollViewer viewer, int index)
+        {
+            double perRow = list.Items.Count > 0 ? viewer.ExtentHeight / list.Items.Count : 1.0;
+            if (perRow <= 1.0 + double.Epsilon)
+            {
+                return 1.0; // virtualized: offsets and viewport are logical rows
+            }
+            FrameworkElement item = index >= 0 && index < list.Items.Count ? list.Items[index] as FrameworkElement : null;
+            if (item != null && item.ActualHeight > 0.0)
+            {
+                return item.ActualHeight;
+            }
+            return perRow;
+        }
+
+        void ScrollRoomChatToLatest()
+        {
+            ScrollViewer viewer = FindScrollViewer(_roomChatList);
+            if (viewer == null || _roomChatList.Items.Count == 0)
+            {
+                return;
+            }
+            // the newest line sits at the end: scale the row count into the viewer's unit
+            double row = RowInViewerUnits(_roomChatList, viewer, _roomChatList.Items.Count - 1);
+            viewer.ScrollToVerticalOffset(Math.Max(0.0, _roomChatList.Items.Count * row - viewer.ViewportHeight));
+        }
+
+        void ScrollRoomQueueToCurrent()
+        {
+            ScrollViewer viewer = FindScrollViewer(_roomQueueList);
+            if (viewer == null)
+            {
+                return;
+            }
+            for (int i = 0; i < _roomQueueList.Items.Count; i++)
+            {
+                if (_roomQueueList.Items[i] is ListBoxItem row && row.Tag is int number && number == _roomQueueCurrentRow)
+                {
+                    // center the current row in the viewport, in whatever unit the viewer uses
+                    double height = RowInViewerUnits(_roomQueueList, viewer, i);
+                    viewer.ScrollToVerticalOffset(Math.Max(0.0, i * height + height / 2.0 - viewer.ViewportHeight / 2.0));
+                    return;
+                }
+            }
+        }
+
         void RefreshRoomQueue(RoomView room)
         {
             List<string> rows = room.QueueRows ?? new List<string>();
@@ -929,6 +996,7 @@ namespace Hd2Qd.HD2Music
                 return;
             }
             _roomQueueSignature = signature;
+            _roomQueueCurrentRow = room.QueueCurrent;
             _roomQueueList.Items.Clear();
             if (rows.Count == 0 && room.QueueError)
             {
