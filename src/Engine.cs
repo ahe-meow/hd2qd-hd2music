@@ -2607,6 +2607,27 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t => QueueMatch(t, _queueQuery));
 			rows.Add("queue_match_first=" + _queueMatchFirst.ToString(CultureInfo.InvariantCulture));
 			rows.Add("queue_match_count=" + _queueMatchCount.ToString(CultureInfo.InvariantCulture));
+			// The 1.3.9 mod renders F7 queue search from ncm_browser.txt's queue_hit rows, so mirror
+			// the filtered page here too; only the queue rows differ from ncm_state.txt. The leading
+			// newline is required by the mod's gmatch('\nqueue_hit=...') pattern.
+			if (_queueQuery.Length > 0 && _queueMatchCount > 0)
+			{
+				int start = Math.Max(0, _queueMatchFirst - 1);
+				int matched = 0;
+				for (int i = 0; i < _queueTracks.Count && matched - start < 16; i++)
+				{
+					Track hit = _queueTracks[i];
+					if (!QueueMatch(hit, _queueQuery))
+					{
+						continue;
+					}
+					if (matched >= start)
+					{
+						rows.Add("queue_hit=" + (i + 1).ToString(CultureInfo.InvariantCulture) + "\t" + Util.Clean(hit.Title) + "\t");
+					}
+					matched++;
+				}
+			}
 			for (int i = 0; i < _queueTracks.Count && i < 15; i++)
 			{
 				Track track = _queueTracks[i];
