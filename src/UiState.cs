@@ -209,7 +209,12 @@ public sealed class UiState
 
 	/// <summary>Mania 谱面目录与运行状态。</summary>
 	public string ManiaNotice = "";
+	/// <summary>The pasted/active online search text, mirrored back into the search box.</summary>
 	public string ManiaQuery = "";
 	public string ManiaRun = "";
 	public List<string> ManiaRows = new List<string>();
+	/// <summary>Sayobot page rows: sid \t title \t artist \t mapper.</summary>
+	public List<string> ManiaOnlineRows = new List<string>();
+	/// <summary>True when the next local play is automatic; the UI owns the toggle.</summary>
+	public bool ManiaAuto;
 }

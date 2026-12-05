@@ -135,6 +135,11 @@ namespace Hd2Qd.HD2Music
         StackPanel _maniaPanel;
         TextBlock _maniaNotice;
         string _maniaSignature = "";
+        TextBox _maniaSearch;
+        StackPanel _maniaOnlinePanel;
+        Button _maniaModeButton;
+        bool _maniaAuto;
+        int _maniaRequestSeq;
 
         ListBox _detailTracks;
         TextBlock _detailEmpty;
@@ -1198,10 +1203,39 @@ namespace Hd2Qd.HD2Music
             StackPanel maniaActions = new StackPanel { Orientation = Orientation.Horizontal };
             maniaActions.Children.Add(TinyButton("扫描", "扫描本地谱面", delegate { LocalCmd("mania scan"); }));
             maniaActions.Children.Add(TinyButton("打开目录", "打开谱面目录", delegate { LocalCmd("mania folder"); }));
-            maniaActions.Children.Add(TinyButton("搜索", "按标题/歌手搜索", delegate { LocalCmd("mania search " + HexText("")); }));
+            _maniaModeButton = TinyButton("演奏模式", "手动 / 自动演奏", delegate
+            {
+                _maniaAuto = !_maniaAuto;
+                RefreshManiaMode();
+            });
+            maniaActions.Children.Add(_maniaModeButton);
             recent.Children.Add(maniaActions);
             _maniaPanel = new StackPanel();
             recent.Children.Add(_maniaPanel);
+
+            // The 1.3.9 F7 page has an online tab; the PC window mirrors the same catalog
+            // transport so a chart can be found and downloaded before F7 is opened.
+            recent.Children.Add(SectionLabel("在线谱面"));
+            _maniaSearch = new TextBox
+            {
+                Style = Theme.S("Input"), FontSize = 11.0,
+                Tag = "歌名、歌手或谱师", ToolTip = "歌名、歌手或谱师"
+            };
+            Action maniaSearch = delegate { LocalCmd("mania search " + HexText(_maniaSearch.Text ?? "")); };
+            _maniaSearch.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Return)
+                {
+                    maniaSearch();
+                }
+            };
+            recent.Children.Add(UiComponents.InputActionRow(_maniaSearch,
+                UiComponents.ActionButton("搜索", maniaSearch),
+                UiComponents.ActionButton("粘贴", delegate { LocalCmd("mania paste"); }),
+                UiComponents.ActionButton("更多结果", delegate { LocalCmd("mania more"); })));
+            _maniaOnlinePanel = new StackPanel();
+            recent.Children.Add(_maniaOnlinePanel);
+            RefreshManiaMode();
             _recentPanel = new StackPanel();
             recent.Children.Add(_recentPanel);
             recentCard.Child = new ScrollViewer
@@ -1286,15 +1320,40 @@ namespace Hd2Qd.HD2Music
             _audioPanel.Children.Add(status);
         }
 
+        void RefreshManiaMode()
+        {
+            if (_maniaModeButton == null)
+            {
+                return;
+            }
+            // One raw bilingual key per state: composing two translated fragments makes a
+            // string Words.Get can never hit, so a language switch leaves the label behind.
+            string shown = I18n.Text(_maniaAuto ? "演奏模式 · 自动" : "演奏模式 · 手动");
+            _maniaModeButton.Content = shown;
+            // Ghost renders a string through a cached ContentPresenter/TextBlock that I18n.Walk
+            // has already rewritten; paint the visual too or the old state stays on screen.
+            TextBlock visual = FindText(_maniaModeButton);
+            if (visual != null && !string.Equals(visual.Text, shown, StringComparison.Ordinal))
+            {
+                visual.Text = shown;
+            }
+        }
+
         void RefreshMania(UiState state)
         {
-            string signature = state.ManiaNotice + "|" + state.ManiaRun + "|" + string.Join("|", state.ManiaRows);
+            string signature = state.ManiaNotice + "|" + state.ManiaRun + "|" + string.Join("|", state.ManiaRows)
+                + "|" + string.Join("|", state.ManiaOnlineRows) + "|" + state.ManiaQuery;
             if (signature == _maniaSignature)
             {
                 return;
             }
             _maniaSignature = signature;
             _maniaNotice.Text = string.IsNullOrEmpty(state.ManiaNotice) ? I18n.Text(state.ManiaRun) : state.ManiaNotice;
+            if (!string.IsNullOrEmpty(state.ManiaQuery) && _maniaSearch != null
+                && _maniaSearch.Text != state.ManiaQuery && !_maniaSearch.IsFocused)
+            {
+                _maniaSearch.Text = state.ManiaQuery;
+            }
             _maniaPanel.Children.Clear();
             foreach (string row in state.ManiaRows)
             {
@@ -1302,10 +1361,44 @@ namespace Hd2Qd.HD2Music
                 string id = parts.Length > 0 ? parts[0] : "";
                 string title = parts.Length > 1 ? parts[1] : id;
                 string artist = parts.Length > 2 ? parts[2] : "";
-                string detail = parts.Length > 4 ? parts[3] + " · " + parts[4] + " notes" : "";
-                Button entry = TinyButton(title, title + " - " + artist + " " + detail, delegate { LocalCmd("mania play " + id + " 0"); });
+                string difficulty = parts.Length > 3 ? parts[3] : "";
+                string detail = parts.Length > 5 ? parts[4] + " · " + parts[5] + " notes" : "";
+                string label = title + (difficulty.Length > 0 ? " · " + difficulty : "");
+                Button entry = TinyButton(label, title + " - " + artist + " " + difficulty + " " + detail, delegate
+                {
+                    // The mod echoes this request in every run frame; a fresh one keeps frames
+                    // from a previous chart out of this session.
+                    string request = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
+                        + (_maniaRequestSeq++ % 10000).ToString("0000", CultureInfo.InvariantCulture);
+                    LocalCmd("mania play " + id + " " + request + " " + (_maniaAuto ? "1" : "0"));
+                });
                 entry.HorizontalAlignment = HorizontalAlignment.Stretch;
                 _maniaPanel.Children.Add(entry);
+            }
+            if (_maniaPanel.Children.Count == 0)
+            {
+                _maniaPanel.Children.Add(Mono(I18n.Text("暂无结果"), 8.5, Theme.Muted));
+            }
+            _maniaOnlinePanel.Children.Clear();
+            foreach (string row in state.ManiaOnlineRows)
+            {
+                string[] parts = row.Split('\t');
+                string sid = parts.Length > 0 ? parts[0] : "";
+                string title = parts.Length > 1 ? parts[1] : sid;
+                string artist = parts.Length > 2 ? parts[2] : "";
+                string creator = parts.Length > 3 ? parts[3] : "";
+                StackPanel line = new StackPanel { Orientation = Orientation.Horizontal };
+                TextBlock text = Mono(title + (artist.Length > 0 ? " · " + artist : "")
+                    + (creator.Length > 0 ? " · " + creator : ""), 9.0, Theme.Ink);
+                text.HorizontalAlignment = HorizontalAlignment.Stretch;
+                text.TextTrimming = TextTrimming.CharacterEllipsis;
+                line.Children.Add(text);
+                line.Children.Add(TinyButton("下载", "下载", delegate { LocalCmd("mania download " + sid); }));
+                _maniaOnlinePanel.Children.Add(line);
+            }
+            if (_maniaOnlinePanel.Children.Count == 0)
+            {
+                _maniaOnlinePanel.Children.Add(Mono(I18n.Text("暂无结果"), 8.5, Theme.Muted));
             }
         }
 
@@ -2770,6 +2863,9 @@ namespace Hd2Qd.HD2Music
                 {
                     RefreshQualityLabel(state);
                 }
+                // State-dependent raw keys must be rebuilt after the tree walk so a language
+                // switch cannot leave the previous translation on the mode button.
+                RefreshManiaMode();
             }
             catch (Exception e)
             {

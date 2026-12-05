@@ -21,6 +21,53 @@ public sealed class ManiaEntry
 	public int Keys;
 	public int Notes;
 	public int LongNotes;
+	/// <summary>1 when the .osz actually contains the AudioFilename this chart points at.
+	/// Upstream publishes this as the seventh mania_local field; a chart without audio is
+	/// listed in F7 but refused by the helper when the player presses it.</summary>
+	public int Audio;
+}
+
+/// <summary>One prepared note page line: start/end in ms, 1-based lane, hit mask.</summary>
+public sealed class ManiaNote
+{
+	public int Start;
+	public int End;
+	public int Lane;
+	public int Hits;
+}
+
+/// <summary>The parsed .osu used both for the catalog row and for prepare_play.</summary>
+public sealed class ManiaChart
+{
+	public string Title = "";
+	public string Artist = "";
+	public string Difficulty = "";
+	public string Audio = "";
+	public int Keys;
+	public double Od = 5;
+	public int AudioFlag;
+	public int NoteCount;
+	public readonly List<ManiaNote> Notes = new List<ManiaNote>();
+	public int LongNotes;
+}
+
+/// <summary>The one live run the 1.3.9 mod reads from ncm_mania_run.txt. All nine published
+/// fields come from here; the UI never keeps a second copy.</summary>
+public sealed class ManiaSession
+{
+	public string Request = "";
+	public string Phase = "";
+	public int Serial;
+	public int Position = -3001;
+	public int Keys;
+	public int Pages;
+	public int End;
+	public double Od = 5;
+	public string Folder = "";
+	public string Media = "";
+	public bool Automatic;
+	public double Until;
+	public object Token;
 }
 
 /// <summary>One Sayobot beatmapset as the 1.3.9 F7 online page draws it: sid, title, artist,
@@ -53,6 +100,10 @@ public sealed class ManiaCatalog
 	readonly string _root;
 	public readonly List<ManiaEntry> Entries = new List<ManiaEntry>();
 	public readonly List<ManiaResult> OnlineResults = new List<ManiaResult>();
+	/// <summary>The single source of truth for the F7 run. Engine writes it through the
+	/// command parser; only these fields are published to ncm_mania_run.txt.</summary>
+	public readonly ManiaSession Session = new ManiaSession();
+	public string RootPath => Path.GetDirectoryName(_root);
 	public string Query = "";
 	public string Notice = "";
 	public string Selected = "";
@@ -109,36 +160,16 @@ public sealed class ManiaCatalog
 				{
 					text = reader.ReadToEnd();
 				}
-				string title = Meta(text, "Title");
-				string artist = Meta(text, "Artist");
-				string version = Meta(text, "Version");
-				int keys = 4;
-				int.TryParse(Meta(text, "CircleSize"), NumberStyles.Integer, CultureInfo.InvariantCulture, out keys);
-				int notes = 0;
-				int longs = 0;
-				bool objects = false;
-				foreach (string line in text.Split('\n'))
+				ManiaChart chart = ParseChart(text, false, archive, osu.FullName);
+				if (chart == null)
 				{
-					if (line.Trim() == "[HitObjects]")
-					{
-						objects = true;
-						continue;
-					}
-					if (!objects || line.Length == 0 || line[0] == '[')
-					{
-						continue;
-					}
-					notes++;
-					if (line.Contains("128") || line.Contains("192"))
-					{
-						longs++;
-					}
+					return null;
 				}
-				string id = Hash(path);
 				return new ManiaEntry
 				{
-					Id = id, File = path, Title = title, Artist = artist, Difficulty = version,
-					Keys = Math.Max(1, Math.Min(18, keys)), Notes = notes, LongNotes = longs
+					Id = Hash(path), File = path, Title = chart.Title, Artist = chart.Artist,
+					Difficulty = chart.Difficulty, Keys = chart.Keys, Notes = chart.NoteCount,
+					LongNotes = chart.LongNotes, Audio = chart.AudioFlag
 				};
 			}
 		}
@@ -148,16 +179,207 @@ public sealed class ManiaCatalog
 		}
 	}
 
-	static string Meta(string text, string key)
+	/// <summary>Port of upstream mania_info(..., with_notes): only Mode 3, 1..18 keys, real
+	/// hit objects, printable metadata and a bounded OverallDifficulty are playable charts.
+	/// The catalog reads only metadata/counts; prepare_play asks for the note mask as well.</summary>
+	static ManiaChart ParseChart(string text, bool withNotes, ZipArchive archive, string chartName)
 	{
-		foreach (string line in text.Split('\n'))
+		var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		var timing = new List<int[]>();
+		var objects = new List<int[]>();
+		string section = "";
+		foreach (string raw in (text ?? "").Split('\n'))
 		{
-			if (line.StartsWith(key + ":", StringComparison.OrdinalIgnoreCase))
+			string line = raw.TrimEnd('\r').Trim();
+			if (line.Length == 0 || line.StartsWith("//", StringComparison.Ordinal))
 			{
-				return line.Substring(key.Length + 1).Trim();
+				continue;
+			}
+			if (line[0] == '[' && line[line.Length - 1] == ']')
+			{
+				section = line;
+				continue;
+			}
+			if (section == "[General]" || section == "[Metadata]" || section == "[Difficulty]")
+			{
+				int divider = line.IndexOf(':');
+				if (divider > 0)
+				{
+					fields[section + "/" + line.Substring(0, divider).Trim()] = line.Substring(divider + 1).Trim();
+				}
+			}
+			else if (section == "[HitObjects]")
+			{
+				string[] parts = line.Split(',');
+				if (parts.Length < 5)
+				{
+					continue;
+				}
+				int kind, x, at;
+				if (!int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out kind)
+					|| !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out x)
+					|| !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out at))
+				{
+					continue;
+				}
+				int end = at;
+				if ((kind & 128) != 0 && parts.Length > 5)
+				{
+					string token = parts[5];
+					int colon = token.IndexOf(':');
+					if (colon > 0)
+					{
+						token = token.Substring(0, colon);
+					}
+					int parsed;
+					if (int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+					{
+						end = parsed;
+					}
+				}
+				if (at < 0 || end < at || end > 7200000 || (kind & 129) == 0)
+				{
+					continue;
+				}
+				int flags = 0, normal = 0, addition = 0;
+				if (withNotes)
+				{
+					int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out flags);
+					flags &= 14;
+					string[] samples = parts.Length > 5 ? parts[5].Split(':') : new string[0];
+					if ((kind & 128) != 0 && samples.Length > 0)
+					{
+						samples = samples.Skip(1).ToArray();
+					}
+					normal = Sample(samples, 0);
+					addition = Sample(samples, 1);
+				}
+				objects.Add(new[] { at, end, x, flags, normal, addition });
+			}
+			else if (withNotes && section == "[TimingPoints]")
+			{
+				string[] parts = line.Split(',');
+				double at;
+				int set;
+				if (parts.Length < 4 || parts[3].Length != 1 || parts[3][0] < '0' || parts[3][0] > '3'
+					|| !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out at)
+					|| !int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out set))
+				{
+					continue;
+				}
+				timing.Add(new[] { (int)at, set });
 			}
 		}
-		return "";
+		string mode;
+		if (!fields.TryGetValue("[General]/Mode", out mode) || mode != "3" || objects.Count == 0)
+		{
+			return null;
+		}
+		string rawKeys;
+		float keys;
+		if (!fields.TryGetValue("[Difficulty]/CircleSize", out rawKeys)
+			|| !float.TryParse(rawKeys, NumberStyles.Float, CultureInfo.InvariantCulture, out keys)
+			|| keys < 1 || keys > 18)
+		{
+			return null;
+		}
+		var chart = new ManiaChart
+		{
+			Keys = (int)keys,
+			Title = Meta(fields, "TitleUnicode", "Title", "未命名谱面"),
+			Artist = Meta(fields, "ArtistUnicode", "Artist", ""),
+			Difficulty = Meta(fields, "Version", "Version", "默认难度"),
+			NoteCount = objects.Count,
+			LongNotes = objects.Count(x => x[1] > x[0])
+		};
+		string audio;
+		chart.Audio = (fields.TryGetValue("[General]/AudioFilename", out audio) ? audio : "").Replace('\\', '/');
+		string od;
+		double parsedOd;
+		chart.Od = fields.TryGetValue("[Difficulty]/OverallDifficulty", out od)
+			&& double.TryParse(od, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedOd) && !double.IsNaN(parsedOd)
+			? Math.Max(0, Math.Min(10, parsedOd)) : 5;
+		if (archive != null && chart.Audio.Length > 0)
+		{
+			string prefix = (chartName ?? "").Replace('\\', '/');
+			int slash = prefix.LastIndexOf('/');
+			prefix = slash < 0 ? "" : prefix.Substring(0, slash);
+			string wanted = ((prefix.Length > 0 ? prefix + "/" : "") + chart.Audio).ToLowerInvariant();
+			chart.AudioFlag = archive.Entries.Any(x => !x.FullName.EndsWith("/", StringComparison.Ordinal)
+				&& x.FullName.Replace('\\', '/').ToLowerInvariant() == wanted) ? 1 : 0;
+		}
+		if (withNotes)
+		{
+			int defaultSet = SampleSet(fields);
+			timing.Sort((a, b) => a[0].CompareTo(b[0]));
+			var times = timing.Select(x => x[0]).ToList();
+			foreach (int[] item in objects)
+			{
+				int at = item[0], end = item[1], x = item[2], flags = item[3], normal = item[4], addition = item[5];
+				int point = -1;
+				for (int i = times.Count - 1; i >= 0; i--)
+				{
+					if (times[i] <= at)
+					{
+						point = i;
+						break;
+					}
+				}
+				int set = point >= 0 ? timing[point][1] : 0;
+				if (set == 0)
+				{
+					set = defaultSet;
+				}
+				int baseSet = (normal != 0 ? normal : set) - 1;
+				int extra = (addition != 0 ? addition : baseSet + 1) - 1;
+				int mask = 1 << (baseSet * 4);
+				for (int index = 1; index <= 3; index++)
+				{
+					if ((flags & (1 << index)) != 0)
+					{
+						mask |= 1 << (extra * 4 + index);
+					}
+				}
+				chart.Notes.Add(new ManiaNote
+				{
+					Start = at, End = end,
+					Lane = Math.Max(1, Math.Min(chart.Keys, x * chart.Keys / 512 + 1)),
+					Hits = mask
+				});
+			}
+			chart.Notes.Sort((a, b) => a.Start.CompareTo(b.Start));
+		}
+		return chart;
+	}
+
+	static int Sample(string[] samples, int index)
+	{
+		if (index >= samples.Length)
+		{
+			return 0;
+		}
+		string value = samples[index];
+		return value == "1" || value == "2" || value == "3" ? int.Parse(value, CultureInfo.InvariantCulture) : 0;
+	}
+
+	static int SampleSet(Dictionary<string, string> fields)
+	{
+		string value;
+		if (!fields.TryGetValue("[General]/SampleSet", out value))
+		{
+			return 1;
+		}
+		return value == "Normal" ? 1 : value == "Soft" ? 2 : value == "Drum" ? 3 : 1;
+	}
+
+	static string Meta(Dictionary<string, string> fields, string unicodeKey, string plainKey, string fallback)
+	{
+		string value;
+		if (!fields.TryGetValue("[Metadata]/" + unicodeKey, out value) || value.Length == 0)
+		{
+			fields.TryGetValue("[Metadata]/" + plainKey, out value);
+		}
+		return string.IsNullOrEmpty(value) ? fallback : Printable(value);
 	}
 
 	static string Hash(string path)
@@ -179,7 +401,20 @@ public sealed class ManiaCatalog
 
 	public ManiaEntry Find(string id)
 	{
-		return Entries.FirstOrDefault(x => x.Id == id);
+		ManiaEntry exact = Entries.FirstOrDefault(x => x.Id == id);
+		if (exact != null)
+		{
+			return exact;
+		}
+		// F7 sends a 1-based index into the mania_local rows in the same order as Entries,
+		// not the 24-hex id the PC workbench uses. A 24-digit id overflows int, so an exact
+		// match above always wins and the index can never hide a real chart.
+		if (int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out int index)
+			&& index >= 1 && index <= Entries.Count)
+		{
+			return Entries[index - 1];
+		}
+		return null;
 	}
 
 	public void Search(string query)
@@ -549,11 +784,13 @@ public sealed class ManiaCatalog
 		yield return "mania_serial=" + Serial.ToString(CultureInfo.InvariantCulture);
 		yield return "mania_pasted_text=" + Util.Clean(PastedText);
 		yield return "mania_paste_serial=" + PasteSerial.ToString(CultureInfo.InvariantCulture);
-		yield return "mania_local=" + Util.Clean(RunPhase);
 		foreach (ManiaEntry entry in Entries.Take(40))
 		{
-			yield return "mania_row=" + entry.Id + "\t" + Util.Clean(entry.Title) + "\t" + Util.Clean(entry.Artist)
-				+ "\t" + entry.Keys.ToString(CultureInfo.InvariantCulture) + "\t" + entry.Notes.ToString(CultureInfo.InvariantCulture);
+			// module3.lua: mania_local=<title>\t<artist>\t<difficulty>\t<keys>\t<notes>\t<longnotes>\t<audio 0/1>\t<24hex id>
+			yield return "mania_local=" + Util.Clean(entry.Title) + "\t" + Util.Clean(entry.Artist)
+				+ "\t" + Util.Clean(entry.Difficulty) + "\t" + entry.Keys.ToString(CultureInfo.InvariantCulture)
+				+ "\t" + entry.Notes.ToString(CultureInfo.InvariantCulture) + "\t" + entry.LongNotes.ToString(CultureInfo.InvariantCulture)
+				+ "\t" + entry.Audio.ToString(CultureInfo.InvariantCulture) + "\t" + entry.Id;
 		}
 		foreach (KeyValuePair<string, string> cover in _covers)
 		{
@@ -565,24 +802,242 @@ public sealed class ManiaCatalog
 		}
 	}
 
-	public void WriteRun(string phase, string entryId, int position, int keys, int pages, bool end, string folder)
+	/// <summary>module4.lua parses one positional line. A fresh serial on every publish makes
+	/// stale frames ignorable; the folder is a bare mania_session_&lt;hex&gt; basename under Root.</summary>
+	public void PublishRun()
 	{
-		RunPhase = phase;
-		Selected = entryId;
+		RunPhase = Session.Phase;
+		Session.Serial++;
+		string od = Session.Od.ToString("0.###", CultureInfo.InvariantCulture);
+		string line = Session.Request + " " + Session.Phase + " "
+			+ Session.Serial.ToString(CultureInfo.InvariantCulture) + " "
+			+ Session.Position.ToString(CultureInfo.InvariantCulture) + " "
+			+ Session.Keys.ToString(CultureInfo.InvariantCulture) + " "
+			+ Session.Pages.ToString(CultureInfo.InvariantCulture) + " "
+			+ Session.End.ToString(CultureInfo.InvariantCulture) + " "
+			+ Session.Folder + " " + od + "\n";
 		try
 		{
-			string text = "request=" + (entryId ?? "") + "\n"
-				+ "phase=" + phase + "\n"
-				+ "serial=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) + "\n"
-				+ "position=" + position.ToString(CultureInfo.InvariantCulture) + "\n"
-				+ "keys=" + keys.ToString(CultureInfo.InvariantCulture) + "\n"
-				+ "pages=" + pages.ToString(CultureInfo.InvariantCulture) + "\n"
-				+ "end=" + (end ? 1 : 0) + "\n"
-				+ "folder=" + (folder ?? "") + "\n";
-			Util.AtomicWrite(Path.Combine(Path.GetDirectoryName(_root), "ncm_mania_run.txt"), text);
+			Util.AtomicWrite(Path.Combine(RootPath, "ncm_mania_run.txt"), line);
 		}
 		catch
 		{
 		}
 	}
+
+	/// <summary>Upstream publishes a loading frame the moment F7 asks for a chart, before
+	/// submitting prepare_play to its pool. The mod can then keep the request alive while a
+	/// 128 MB archive is extracted off the state loop. The positional fields are the same as
+	/// a run frame with zero keys/pages/end and an empty folder.</summary>
+	public void PrepareLoading(string request, bool automatic, object token)
+	{
+		Session.Request = request;
+		Session.Phase = "loading";
+		Session.Position = -3001;
+		Session.Keys = 0;
+		Session.Pages = 0;
+		Session.End = 0;
+		Session.Folder = "";
+		Session.Media = "";
+		Session.Automatic = automatic;
+		Session.Token = token;
+		Session.Until = Now() + 8.0;
+		PublishRun();
+	}
+
+	/// <summary>Upstream prepare_play: validate the chart, extract its audio to track.&lt;ext&gt;,
+	/// split the note masks into 160-note pages and start with an empty hits file.</summary>
+	public bool Prepare(string id, string request, bool automatic, object token)
+	{
+		ManiaEntry entry = Find(id);
+		if (entry == null)
+		{
+			Notice = "请选择本地谱面";
+			return false;
+		}
+		if (!Regex.IsMatch(request ?? "", "^[0-9]{1,16}$") || entry.Audio == 0)
+		{
+			Notice = "谱面或音频无法读取";
+			return false;
+		}
+		try
+		{
+			using (ZipArchive archive = ZipFile.OpenRead(entry.File))
+			{
+				ZipArchiveEntry osu = archive.Entries.FirstOrDefault(x => x.FullName.EndsWith(".osu", StringComparison.OrdinalIgnoreCase));
+				if (osu == null)
+				{
+					Notice = "谱面或音频无法读取";
+					return false;
+				}
+				string text;
+				using (var reader = new StreamReader(osu.Open(), Encoding.UTF8))
+				{
+					text = reader.ReadToEnd();
+				}
+				ManiaChart chart = ParseChart(text, true, null, osu.FullName);
+				if (chart == null || chart.Notes.Count == 0 || chart.Notes.Count > 60000)
+				{
+					Notice = "谱面或音频无法读取";
+					return false;
+				}
+				string suffix = Path.GetExtension(chart.Audio).ToLowerInvariant();
+				if (suffix != ".mp3" && suffix != ".ogg" && suffix != ".wav" && suffix != ".flac"
+					&& suffix != ".m4a" && suffix != ".opus" && suffix != ".aac")
+				{
+					Notice = "谱面或音频无法读取";
+					return false;
+				}
+				string prefix = osu.FullName.Replace('\\', '/');
+				int slash = prefix.LastIndexOf('/');
+				prefix = slash < 0 ? "" : prefix.Substring(0, slash);
+				string wanted = ((prefix.Length > 0 ? prefix + "/" : "") + chart.Audio).ToLowerInvariant();
+				ZipArchiveEntry sound = archive.Entries.FirstOrDefault(x => !x.FullName.EndsWith("/", StringComparison.Ordinal)
+					&& x.FullName.Replace('\\', '/').ToLowerInvariant() == wanted);
+				if (sound == null || sound.Length <= 0 || sound.Length > MaxArchive)
+				{
+					Notice = "谱面或音频无法读取";
+					return false;
+				}
+				string folderName = "mania_session_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+				string folder = Path.Combine(RootPath, folderName);
+				Directory.CreateDirectory(folder);
+				try
+				{
+					string media = Path.Combine(folder, "track" + suffix);
+					using (Stream source = sound.Open())
+					using (Stream target = File.Create(media))
+					{
+						source.CopyTo(target, 128 * 1024);
+					}
+					for (int offset = 0; offset < chart.Notes.Count; offset += 160)
+					{
+						var page = new StringBuilder();
+						foreach (ManiaNote note in chart.Notes.Skip(offset).Take(160))
+						{
+							page.Append(note.Start.ToString(CultureInfo.InvariantCulture)).Append(',')
+								.Append(note.End.ToString(CultureInfo.InvariantCulture)).Append(',')
+								.Append(note.Lane.ToString(CultureInfo.InvariantCulture)).Append(',')
+								.Append(note.Hits.ToString(CultureInfo.InvariantCulture)).Append('\n');
+						}
+						File.WriteAllText(Path.Combine(folder, (offset / 160 + 1).ToString(CultureInfo.InvariantCulture) + ".txt"),
+							page.ToString(), Encoding.ASCII);
+					}
+					File.WriteAllText(Path.Combine(folder, "hits.txt"), "", Encoding.ASCII);
+
+					Session.Request = request;
+					Session.Phase = "ready";
+					Session.Position = -3001;
+					Session.Keys = chart.Keys;
+					Session.Pages = (chart.Notes.Count + 159) / 160;
+					Session.End = chart.Notes.Max(x => x.End);
+					Session.Od = chart.Od;
+					Session.Folder = folderName;
+					Session.Media = media;
+					Session.Automatic = automatic;
+					Session.Token = token;
+					Session.Until = Now() + 8.0;
+					Selected = id;
+					PublishRun();
+					Notice = automatic ? "自动演奏准备中" : "谱面准备中";
+					return true;
+				}
+				catch
+				{
+					try { Directory.Delete(folder, true); } catch { }
+					Notice = "谱面或音频无法读取";
+					return false;
+				}
+			}
+		}
+		catch
+		{
+			Notice = "谱面或音频无法读取";
+			return false;
+		}
+	}
+
+	public void SetPlaying(int position)
+	{
+		Session.Phase = "playing";
+		Session.Position = position;
+		Session.Until = Now() + 5.0;
+		PublishRun();
+	}
+
+	/// <summary>Live frames must not refresh the keep deadline: only the mod's keep command
+	/// proves the chart is still on screen.</summary>
+	public void PublishPosition(int position)
+	{
+		Session.Phase = "playing";
+		Session.Position = position;
+		PublishRun();
+	}
+
+	public void SetDone(int position)
+	{
+		Session.Phase = "done";
+		Session.Position = position;
+		PublishRun();
+	}
+
+	public void SetError()
+	{
+		Session.Phase = "error";
+		PublishRun();
+	}
+
+	public void Touch(double until)
+	{
+		Session.Until = until;
+	}
+
+	public bool IsDone() => Session.Phase == "done";
+
+	public bool Replay(string newRequest)
+	{
+		if (Session.Phase != "done" || !Regex.IsMatch(newRequest ?? "", "^[0-9]{1,16}$") || newRequest == Session.Request)
+		{
+			return false;
+		}
+		try
+		{
+			File.WriteAllText(Path.Combine(RootPath, Session.Folder, "hits.txt"), "", Encoding.ASCII);
+		}
+		catch
+		{
+			Session.Phase = "error";
+			PublishRun();
+			return false;
+		}
+		Session.Request = newRequest;
+		Session.Phase = "ready";
+		Session.Position = -3001;
+		Session.Until = Now() + 8.0;
+		PublishRun();
+		return true;
+	}
+
+	public void Leave()
+	{
+		Session.Phase = "";
+		Session.Folder = "";
+		Session.Media = "";
+		Session.Token = null;
+		Session.Position = -3001;
+		RunPhase = "";
+		try { File.Delete(Path.Combine(RootPath, "ncm_mania_run.txt")); } catch { }
+		try
+		{
+			foreach (string stale in Directory.GetDirectories(RootPath, "mania_session_*"))
+			{
+				try { Directory.Delete(stale, true); } catch { }
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	static double Now() => (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
 }

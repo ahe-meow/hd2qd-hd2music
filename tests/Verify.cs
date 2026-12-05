@@ -222,11 +222,29 @@ namespace Hd2Qd.HD2Music.Verify
             CheckAudioDevices(asm);
             CheckSpatial(asm);
             CheckMania(asm);
+            try { CheckManiaPlayChain(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania play chain check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaPcUi(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania PC UI check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckManiaOnline(asm); }
             catch (Exception e)
             {
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Mania online check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaFix1(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 1 fix check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             try { CheckFinalReviewFindings(asm); }
             catch (Exception e)
@@ -1891,18 +1909,30 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 step = "mania replay";
-                // Mania replay rewrites the run file from done to ready with a fresh request.
+                // Mania replay rewrites the one-line run file from done to ready with a fresh request.
                 object mania = Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true), root);
                 engineType.GetField("_mania", f).SetValue(engine, mania);
                 Type maniaType = mania.GetType();
-                maniaType.GetField("Selected").SetValue(mania, "123456789012345678901234");
+                object maniaSession = maniaType.GetField("Session").GetValue(mania);
+                Type maniaSessionType = maniaSession.GetType();
+                maniaSessionType.GetField("Request").SetValue(maniaSession, "123456789012345678901234");
+                maniaSessionType.GetField("Phase").SetValue(maniaSession, "done");
+                maniaSessionType.GetField("Folder").SetValue(maniaSession, "mania_session_abcd1234");
+                string hitsFolder = Path.Combine(root, "mania_session_abcd1234");
+                Directory.CreateDirectory(hitsFolder);
+                File.WriteAllText(Path.Combine(hitsFolder, "hits.txt"), "1,2\n");
                 string runPath = Path.Combine(root, "ncm_mania_run.txt");
-                File.WriteAllText(runPath, "request=123456789012345678901234\nphase=done\nkeys=4\n");
+                File.WriteAllText(runPath, "123456789012345678901234 done 7 2000 4 1 2000 mania_session_abcd1234 5\n");
                 command.Invoke(engine, new object[] { "mania replay 123456789012345678901234 42", 0.0 });
                 string replay = File.ReadAllText(runPath);
-                if (!replay.Contains("request=42") || !replay.Contains("phase=ready") || !replay.Contains("position=-3001"))
+                if (!replay.StartsWith("42 ready ", StringComparison.Ordinal) || !replay.Contains(" -3001 "))
                 {
                     Fail("mania replay did not reset the run to ready with the new request:\n" + replay);
+                    return;
+                }
+                if (File.ReadAllText(Path.Combine(hitsFolder, "hits.txt")).Length != 0)
+                {
+                    Fail("mania replay did not clear the hit registrations");
                     return;
                 }
                 step = "room title paste";
@@ -2274,15 +2304,7 @@ namespace Hd2Qd.HD2Music.Verify
             string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-" + Guid.NewGuid().ToString("N"));
             string charts = Path.Combine(root, "mania_beatmaps");
             Directory.CreateDirectory(charts);
-            string osu = "Title:Test Song\nArtist:Test Artist\nVersion:Insane\nCircleSize:4\n[HitObjects]\n1,2,3,4,5\n6,7,8,9,10\n";
-            using (var zip = System.IO.Compression.ZipFile.Open(Path.Combine(charts, "test.osz"), System.IO.Compression.ZipArchiveMode.Create))
-            {
-                var entry = zip.CreateEntry("test.osu");
-                using (var writer = new StreamWriter(entry.Open(), Encoding.UTF8))
-                {
-                    writer.Write(osu);
-                }
-            }
+            File.WriteAllBytes(Path.Combine(charts, "test.osz"), ManiaOsz("Test Song"));
             object instance = Activator.CreateInstance(catalog, root);
             catalog.GetMethod("Scan").Invoke(instance, null);
             var entries = (System.Collections.IList)catalog.GetField("Entries").GetValue(instance);
@@ -2293,8 +2315,10 @@ namespace Hd2Qd.HD2Music.Verify
             }
             object first = entries[0];
             Type entryType = first.GetType();
+            FieldInfo audioField = entryType.GetField("Audio");
             if ((string)entryType.GetField("Title").GetValue(first) != "Test Song"
-                || (int)entryType.GetField("Keys").GetValue(first) != 4)
+                || (int)entryType.GetField("Keys").GetValue(first) != 4
+                || audioField == null || (int)audioField.GetValue(first) != 1)
             {
                 Fail("Mania chart metadata is wrong");
                 return;
@@ -2304,13 +2328,23 @@ namespace Hd2Qd.HD2Music.Verify
             engineType.GetField("_mania", BindingFlags.Instance | BindingFlags.NonPublic)
                 .SetValue(engine, Activator.CreateInstance(catalog, root));
             string id = (string)entryType.GetField("Id").GetValue(first);
-            command.Invoke(engine, new object[] { "mania scan", 0.0 });
-            command.Invoke(engine, new object[] { "mania play " + id + " 0", 0.0 });
-            string run = Path.Combine(root, "ncm_mania_run.txt");
-            if (!File.Exists(run) || !File.ReadAllText(run).Contains("request=" + id))
+            FieldInfo post = engineType.GetField("ManiaPost", BindingFlags.Static | BindingFlags.NonPublic);
+            Action<Action> previousPost = post == null ? null : (Action<Action>)post.GetValue(null);
+            if (post != null) post.SetValue(null, (Action<Action>)(a => a()));
+            try
             {
-                Fail("mania play did not write ncm_mania_run.txt");
-                return;
+                command.Invoke(engine, new object[] { "mania scan", 0.0 });
+                command.Invoke(engine, new object[] { "mania play " + id + " 314159 0", 0.0 });
+                string run = Path.Combine(root, "ncm_mania_run.txt");
+                if (!File.Exists(run) || !File.ReadAllText(run).StartsWith("314159 ready ", StringComparison.Ordinal))
+                {
+                    Fail("mania play did not write the space-separated ncm_mania_run.txt");
+                    return;
+                }
+            }
+            finally
+            {
+                if (post != null) post.SetValue(null, previousPost);
             }
             try { Directory.Delete(root, true); } catch { }
             Pass("Mania local scan, metadata and run file work offline");
@@ -2318,7 +2352,9 @@ namespace Hd2Qd.HD2Music.Verify
 
         static byte[] ManiaOsz(string title)
         {
-            // A tiny but valid PNG background so the art command exercises the real texture path.
+            // A tiny but valid PNG background so the art command exercises the real texture path,
+            // plus a real Mode:3 chart with two notes (one hold) and an audio file so prepare_play
+            // can extract a track and split the notes into pages.
             const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
             using (var stream = new MemoryStream())
             {
@@ -2327,13 +2363,23 @@ namespace Hd2Qd.HD2Music.Verify
                     var entry = zip.CreateEntry("chart.osu");
                     using (var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false)))
                     {
-                        writer.Write("Title:" + title + "\nArtist:Artist\nVersion:Insane\nCircleSize:4\n[Events]\n0,0,\"bg.png\"\n[HitObjects]\n1,2,3,4,5\n6,7,8,9,10\n");
+                        writer.Write("osu file format v14\n\n[General]\nMode: 3\nAudioFilename: track.mp3\nSampleSet: Normal\n\n"
+                            + "[Metadata]\nTitle:" + title + "\nArtist:Artist\nVersion:Insane\n\n"
+                            + "[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\n"
+                            + "[Events]\n0,0,\"bg.png\"\n\n[TimingPoints]\n0,600,4,2,1,60,1,0\n\n"
+                            + "[HitObjects]\n1,192,1000,1,0,0:0:0:0:\n128,192,1500,129,0,2000:0:0:0:\n");
                     }
                     byte[] bytes = Convert.FromBase64String(png);
                     var background = zip.CreateEntry("bg.png");
                     using (var target = background.Open())
                     {
                         target.Write(bytes, 0, bytes.Length);
+                    }
+                    var audio = zip.CreateEntry("track.mp3");
+                    using (var target = audio.Open())
+                    {
+                        byte[] sound = Encoding.ASCII.GetBytes("ID3-fixture-audio");
+                        target.Write(sound, 0, sound.Length);
                     }
                 }
                 return stream.ToArray();
@@ -2344,6 +2390,217 @@ namespace Hd2Qd.HD2Music.Verify
         {
             var bytes = Encoding.UTF8.GetBytes(text);
             return string.Concat(bytes.Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
+        }
+
+        /// <summary>Task 1: the exact 1.3.9 F7 mania chain. The mod parses fixed-width,
+        /// positional formats; a key=value run file or a bogus mania_local row leaves F7
+        /// Mania dead even though the catalog scans. Everything here is offline.</summary>
+        static void CheckManiaPlayChain(Assembly asm)
+        {
+            Type catalog = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo stateRows = catalog.GetMethod("StateRows");
+            FieldInfo sessionField = catalog.GetField("Session");
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            if (catalog.GetMethod("Prepare") == null || catalog.GetMethod("PublishRun") == null
+                || catalog.GetMethod("Replay") == null || catalog.GetMethod("Leave") == null
+                || stateRows == null || sessionField == null || sessionType == null || command == null)
+            {
+                Fail("Task 1: Mania session protocol seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-chain-" + Guid.NewGuid().ToString("N"));
+            string charts = Path.Combine(root, "mania_beatmaps");
+            Directory.CreateDirectory(charts);
+            File.WriteAllBytes(Path.Combine(charts, "chain.osz"), ManiaOsz("Chain Song"));
+            object instance = Activator.CreateInstance(catalog, root);
+            catalog.GetMethod("Scan").Invoke(instance, null);
+            var entries = (System.Collections.IList)catalog.GetField("Entries").GetValue(instance);
+            if (entries.Count != 1)
+            {
+                Fail("Task 1: chain fixture was not scanned");
+                return;
+            }
+            string id = (string)entries[0].GetType().GetField("Id").GetValue(entries[0]);
+            string body = string.Join("\n", (IEnumerable<string>)stateRows.Invoke(instance, null));
+            var local = body.Split('\n').Where(x => x.StartsWith("mania_local=", StringComparison.Ordinal)).ToList();
+            if (local.Count != 1)
+            {
+                Fail("Task 1: mania_local must be exactly one row per local chart:\n" + body);
+                return;
+            }
+            string[] fields = local[0].Substring("mania_local=".Length).Split('\t');
+            if (fields.Length != 8 || fields[0] != "Chain Song" || fields[1] != "Artist" || fields[2] != "Insane"
+                || fields[3] != "4" || fields[4] != "2" || fields[5] != "1" || fields[6] != "1"
+                || !Regex.IsMatch(fields[7], "^[0-9a-f]{24}$"))
+            {
+                Fail("Task 1: mania_local must be <title>\\t<artist>\\t<difficulty>\\t<keys>\\t<notes>\\t<longnotes>\\t<audio>\\t<24hex id>: " + local[0]);
+                return;
+            }
+            if (body.Contains("mania_row="))
+            {
+                Fail("Task 1: legacy mania_row publication must be removed");
+                return;
+            }
+
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("_mania", f).SetValue(engine, instance);
+            FieldInfo audioStart = engineType.GetField("ManiaAudioStart", BindingFlags.Static | BindingFlags.NonPublic);
+            Func<string, object, double, bool> previousAudio = null;
+            if (audioStart != null)
+            {
+                previousAudio = (Func<string, object, double, bool>)audioStart.GetValue(null);
+                audioStart.SetValue(null, (Func<string, object, double, bool>)((media, token, duration) => true));
+            }
+            FieldInfo post = engineType.GetField("ManiaPost", BindingFlags.Static | BindingFlags.NonPublic);
+            Action<Action> previousPost = post == null ? null : (Action<Action>)post.GetValue(null);
+            if (post != null) post.SetValue(null, (Action<Action>)(a => a()));
+            try
+            {
+                command.Invoke(engine, new object[] { "mania play " + id + " 12345678901234 0", 0.0 });
+                object session = sessionField.GetValue(instance);
+                Func<string, object> value = name => sessionType.GetField(name).GetValue(session);
+                string folderName = (string)value("Folder");
+                if (!Regex.IsMatch(folderName ?? "", "^mania_session_[0-9a-f]+$"))
+                {
+                    Fail("Task 1: play did not create a mania_session_<hex> folder: " + folderName);
+                    return;
+                }
+                string folder = Path.Combine(root, folderName);
+                if (!File.Exists(Path.Combine(folder, "track.mp3")))
+                {
+                    Fail("Task 1: play did not extract track.<ext> from the .osz");
+                    return;
+                }
+                string[] pages = Directory.GetFiles(folder, "*.txt").Where(x => !x.EndsWith("hits.txt", StringComparison.Ordinal)).ToArray();
+                if (pages.Length < 1 || !Regex.IsMatch(File.ReadAllText(pages[0]), @"^[0-9]+,[0-9]+,[0-9]+,[0-9]+\n"))
+                {
+                    Fail("Task 1: play did not write start,end,lane,hits note pages");
+                    return;
+                }
+                if (File.ReadAllText(Path.Combine(folder, "hits.txt")).Length != 0)
+                {
+                    Fail("Task 1: play did not create an empty hits.txt");
+                    return;
+                }
+                string runPath = Path.Combine(root, "ncm_mania_run.txt");
+                string run = File.ReadAllText(runPath);
+                string[] runFields = run.TrimEnd('\n').Split(' ');
+                if (run.Count(c => c == '\n') != 1 || !run.EndsWith("\n", StringComparison.Ordinal)
+                    || runFields.Length != 9 || runFields[0] != "12345678901234" || runFields[1] != "ready"
+                    || !Regex.IsMatch(runFields[2], "^[0-9]+$") || runFields[3] != "-3001" || runFields[4] != "4"
+                    || runFields[5] != "1" || runFields[6] != "2000" || runFields[7] != folderName || runFields[8] != "8")
+                {
+                    Fail("Task 1: ncm_mania_run.txt must be <request> <phase> <serial> <position> <keys> <pages> <end> <folder> <od>: " + run);
+                    return;
+                }
+
+                command.Invoke(engine, new object[] { "mania ready", 0.0 });
+                if ((string)value("Phase") != "playing" || (int)value("Position") != -3000)
+                {
+                    Fail("Task 1: mania ready must switch to playing at position -3000");
+                    return;
+                }
+                object player = Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true),
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                object status = player.GetType().GetField("Status").GetValue(player);
+                status.GetType().GetField("Pos").SetValue(status, 1.5);
+                engineType.GetMethod("ManiaTick", f).Invoke(engine, null);
+                run = File.ReadAllText(runPath);
+                if (!run.StartsWith("12345678901234 playing ", StringComparison.Ordinal) || !run.Contains(" -1500 "))
+                {
+                    Fail("Task 1: playing state must publish the live position: " + run);
+                    return;
+                }
+
+                command.Invoke(engine, new object[] { "mania keep", 0.0 });
+                if ((double)value("Until") <= 0.0)
+                {
+                    Fail("Task 1: mania keep did not extend the session deadline");
+                    return;
+                }
+
+                catalog.GetMethod("SetDone").Invoke(instance, new object[] { 2000 });
+                File.WriteAllText(Path.Combine(folder, "hits.txt"), "1,2\n");
+                command.Invoke(engine, new object[] { "mania replay 12345678901234 999", 0.0 });
+                run = File.ReadAllText(runPath);
+                if (!run.StartsWith("999 ready ", StringComparison.Ordinal) || !run.Contains(" -3001 ")
+                    || File.ReadAllText(Path.Combine(folder, "hits.txt")).Length != 0)
+                {
+                    Fail("Task 1: replay must use a new request, clear hits and reset position -3001: " + run);
+                    return;
+                }
+
+                command.Invoke(engine, new object[] { "mania leave", 0.0 });
+                if (File.Exists(runPath))
+                {
+                    Fail("Task 1: mania leave must clear the run file");
+                    return;
+                }
+            }
+            finally
+            {
+                if (audioStart != null) audioStart.SetValue(null, previousAudio);
+                if (post != null) post.SetValue(null, previousPost);
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("Mania 1.3.9 chain: 8-field rows, note pages, space-separated run, ready/playing/keep/replay/leave");
+        }
+
+        /// <summary>Task 1 PC window: the catalog already offers search/more/download/art, but the
+        /// workbench must surface them and pick a difficulty/mode instead of hardcoding " 0".</summary>
+        static void CheckManiaPcUi(Assembly asm)
+        {
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            if (stateType.GetField("ManiaOnlineRows") == null || stateType.GetField("ManiaAuto") == null)
+            {
+                Fail("Task 1: UiState lacks ManiaOnlineRows or ManiaAuto");
+                return;
+            }
+            foreach (string key in new[] { "在线谱面", "更多结果", "下载", "演奏模式", "手动", "自动", "暂无结果", "重玩准备中" })
+            {
+                if (!WordsHas(key))
+                {
+                    Fail("Task 1: Mania UI label \"" + key + "\" is not bilingual");
+                    return;
+                }
+            }
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string viewPath = Path.Combine(root, "src", "PlayerView.cs");
+            if (!File.Exists(viewPath))
+            {
+                Fail("Task 1 PC UI: src/PlayerView.cs not found");
+                return;
+            }
+            string source = File.ReadAllText(viewPath);
+            foreach (string anchor in new[]
+            {
+                "_maniaOnlinePanel", "_maniaSearch", "mania search ", "mania paste", "mania download ", "mania more",
+                "ManiaOnlineRows", "演奏模式", "mania play "
+            })
+            {
+                if (!source.Contains(anchor))
+                {
+                    Fail("Task 1 PC UI: PlayerView.cs is missing \"" + anchor + "\"");
+                    return;
+                }
+            }
+            if (Regex.IsMatch(source, @"mania play "" \+ id \+ "" 0"))
+            {
+                Fail("Task 1 PC UI: the local chart button still hardcodes mania play <id> 0");
+                return;
+            }
+            Pass("Task 1 PC UI: online search/paste/download list and bilingual difficulty/mode selector present");
         }
 
         /// <summary>Task 2: the 1.3.9 F7 Mania page reads mania_result / mania_art / flags from
@@ -2542,6 +2799,138 @@ namespace Hd2Qd.HD2Music.Verify
                 fetchPage.SetValue(null, previousPage);
                 fetchOsz.SetValue(null, previousOsz);
                 try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 1 fix round 1. F7 sends a 1-based numeric chart index; prepare_play must
+        /// be posted off the state loop behind a loading frame; the mode label must stay a raw
+        /// bilingual key; and a helper-locked mirror must keep every repeated mania_result row.
+        /// Everything here is offline and driven through the mod's own command parser.</summary>
+        static void CheckManiaFix1(Assembly asm)
+        {
+            int before = _failed;
+            Type catalog = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            FieldInfo post = engineType.GetField("ManiaPost", sf);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-fix1-" + Guid.NewGuid().ToString("N"));
+            string charts = Path.Combine(root, "mania_beatmaps");
+            Directory.CreateDirectory(charts);
+            File.WriteAllBytes(Path.Combine(charts, "fix.osz"), ManiaOsz("Fix Song"));
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            object instance = Activator.CreateInstance(catalog, root);
+            catalog.GetMethod("Scan").Invoke(instance, null);
+            engineType.GetField("_mania", f).SetValue(engine, instance);
+            string runPath = Path.Combine(root, "ncm_mania_run.txt");
+            bool lockedBefore = (bool)engineType.GetField("_lockedOut", f).GetValue(engine);
+
+            // (1) F7 sends a 1-based numeric index, not a 24-hex id. Run inline when the seam
+            // exists so a ready frame is observable without a worker thread.
+            Action<Action> previous = null;
+            if (post != null)
+            {
+                previous = (Action<Action>)post.GetValue(null);
+                post.SetValue(null, (Action<Action>)(a => a()));
+            }
+            try
+            {
+                command.Invoke(engine, new object[] { "mania play 1 271828 0", 0.0 });
+                if (!File.Exists(runPath)
+                    || !File.ReadAllText(runPath).StartsWith("271828 ready ", StringComparison.Ordinal))
+                {
+                    Fail("Task 1 fix: numeric index 1 did not produce a ready run file: "
+                        + (File.Exists(runPath) ? File.ReadAllText(runPath) : "<no run file>"));
+                }
+            }
+            finally
+            {
+                if (post != null) post.SetValue(null, previous);
+            }
+
+            // (3) prepare_play must be posted off the state loop behind a loading frame.
+            if (post == null)
+            {
+                Fail("Task 1 fix: Engine.ManiaPost seam is missing; prepare can still block the state loop");
+            }
+            else
+            {
+                var posted = new List<Action>();
+                previous = (Action<Action>)post.GetValue(null);
+                post.SetValue(null, (Action<Action>)(a => posted.Add(a)));
+                try
+                {
+                    try { File.Delete(runPath); } catch { }
+                    command.Invoke(engine, new object[] { "mania play 1 314159 0", 0.0 });
+                    if (posted.Count != 1)
+                    {
+                        Fail("Task 1 fix: mania play must post prepare off the state loop, posted=" + posted.Count);
+                    }
+                    else if (!File.Exists(runPath)
+                        || !File.ReadAllText(runPath).StartsWith("314159 loading ", StringComparison.Ordinal))
+                    {
+                        Fail("Task 1 fix: mania play must publish a loading frame first: "
+                            + (File.Exists(runPath) ? File.ReadAllText(runPath) : "<no run file>"));
+                    }
+                    else
+                    {
+                        posted[0].Invoke();
+                        if (!File.ReadAllText(runPath).StartsWith("314159 ready ", StringComparison.Ordinal))
+                        {
+                            Fail("Task 1 fix: deferred prepare did not reach ready: " + File.ReadAllText(runPath));
+                        }
+                    }
+                }
+                finally
+                {
+                    post.SetValue(null, previous);
+                }
+            }
+
+            // (4) The helper mirror collapses repeated keys in HelperState(); read the lines.
+            engineType.GetField("_lockedOut", f).SetValue(engine, true);
+            File.WriteAllText(Path.Combine(root, "ncm_state.txt"), "state=playing\n"
+                + "mania_result=11\tOne\tA\tMap\nmania_result=22\tTwo\tB\tMap\nmania_result=33\tThree\tC\tMap\n");
+            object state = snapshot.Invoke(engine, null);
+            var rows = (System.Collections.IList)state.GetType().GetField("ManiaOnlineRows").GetValue(state);
+            if (rows == null || rows.Count != 3)
+            {
+                Fail("Task 1 fix: helper-locked mirror kept " + (rows == null ? "null" : rows.Count.ToString())
+                    + " mania_result rows, expected 3");
+            }
+            engineType.GetField("_lockedOut", f).SetValue(engine, lockedBefore);
+            try { Directory.Delete(root, true); } catch { }
+
+            // (2) A raw bilingual key per mode state and a raw tooltip key survive I18n.Apply.
+            foreach (string key in new[] { "演奏模式 · 手动", "演奏模式 · 自动" })
+            {
+                if (!WordsHas(key))
+                {
+                    Fail("Task 1 fix: mode label key \"" + key + "\" is not bilingual");
+                }
+            }
+            string viewRoot = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(viewRoot, "src", "PlayerView.cs")))
+            {
+                viewRoot = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(viewRoot, "src", "PlayerView.cs")) && Directory.GetParent(viewRoot) != null)
+                    viewRoot = Directory.GetParent(viewRoot).FullName;
+            }
+            string source = File.ReadAllText(Path.Combine(viewRoot, "src", "PlayerView.cs"));
+            if (source.Contains("I18n.Text(\"演奏模式\") + \" · \""))
+            {
+                Fail("Task 1 fix: the mode button still composes an untranslatable key at runtime");
+            }
+            if (!source.Contains("TinyButton(\"下载\", \"下载\""))
+            {
+                Fail("Task 1 fix: the download tooltip must pass the raw key \"下载\"");
+            }
+            if (_failed == before)
+            {
+                Pass("Task 1 fix: numeric F7 index, loading frame, off-loop prepare, re-translatable mode label and full online mirror");
             }
         }
 

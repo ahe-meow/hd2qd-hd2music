@@ -2857,11 +2857,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	// --- mania charts ----------------------------------------------------------------------
 
+	/// <summary>Offline seam for the mania audio start. Verify injects an acknowledgement so
+	/// the run state can be driven without a decoder; production plays the extracted track.</summary>
+	internal static Func<string, object, double, bool> ManiaAudioStart = null;
+
+	/// <summary>Verify seam: capture mania work instead of scheduling it, so a test can prove
+	/// a 128 MB prepare_play is never run on Player.Tick's state loop.</summary>
+	internal static Action<Action> ManiaPost = null;
+
 	/// <summary>Network work must not block the state loop: Player.Tick lives there. Verify
 	/// installs offline transports on ManiaCatalog, and those assertions need to be synchronous,
 	/// so injected transports run inline while the real ones go to the command worker.</summary>
 	void ManiaWork(Action action)
 	{
+		if (ManiaPost != null)
+		{
+			ManiaPost(action);
+			return;
+		}
 		if (ManiaCatalog.FetchPage != null && ManiaCatalog.FetchOsz != null)
 		{
 			action();
@@ -2872,29 +2885,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	bool IsManiaRunDone()
-	{
-		try
-		{
-			string path = Path.Combine(Root, "ncm_mania_run.txt");
-			if (!File.Exists(path))
-			{
-				return false;
-			}
-			foreach (string line in File.ReadAllLines(path))
-			{
-				if (line.StartsWith("phase=", StringComparison.Ordinal))
-				{
-					return line.Substring(6).Trim() == "done";
-				}
-			}
-		}
-		catch
-		{
-		}
-		return false;
-	}
-
+	/// <summary>The mod sends its next-frame intent through ncm_cmd_*; keep is a deadline
+	/// refresh, not a phase change, and leave tears the session down. Never publish a second
+	/// copy of the run state: ManiaCatalog.Session is the only writer.</summary>
 	void ManiaCommand(string text)
 	{
 		if (_lockedOut || _mania == null)
@@ -2968,52 +2961,114 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			break;
 		case "play":
 			{
+				// The mod sends <1-based index> <numeric request> [0|1]; the request is the
+				// mod's generation token and is echoed in every run frame until replay.
 				string[] parts = arg.Split(' ');
-				ManiaEntry entry = parts.Length > 0 ? _mania.Find(parts[0]) : null;
-				if (entry == null)
-				{
-					_mania.Notice = "请选择本地谱面";
-					break;
-				}
-				bool auto = parts.Length > 1 && parts[parts.Length - 1] == "1";
-				_mania.WriteRun(auto ? "auto" : "play", entry.Id, 0, entry.Keys, 1, false, _mania.Folder);
-				_mania.Notice = auto ? "自动演奏准备中" : "谱面准备中";
+				string id = parts.Length > 0 ? parts[0] : "";
+				string request = parts.Length > 1 ? parts[1] : "";
+				bool auto = parts.Length > 2 && parts[2] == "1";
+				object token = Player == null ? null : Player.GameWatch.Token;
+				// Publish loading before handing the archive to the command worker, exactly as
+				// upstream does; the extraction must never stall Player.Tick for up to 128 MB.
+				_mania.PrepareLoading(request, auto, token);
+				ManiaWork(() => _mania.Prepare(id, request, auto, token));
 			}
 			break;
 		case "replay":
 			{
 				string[] parts = arg.Split(' ');
-				if (parts.Length == 2 && parts[0] == _mania.Selected && Regex.IsMatch(parts[1], "^[0-9]{1,16}$")
-					&& IsManiaRunDone())
+				if (parts.Length == 2 && _mania.IsDone() && parts[0] == _mania.Session.Request
+					&& _mania.Replay(parts[1]))
 				{
-					string folder = _mania.Folder;
-					try
-					{
-						Directory.CreateDirectory(folder);
-						File.WriteAllText(Path.Combine(folder, "hits.txt"), "");
-					}
-					catch
-					{
-						_mania.Notice = "无法重置谱面判定";
-						break;
-					}
-					_mania.WriteRun("ready", parts[1], -3001, 4, 1, false, folder);
 					_mania.Notice = "重玩准备中";
 				}
 			}
 			break;
 		case "ready":
-			_mania.WriteRun("ready", _mania.Selected, 0, 4, 1, false, _mania.Folder);
+			if (_mania.Session.Phase == "ready")
+			{
+				string media = _mania.Session.Media;
+				double duration = _mania.Session.End / 1000.0;
+				object token = _mania.Session.Token;
+				bool started;
+				if (ManiaAudioStart != null)
+				{
+					started = ManiaAudioStart(media, token, duration);
+				}
+				else if (Player == null || token == null)
+				{
+					started = false;
+				}
+				else
+				{
+					try
+					{
+						Player.Stop();
+						started = Player.Start(media, token, 0.0, false, duration);
+					}
+					catch
+					{
+						started = false;
+					}
+				}
+				if (started)
+				{
+					_mania.SetPlaying(-3000);
+				}
+				else
+				{
+					_mania.SetError();
+					_mania.Notice = "谱面或音频无法读取";
+				}
+			}
 			break;
 		case "keep":
-			_mania.WriteRun("keep", _mania.Selected, 0, 4, 1, false, _mania.Folder);
+			_mania.Touch(Now() + 5.0);
 			break;
 		case "leave":
-			_mania.WriteRun("leave", _mania.Selected, 0, 4, 1, true, _mania.Folder);
+			_mania.Leave();
 			_mania.Notice = "已离开谱面";
 			break;
 		}
 		NotebookBump();
+	}
+
+	/// <summary>The mod keeps a mania session alive with keep frames and reads the live
+	/// position from the run file. Own that update here so the ordinary queue's end-of-track
+	/// handler never advances a song while a chart is being played.</summary>
+	void ManiaTick()
+	{
+		if (_mania == null || Player == null || string.IsNullOrEmpty(_mania.Session.Phase))
+		{
+			return;
+		}
+		if (_mania.Session.Phase == "playing")
+		{
+			int? result = Player.Result();
+			if (result.HasValue)
+			{
+				int ended = (int)Math.Round(Player.EndedPosition * 1000.0) - 3000;
+				if (result.Value != 0)
+				{
+					_mania.SetError();
+				}
+				else
+				{
+					_mania.SetDone(Math.Max(ended, _mania.Session.End));
+				}
+				return;
+			}
+			int position = (int)Math.Round(Player.Status.Pos * 1000.0) - 3000;
+			if (position >= -3000)
+			{
+				_mania.PublishPosition(position);
+			}
+		}
+		if (_mania.Session.Until > 0 && Now() > _mania.Session.Until)
+		{
+			_mania.Leave();
+			_mania.Notice = "已离开谱面";
+		}
 	}
 
 	Dictionary<string, string> HelperState()
@@ -3030,6 +3085,29 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (at > 0)
 			{
 				values[line.Substring(0, at)] = line.Substring(at + 1).Trim();
+			}
+		}
+		return values;
+	}
+
+	/// <summary>HelperState() indexes by key and keeps only the last line, which is fine for
+	/// scalars but drops every repeated row. The online F7 page is a list of mania_result= lines,
+	/// so read those straight from the state file when the helper owns playback.</summary>
+	List<string> HelperLines(string key)
+	{
+		var values = new List<string>();
+		string prefix = key + "=";
+		string text = Util.ReadText(Path.Combine(Root, "ncm_state.txt"));
+		if (string.IsNullOrEmpty(text))
+		{
+			return values;
+		}
+		foreach (string line in text.Split('\n'))
+		{
+			string trimmed = line.Trim();
+			if (trimmed.StartsWith(prefix, StringComparison.Ordinal))
+			{
+				values.Add(trimmed.Substring(prefix.Length).Trim());
 			}
 		}
 		return values;
@@ -3192,6 +3270,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		obj.ManiaQuery = Value(state, "mania_pasted_text");
 		obj.ManiaRun = Value(state, "mania_local");
 		obj.ManiaRows = new List<string>();
+		obj.ManiaOnlineRows = HelperLines("mania_result");
 		MirrorRoom(obj);
 	}
 
@@ -3406,6 +3485,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			Player.Tick();
 		}
+		ManiaTick();
 		MixTick();
 		PollLogin();
 		// FM refills only when the queue is exhausted. Trying to top up early changed the
@@ -3813,8 +3893,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				obj.ManiaNotice = _mania.Notice;
 				obj.ManiaQuery = _mania.Query;
 				obj.ManiaRun = _mania.RunPhase;
+			obj.ManiaOnlineRows = _mania.OnlineResults.Take(40)
+				.Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist + "\t" + x.Creator).ToList();
+			obj.ManiaAuto = _mania.Session.Automatic;
 				obj.ManiaRows = _mania.Visible().Take(20)
-					.Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist + "\t" + x.Keys + "K\t" + x.Notes).ToList();
+					.Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist + "\t" + x.Difficulty
+					+ "\t" + x.Keys + "K\t" + x.Notes).ToList();
 			}
 			LyricLines(num + _lyricOffset / 1000.0, out var previous, out var current, out var next, out var prefix, out var index, out var translation);
 			obj.PreviousLyric = previous;
