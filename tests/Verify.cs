@@ -129,6 +129,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPlaylistBrowse(asm);
             CheckDataHub(asm);
             Check139HandshakePayload(asm);
+            Check140HandshakePayload(asm);
             CheckFfmpeg(asm);
             CheckEnvProxy(asm);
             CheckFfmpegProxy(asm);
@@ -768,7 +769,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("no payload pins the unlock header the helper writes into data.dat");
                 return;
             }
-            foreach (string expected in new[] { "1.2.6", "1.2.7", "1.2.9", "1.3.0", "1.3.5", "1.3.7" })
+            foreach (string expected in new[] { "1.2.6", "1.2.7", "1.2.9", "1.3.0", "1.3.5", "1.3.7", "1.3.9", "1.4.0" })
             {
                 if (!versions.Contains(expected))
                 {
@@ -989,7 +990,7 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(fixture137, true); } catch { }
             }
-            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, six shipping versions labelled, imported unlocks restorable, delivered only when the helper is absent, and counted as liveness until the mod beats back");
+            Pass("Data Hub handshake wired: " + sizes + " byte payloads pinned by session, eight shipping versions labelled, imported unlocks restorable, delivered only when the helper is absent, and counted as liveness until the mod beats back");
         }
 
         /// <summary>1.3.9 ships a new session and a new unlock header. Without a pinned row the
@@ -1124,6 +1125,134 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("1.3.9 handshake pinned by session, size, digest and unlock header, delivered from cache with the header rewritten");
+        }
+
+        /// <summary>1.4.0 swaps the whole body again (299 444 bytes) and its shell now ships
+        /// eight readable modules delivered frame by frame. The delivery side only moves bytes,
+        /// so the row alone decides whether a deployed 1.4.0 pack ever gets a reply.</summary>
+        static void Check140HandshakePayload(Assembly asm)
+        {
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Array rows = hub.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array;
+            if (rows == null)
+            {
+                Fail("DataHub.Known is missing");
+                return;
+            }
+            const string session = "15116804c3fe493b73ce96db";
+            object row = null;
+            foreach (object candidate in rows)
+            {
+                if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), session))
+                {
+                    row = candidate;
+                    break;
+                }
+            }
+            if (row == null)
+            {
+                Fail("DataHub does not pin the 1.4.0 handshake payload");
+                return;
+            }
+            Type payload = row.GetType();
+            string version = (string)payload.GetField("Version").GetValue(row);
+            long size = (long)payload.GetField("Size").GetValue(row);
+            string digest = (string)payload.GetField("Digest").GetValue(row);
+            byte[] unlock = payload.GetField("Unlock").GetValue(row) as byte[];
+            string unlocked = (string)payload.GetField("UnlockedDigest").GetValue(row);
+            Func<byte[], string> hex = bytes => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+            if (version != "1.4.0" || size != 299444L
+                || !Same(digest, "64c9df9b9998816fb77b8ef91ffe7ff2fc29105cd74c7bf0191f40c12c3bb09e")
+                || unlock == null || unlock.Length != 32
+                || !Same(hex(unlock), "4fd4e9a53a99f086770684a5980958d52b19243e2f01dae5feaf52dc4e4c1e66")
+                || !Same(unlocked, "92a749461dcc37ea2d3f5530f186c4d8c695194d9c8442d5a9d24816df168ab5"))
+            {
+                Fail("DataHub's 1.4.0 payload row does not match the verified constants");
+                return;
+            }
+            int older = 0;
+            foreach (object candidate in rows)
+            {
+                string v = (string)candidate.GetType().GetField("Version")?.GetValue(candidate);
+                if (v == "1.2.6" || v == "1.2.7" || v == "1.2.9" || v == "1.3.0" || v == "1.3.5" || v == "1.3.7" || v == "1.3.9")
+                {
+                    older++;
+                }
+            }
+            if (older != 7)
+            {
+                Fail("pinning 1.4.0 dropped an older payload row");
+                return;
+            }
+            FieldInfo digestField = payload.GetField("Digest");
+            FieldInfo unlockedField = payload.GetField("UnlockedDigest");
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-verify-140-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    byte[] stream = new byte[size];
+                    for (int i = 0; i < stream.Length; i++)
+                    {
+                        stream[i] = (byte)(i * 37 + 11);
+                    }
+                    digestField.SetValue(row, hex(sha.ComputeHash(stream)));
+                    byte[] unlockedStream = (byte[])stream.Clone();
+                    Buffer.BlockCopy(unlock, 0, unlockedStream, 8, unlock.Length);
+                    unlockedField.SetValue(row, hex(sha.ComputeHash(unlockedStream)));
+                    File.WriteAllBytes(Path.Combine(root, "hd2_music_stream.bin"), stream);
+                }
+                string request = session + ":" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + ":table: 0x1\n";
+                File.WriteAllText(Path.Combine(root, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object live = hub.GetConstructor(new[] { typeof(string), typeof(Func<int>) })
+                    .Invoke(new object[] { root, (Func<int>)(() => 0) });
+                hub.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance).Invoke(live, null);
+                string data = Path.Combine(root, "hd2_music_data.dat");
+                if (!File.Exists(data))
+                {
+                    Fail("1.4.0 handshake produced no data.dat");
+                    return;
+                }
+                byte[] delivered = File.ReadAllBytes(data);
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    if (delivered.Length != size
+                        || !Same(hex(sha.ComputeHash(delivered)), (string)unlockedField.GetValue(row)))
+                    {
+                        Fail("1.4.0 data.dat was not the stream with its unlock header rewritten");
+                        return;
+                    }
+                }
+                for (int i = 0; i < unlock.Length; i++)
+                {
+                    if (delivered[8 + i] != unlock[i])
+                    {
+                        Fail("1.4.0 unlock header was not written at offset 8");
+                        return;
+                    }
+                }
+                if (File.ReadAllText(Path.Combine(root, "hd2_music_ready.dat"), Encoding.ASCII) != request
+                    || (string)hub.GetProperty("ModVersion").GetValue(live) != "1.4.0"
+                    || !(bool)hub.GetProperty("Handshaked").GetValue(live))
+                {
+                    Fail("1.4.0 handshake did not echo, label or mark itself as handed over");
+                    return;
+                }
+            }
+            finally
+            {
+                digestField.SetValue(row, digest);
+                unlockedField.SetValue(row, unlocked);
+                try
+                {
+                    Directory.Delete(root, true);
+                }
+                catch
+                {
+                }
+            }
+            Pass("1.4.0 handshake pinned by session, size, digest and unlock header, delivered from cache with the header rewritten");
         }
 
         static object engineOf(Assembly asm)
