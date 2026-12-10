@@ -48,8 +48,8 @@ public struct SpatialPose
 		if (parts.Length >= 10)
 		{
 			pose.Reflection = true;
-			pose.ReflectionDelay = Float(parts[7]);
-			pose.ReflectionLevel = Float(parts[8]);
+			pose.ReflectionDelay = Float(parts[8]);
+			pose.ReflectionLevel = Float(parts[9]);
 		}
 		return pose;
 	}
@@ -108,12 +108,14 @@ public sealed class SpatialProcessor
 		byte[] result = new byte[pcm.Length];
 		// The reflection is the input from pose.ReflectionDelay seconds ago. Reading the ring at
 		// the write cursor (what this used to do) always returned the oldest sample, so every
-		// reflection came back a fixed half second late: a slapback echo, not a room.
-		bool reflect = pose.Reflection && _delay.Length >= 4;
+		// reflection came back a fixed half second late: a slapback echo, not a room. A zero
+		// delay is no reflection at all: reading at the cursor would echo one ring length back
+		// once the ring wrapped, so it must stay silent instead.
+		int delayFrames = (int)Math.Round(pose.ReflectionDelay * (double)SampleRate);
+		bool reflect = pose.Reflection && delayFrames > 0 && _delay.Length >= 4;
 		int delayBytes = 0;
 		if (reflect)
 		{
-			int delayFrames = (int)Math.Round(pose.ReflectionDelay * (double)SampleRate);
 			int maxFrames = _delay.Length / 4 - 1;
 			delayBytes = Math.Max(0, Math.Min(maxFrames, delayFrames)) * 4;
 		}

@@ -413,6 +413,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPcWorkbenchQueueRadioTogether(asm);
             CheckPcWorkbenchRecommendedTracks(asm);
             BuildWindows(asm);
+            try { CheckLoginWindowI18n(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("login window i18n check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -3315,6 +3321,27 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("a fresh spatial pose was not parsed");
                 return;
             }
+            // The documented text is "epoch flag x y z ex ey ez delay level": delay and level
+            // are fields 8 and 9, not 7 and 8 (ez and delay). ReadPose must carry them through.
+            string posePath = Path.Combine(Path.GetTempPath(), "verify-pose-" + Guid.NewGuid().ToString("N") + ".txt");
+            try
+            {
+                File.WriteAllText(posePath, now + " 1 2 0 0 0 0 0 0.1 0.2");
+                MethodInfo readPose = processor.GetMethod("ReadPose", BindingFlags.Public | BindingFlags.Static);
+                object read = readPose.Invoke(null, new object[] { posePath, now });
+                float delay = (float)pose.GetField("ReflectionDelay").GetValue(read);
+                float level = (float)pose.GetField("ReflectionLevel").GetValue(read);
+                if (Math.Abs(delay - 0.1f) > 0.01f || Math.Abs(level - 0.2f) > 0.01f)
+                {
+                    Fail("spatial pose: ReadPose gave delay=" + delay + " level=" + level
+                        + ", expected 0.1/0.2 from fields 8 and 9");
+                    return;
+                }
+            }
+            finally
+            {
+                try { File.Delete(posePath); } catch { }
+            }
             object stale = parse.Invoke(null, new object[] { (now - 10) + " 1 2 0 0", now });
             if ((bool)pose.GetField("Valid").GetValue(stale))
             {
@@ -3489,6 +3516,28 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     Fail("spatial reflection: a zero delay echoed frame " + i
                         + " out of the unwritten ring instead of staying silent");
+                    return;
+                }
+            }
+            // A zero delay reads at the write cursor. A short buffer cannot expose that: the
+            // cursor is still silent. Feed one full ring (22050 frames) plus more and the cursor
+            // returns the impulse from one ring ago as a fixed 0.5 s slapback echo.
+            const int longFrames = 23000;
+            object longZero = Activator.CreateInstance(processorType);
+            processorType.GetField("Enabled").SetValue(longZero, true);
+            object zeroPose = makePose(0f, 0.5f);
+            if (setPoseMethod != null) setPoseMethod.Invoke(longZero, new[] { zeroPose });
+            else poseField.SetValue(longZero, zeroPose);
+            var sparse = new byte[longFrames * 4];
+            sparse[0] = 0x10; sparse[1] = 0x27;   // L = 10000 impulse at frame 0
+            sparse[2] = 0x10; sparse[3] = 0x27;   // R = 10000
+            byte[] longOut = (byte[])apply.Invoke(longZero, new object[] { sparse });
+            for (int i = 1; i < longFrames; i++)
+            {
+                if (read(longOut, i * 4) != 0 || read(longOut, i * 4 + 2) != 0)
+                {
+                    Fail("spatial reflection: a zero delay echoed frame " + i
+                        + " after the ring wrapped, instead of staying silent");
                     return;
                 }
             }
@@ -9675,13 +9724,17 @@ namespace Hd2Qd.HD2Music.Verify
                 .Invoke(validator, new object[] { text, room, at }));
         }
 
-        /// <summary>The fake ntfy stream: one malformed line, one open, one valid message, then it
-        /// blocks until the check is done and reports a transport end.</summary>
+        /// <summary>The fake ntfy stream: two malformed lines (one bad JSON, one valid JSON that
+        /// is not an envelope), one open, one valid message, then it blocks until the check is
+        /// done and reports a transport end.</summary>
         static void FeedSource(string url, string since, Action<string> line)
         {
             if (Interlocked.Exchange(ref _feedFed, 1) == 0)
             {
                 line("{ this is not json at all");
+                // Valid JSON but no event/time keys: the raw envelope["event"] indexer used to
+                // throw here, so the valid packet behind this line was never delivered.
+                line("{\"no\":\"event or time here\"}");
                 line("{\"event\":\"open\"}");
                 string escaped = _feedPacket.Replace("\\", "\\\\").Replace("\"", "\\\"");
                 line("{\"event\":\"message\",\"message\":\"" + escaped + "\",\"time\":"
@@ -9691,9 +9744,9 @@ namespace Hd2Qd.HD2Music.Verify
             throw new IOException("verify feed end");
         }
 
-        /// <summary>One malformed ntfy line threw out of the stream callback, so the feed counted
-        /// it as a transport failure: Ready cleared, backoff doubled, and the valid packet behind
-        /// it in the same batch was never read.</summary>
+        /// <summary>A malformed ntfy line (bad JSON, or a JSON object with no event/time) threw out
+        /// of the stream callback, so the feed counted it as a transport failure: Ready cleared,
+        /// backoff doubled, and the valid packet behind it in the same batch was never read.</summary>
         static void CheckRoomFeedSkipsMalformedLine(Assembly asm)
         {
             Type feedType = asm.GetType("Hd2Qd.HD2Music.RoomFeed", true);
@@ -9740,19 +9793,19 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 if (events == null || events.Length != 1)
                 {
-                    Fail("room feed: a batch with one malformed line and one valid packet delivered "
+                    Fail("room feed: a batch with two malformed lines and one valid packet delivered "
                         + (events == null ? 0 : events.Length) + " packets, expected 1");
                     return;
                 }
                 if (!(bool)feedType.GetProperty("Ready").GetValue(feed))
                 {
-                    Fail("room feed: one malformed line cleared Ready as if the relay had failed");
+                    Fail("room feed: a malformed line cleared Ready as if the relay had failed");
                     return;
                 }
                 long quiet = (long)feedType.GetProperty("QuietUntil").GetValue(feed);
                 if (quiet != 0L)
                 {
-                    Fail("room feed: one malformed line armed a " + quiet + " backoff window");
+                    Fail("room feed: a malformed line armed a " + quiet + " backoff window");
                     return;
                 }
             }
@@ -9766,7 +9819,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Thread.Sleep(100);
                 source.SetValue(null, previous);
             }
-            Pass("room feed skips one malformed line, keeps the batch and does not back off");
+            Pass("room feed skips bad JSON and a key-less JSON envelope, keeps the batch and does not back off");
         }
 
         static void CheckNoGameGate(Assembly asm)
@@ -12468,6 +12521,87 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("PC workbench radio: repeated channel clicks coalesce into one program request");
+        }
+
+        /// <summary>LoginWindow.Update calls I18n.Apply(this) first, then reassigns the
+        /// verification button and the status strings. A raw Chinese literal in those assignments
+        /// shows Chinese in English mode and the next 500 ms tick overwrites the translation again.
+        /// Drive Update in English mode and compare every assigned surface to Words.Get("en", key).</summary>
+        static void CheckLoginWindowI18n(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type loginType = asm.GetType("Hd2Qd.HD2Music.LoginWindow", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words", true);
+            // Set the private mode field, not the public setter: the setter persists to the
+            // user's language file, which a verify run must not touch.
+            FieldInfo modeField = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo get = words.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo update = loginType.GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo buttonField = loginType.GetField("_openWebsiteButton", nf);
+            FieldInfo statusField = loginType.GetField("_status", nf);
+            FieldInfo cookieField = loginType.GetField("_cookieStatus", nf);
+            FieldInfo smsField = loginType.GetField("_smsStatus", nf);
+            if (modeField == null || get == null || update == null || buttonField == null
+                || statusField == null || cookieField == null || smsField == null)
+            {
+                Fail("login i18n: Update, its status surfaces, I18n._mode or Words.Get is missing");
+                return;
+            }
+
+            object engine = engineOf(asm);
+            engineType.GetField("_qrResult", nf).SetValue(engine, "verification");
+            engineType.GetField("_notice", nf).SetValue(engine, "正在获取二维码…");
+            engineType.GetField("_cookieNotice", nf).SetValue(engine, "扫码登录成功，歌单已更新");
+            engineType.GetField("_smsNotice", nf).SetValue(engine, "短信登录成功");
+            object login = Activator.CreateInstance(loginType, engine);
+
+            Func<string, string, bool> translated = (actual, key) =>
+                string.Equals(actual, (string)get.Invoke(null, new object[] { "en", key }), StringComparison.Ordinal);
+            string saved = (string)modeField.GetValue(null);
+            try
+            {
+                modeField.SetValue(null, "en");
+                update.Invoke(login, null);
+                var button = (Button)buttonField.GetValue(login);
+                var status = (TextBlock)statusField.GetValue(login);
+                var cookie = (TextBlock)cookieField.GetValue(login);
+                var sms = (TextBlock)smsField.GetValue(login);
+                if (!translated(button.Content as string, "打开官网 · 完成安全验证"))
+                {
+                    Fail("login i18n: the verification button showed \"" + (button.Content as string)
+                        + "\" in English mode");
+                    return;
+                }
+                if (!translated(status.Text, "正在获取二维码…"))
+                {
+                    Fail("login i18n: the QR status showed \"" + status.Text + "\" in English mode");
+                    return;
+                }
+                if (!translated(cookie.Text, "扫码登录成功，歌单已更新"))
+                {
+                    Fail("login i18n: the cookie status showed \"" + cookie.Text + "\" in English mode");
+                    return;
+                }
+                if (!translated(sms.Text, "短信登录成功"))
+                {
+                    Fail("login i18n: the sms status showed \"" + sms.Text + "\" in English mode");
+                    return;
+                }
+                engineType.GetField("_qrResult", nf).SetValue(engine, "success");
+                update.Invoke(login, null);
+                if (!translated(status.Text, "登录成功，正在返回播放器…"))
+                {
+                    Fail("login i18n: the sign-in status showed \"" + status.Text + "\" in English mode");
+                    return;
+                }
+            }
+            finally
+            {
+                modeField.SetValue(null, saved);
+            }
+            Pass("login window: verification button and every status string follow English mode");
         }
 
         static void BuildWindows(Assembly asm)

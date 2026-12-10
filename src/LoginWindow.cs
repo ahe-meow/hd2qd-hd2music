@@ -463,10 +463,10 @@ namespace Hd2Qd.HD2Music
                 ? "登录成功"
                 : (string.IsNullOrEmpty(state.Notice) ? "正在获取二维码…" : state.Notice));
             bool verify = state.QrResult == "verification";
-            _openWebsiteButton.Content = verify ? "打开官网 · 完成安全验证" : "在浏览器登录 music.163.com";
+            _openWebsiteButton.Content = I18n.Text(verify ? "打开官网 · 完成安全验证" : "在浏览器登录 music.163.com");
             _openWebsiteButton.Foreground = verify ? Theme.Yellow : Theme.Muted;
-            _cookieStatus.Text = _engine.CookieNotice;
-            _smsStatus.Text = state.SmsNotice;
+            _cookieStatus.Text = I18n.Text(_engine.CookieNotice);
+            _smsStatus.Text = I18n.Text(state.SmsNotice);
             if (state.QrMatrix != _matrix)
             {
                 _matrix = state.QrMatrix;
@@ -475,7 +475,7 @@ namespace Hd2Qd.HD2Music
             if (state.QrResult == "success" && !_closing)
             {
                 _closing = true;
-                _status.Text = "登录成功，正在返回播放器…";
+                _status.Text = I18n.Text("登录成功，正在返回播放器…");
                 _closeTimer.Start();
             }
         }

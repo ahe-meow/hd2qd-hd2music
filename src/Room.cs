@@ -96,55 +96,50 @@ internal sealed class RoomFeed : IDisposable
 				{
 					// One malformed relay line is not a transport failure: skipping it keeps the
 					// valid packets behind it in the same batch and leaves Ready/backoff alone.
-					Dictionary<string, object> envelope;
+					// The topic is public, so any JSON object can arrive here, including one with
+					// no event/time or with values of the wrong type. Contain all of that to this
+					// line instead of letting it throw out to the backoff handler.
 					try
 					{
-						envelope = RoomJson.Parse(line);
-					}
-					catch
-					{
-						return;
-					}
-					if (envelope == null)
-					{
-						return;
-					}
-					string kind = RoomJson.Str(envelope["event"]);
-					if (kind == "open" || kind == "keepalive" || kind == "message")
-					{
-						_ready = true;
-						_backoff = 6000;
-					}
-					if (kind != "message" || !envelope.TryGetValue("message", out object body) || !(body is string text))
-					{
-						return;
-					}
-					long at = Wall();
-					RoomPacket packet;
-					try
-					{
-						packet = _accept(text, at);
-					}
-					catch
-					{
-						return;
-					}
-					if (packet == null)
-					{
-						return;
-					}
-					long relayTime = RoomJson.Long(envelope["time"]);
-					if (relayTime >= at - 270000 && relayTime <= at + 4000)
-					{
-						_cursor = Math.Max(_cursor, relayTime);
-					}
-					lock (_gate)
-					{
-						_events.Enqueue(packet);
-						while (_events.Count > 128)
+						Dictionary<string, object> envelope = RoomJson.Parse(line);
+						if (envelope == null)
 						{
-							_events.Dequeue();
+							return;
 						}
+						string kind = RoomJson.Str(envelope.TryGetValue("event", out object eventValue) ? eventValue : null);
+						if (kind == "open" || kind == "keepalive" || kind == "message")
+						{
+							_ready = true;
+							_backoff = 6000;
+						}
+						if (kind != "message" || !envelope.TryGetValue("message", out object body) || !(body is string text))
+						{
+							return;
+						}
+						long at = Wall();
+						RoomPacket packet = _accept(text, at);
+						if (packet == null)
+						{
+							return;
+						}
+						long relayTime = envelope.TryGetValue("time", out object timeValue) ? RoomJson.Long(timeValue) : 0L;
+						if (relayTime >= at - 270000 && relayTime <= at + 4000)
+						{
+							_cursor = Math.Max(_cursor, relayTime);
+						}
+						lock (_gate)
+						{
+							_events.Enqueue(packet);
+							while (_events.Count > 128)
+							{
+								_events.Dequeue();
+							}
+						}
+					}
+					catch
+					{
+						// A bad envelope is one bad line, not a relay failure.
+						return;
 					}
 				});
 			}
