@@ -1498,7 +1498,7 @@ namespace Hd2Qd.HD2Music.Verify
             else
             {
                 bool errorsOk = true;
-                foreach (string name in new[] { "SmtcUnsupportedException", "TypeLoadException", "DllNotFoundException", "MissingMethodException" })
+                foreach (string name in new[] { "SmtcUnsupportedException", "TypeLoadException", "DllNotFoundException", "MissingMethodException", "FileNotFoundException", "FileLoadException" })
                 {
                     errorsOk &= (bool)unsupported.Invoke(null, new object[] { name });
                 }
@@ -1511,13 +1511,23 @@ namespace Hd2Qd.HD2Music.Verify
                     new InvalidOperationException("manager", new DllNotFoundException("contract"))
                 });
                 errorsOk &= Same(rootCause, "DllNotFoundException");
+                // An old Windows without WinMetadata fails as a TypeLoadException wrapping the
+                // FileNotFoundException of the missing file. Describing only the innermost name
+                // turns that into a plain read error and pins "cannot read the session" on a
+                // machine where SMTC can never work; a player COMException must stay a read error.
+                Func<Exception, string> classify = error => (string)describe.Invoke(null, new object[] { error });
+                string loadFailure = classify(new TypeLoadException("contract", new FileNotFoundException("WinMetadata")));
+                string readFailure = classify(new COMException("player"));
+                errorsOk &= (bool)unsupported.Invoke(null, new object[] { loadFailure });
+                errorsOk &= !(bool)unsupported.Invoke(null, new object[] { readFailure });
                 if (errorsOk)
                 {
                     Pass("SMTC reports a missing WinRT contract as an unsupported system");
                 }
                 else
                 {
-                    Fail("SmtcErrors misclassified a WinRT failure: root=" + rootCause);
+                    Fail("SmtcErrors misclassified a WinRT failure: root=" + rootCause
+                        + " typeLoad->fileNotFound=\"" + loadFailure + "\" com=\"" + readFailure + "\"");
                 }
             }
 
@@ -1764,6 +1774,78 @@ namespace Hd2Qd.HD2Music.Verify
                     try { Directory.Delete(artRoot, true); } catch { }
                 }
             }
+            // UpdateCovers stamps the texture/preview/mini keys unconditionally once the art is
+            // ready. A follow session that starts while the loop is inside UpdateCovers deletes
+            // the cover files and clears those keys; the late stamp then describes files that no
+            // longer exist, and leaving follow trusts the keys and never rewrites them.
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            Type raceTrackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo localArtKey = engineType.GetMethod("LocalArtKey", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            MethodInfo raceFollow = engineType.GetMethod("SetSmtcFollow");
+            FieldInfo raceRootField = engineType.GetField("Root", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            string[] raceKeys = { "_coverPreviewKey", "_coverTextureKey", "_miniKey" };
+            var raceKeyFields = new FieldInfo[raceKeys.Length];
+            for (int i = 0; i < raceKeys.Length; i++)
+            {
+                raceKeyFields[i] = engineType.GetField(raceKeys[i], BindingFlags.Instance | BindingFlags.NonPublic);
+            }
+            FieldInfo artResultsField = engineType.GetField("_artResults", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo queueField = engineType.GetField("_queueTracks", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo indexField = engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (coverArtType == null || raceTrackType == null || updateCovers == null || localArtKey == null
+                || raceFollow == null || raceRootField == null || artResultsField == null || queueField == null
+                || indexField == null || raceKeyFields.Any(f => f == null))
+            {
+                Fail("Engine.UpdateCovers/LocalArtKey or its cover seams are missing");
+            }
+            else
+            {
+                string raceRoot = Path.Combine(Path.GetTempPath(), "hd2qd-smtc-covers-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(raceRoot);
+                object racer = Activator.CreateInstance(engineType, Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
+                raceRootField.SetValue(racer, raceRoot);
+                try
+                {
+                    object raceTrack = Activator.CreateInstance(raceTrackType);
+                    raceTrackType.GetField("Id").SetValue(raceTrack, "local-race");
+                    raceTrackType.GetField("CoverBytes").SetValue(raceTrack, Convert.FromBase64String(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
+                    object art = Activator.CreateInstance(coverArtType);
+                    coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(new string('t', 96)));
+                    coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
+                    coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
+                    // seed the art cache: UpdateCovers only writes and stamps a finished cover
+                    ((System.Collections.IDictionary)artResultsField.GetValue(racer))[
+                        (string)localArtKey.Invoke(null, new object[] { raceTrack, 160, false })] = art;
+                    ((System.Collections.IList)queueField.GetValue(racer)).Add(raceTrack);
+                    indexField.SetValue(racer, 0);
+                    foreach (FieldInfo keyField in raceKeyFields)
+                    {
+                        keyField.SetValue(racer, "stale-" + keyField.Name);
+                    }
+                    raceFollow.Invoke(racer, new object[] { true });
+                    updateCovers.Invoke(racer, null);
+                    bool raceOk = true;
+                    foreach (FieldInfo keyField in raceKeyFields)
+                    {
+                        if (!string.IsNullOrEmpty((string)keyField.GetValue(racer)))
+                        {
+                            Fail("UpdateCovers re-stamped " + keyField.Name + " while following: the file it"
+                                + " describes was deleted and leaving follow would never rewrite it");
+                            raceOk = false;
+                        }
+                    }
+                    if (raceOk)
+                    {
+                        Pass("UpdateCovers does not re-stamp cover keys an in-flight follow deleted");
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(raceRoot, true); } catch { }
+                }
+            }
             string repoRoot = Directory.GetCurrentDirectory();
             if (!File.Exists(Path.Combine(repoRoot, "src", "Engine.cs")))
             {
@@ -1773,13 +1855,68 @@ namespace Hd2Qd.HD2Music.Verify
                     repoRoot = Directory.GetParent(repoRoot).FullName;
                 }
             }
-            string engineSource = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine.cs"));
-            if (!engineSource.Contains("SmtcStateLines.Build"))
+            // The follow branch must actually publish, not merely contain the call: point a real
+            // engine at a temp root, feed it a snapshot, Publish while following, then leave the
+            // mode and Publish again.
+            Type publishPlayerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo publishState = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo publishFollow = engineType.GetMethod("SetSmtcFollow");
+            FieldInfo publishSnapshot = engineType.GetField("_smtcSnapshot", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo publishRootField = engineType.GetField("Root", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo publishPlayerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            if (publishPlayerType == null || publishState == null || publishFollow == null || publishSnapshot == null
+                || publishRootField == null || publishPlayerField == null)
             {
-                Fail("Engine.Publish does not write SMTC lines while following");
+                Fail("Engine.Publish SMTC seams are missing");
                 return;
             }
-            Pass("Engine exposes an opt-in SMTC follow switch that defaults off and publishes SMTC lines");
+            string publishRoot = Path.Combine(Path.GetTempPath(), "hd2qd-smtc-publish-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(publishRoot);
+            object publisher = Activator.CreateInstance(engineType, Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
+            publishRootField.SetValue(publisher, publishRoot);
+            string statePath = Path.Combine(publishRoot, "ncm_state.txt");
+            try
+            {
+                publishFollow.Invoke(publisher, new object[] { true });
+                publishPlayerField.SetValue(publisher, Activator.CreateInstance(publishPlayerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(publishRoot, "ncm_game_alive.txt")));
+                object live = Activator.CreateInstance(snapshot);
+                snapshot.GetField("HasSession").SetValue(live, true);
+                snapshot.GetField("State").SetValue(live, "playing");
+                snapshot.GetField("Title").SetValue(live, "Spotify Song");
+                snapshot.GetField("Artist").SetValue(live, "External Artist");
+                snapshot.GetField("ListId").SetValue(live, "smtc-7");
+                snapshot.GetField("Lyric").SetValue(live, "当前句");
+                publishSnapshot.SetValue(publisher, live);
+                publishState.Invoke(publisher, null);
+                string followBody = File.Exists(statePath) ? File.ReadAllText(statePath) : "";
+                bool followRows = followBody.Contains("time=") && followBody.Contains("source=smtc")
+                    && followBody.Contains("state=playing") && followBody.Contains("lyrics_on=1")
+                    && followBody.Contains("world_timing=1") && followBody.Contains("lyric=当前句");
+                bool smtcOnly = !followBody.Contains("title=") && !followBody.Contains("artist=")
+                    && !followBody.Contains("duration=") && !followBody.Contains("cover");
+                bool noSideFiles = !File.Exists(Path.Combine(publishRoot, "ncm_browser.txt"))
+                    && !File.Exists(Path.Combine(publishRoot, "ncm_spectrum.txt"));
+                publishSnapshot.SetValue(publisher, null);
+                publishFollow.Invoke(publisher, new object[] { false });
+                publishState.Invoke(publisher, null);
+                string normalBody = File.Exists(statePath) ? File.ReadAllText(statePath) : "";
+                bool normalRows = normalBody.Contains("source=") && normalBody.Contains("title=");
+                if (followRows && smtcOnly && noSideFiles && normalRows)
+                {
+                    Pass("Publish writes only SMTC rows while following and the normal rows again after");
+                }
+                else
+                {
+                    Fail("SMTC publish path: rows=" + followRows + " smtcOnly=" + smtcOnly
+                        + " noBrowserOrSpectrum=" + noSideFiles + " normalAfter=" + normalRows
+                        + "\nfollow body:\n" + followBody);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(publishRoot, true); } catch { }
+            }
 
             string playerSource = File.ReadAllText(Path.Combine(repoRoot, "src", "PlayerView.cs"));
             if (!playerSource.Contains("SetSmtcFollow"))

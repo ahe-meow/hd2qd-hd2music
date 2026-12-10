@@ -14,6 +14,8 @@ are bundled. **Lyrics inside the game require the same author's HD2 Music Mod**,
 
 ![The HD2 Music workbench: a 176px left rail of six views with the console page open in an idle, signed-out session](docs/window.png)
 
+The screenshot is unchanged by the SMTC follow switch: it lives in the settings sheet overlay, which this shot does not show, and no main-window pixel moved.
+
 ## What it does
 
 - **Sign-in**: QR code (rendered in the plugin's own window), a `MUSIC_U` cookie, or phone +

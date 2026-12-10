@@ -170,30 +170,45 @@ internal sealed class SmtcUnsupportedException : Exception
 	}
 }
 
-/// <summary>WinRT reports a missing contract three ways: the projected type cannot load, its
-/// dll is absent, or a member the contract never provided is missing. Those mean "this system
-/// cannot follow a media session at all", not "a player failed to answer", and the settings
-/// hint has to distinguish the two or the switch claims a fixable read error forever.</summary>
+/// <summary>WinRT reports a missing contract several ways: the projected type cannot load, a
+/// file the projection needs is absent, its dll is missing, or a member the contract never
+/// provided is missing. Those mean "this system cannot follow a media session at all", not "a
+/// player failed to answer", and the settings hint has to distinguish the two or the switch
+/// claims a fixable read error forever.</summary>
 internal static class SmtcErrors
 {
 	static readonly HashSet<string> TypeOrLoad = new HashSet<string>(StringComparer.Ordinal)
 	{
 		"SmtcUnsupportedException",
 		"TypeLoadException",
+		// an old Windows without WinMetadata fails to load the projected type: the type load
+		// wraps the FileNotFoundException (or FileLoadException) of the absent file
+		"FileNotFoundException",
+		"FileLoadException",
 		"DllNotFoundException",
 		"MissingMemberException",
 		"MissingMethodException",
 		"MissingFieldException"
 	};
 
-	/// <summary>The innermost type name: the manager request wraps the real failure in an
-	/// InvalidOperationException, and the WinRT projection can nest one more level.</summary>
+	/// <summary>The type that explains the failure. The manager request wraps the real failure in
+	/// an InvalidOperationException, and the WinRT projection can nest one more level, so the
+	/// innermost name is normally the real one — except when the chain names a missing WinRT
+	/// contract: there the innermost is a bare FileNotFoundException, and only the outer
+	/// TypeLoadException tells an unsupported system from a player that failed to answer.</summary>
 	public static string Describe(Exception error)
 	{
 		Exception root = error;
 		while (root != null && root.InnerException != null)
 		{
 			root = root.InnerException;
+		}
+		for (Exception current = error; current != null; current = current.InnerException)
+		{
+			if (TypeOrLoad.Contains(current.GetType().Name))
+			{
+				return current.GetType().Name;
+			}
 		}
 		return root == null ? "" : root.GetType().Name;
 	}

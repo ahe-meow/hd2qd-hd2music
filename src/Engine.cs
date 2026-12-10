@@ -718,9 +718,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			lock (_lock)
 			{
-				_coverTextureKey = text2;
-				_coverPreviewKey = text2;
-				_miniKey = text3;
+				// A follow session that started while this cover was loading has just deleted the
+				// files written above and cleared these keys. Stamping them here would describe
+				// files that no longer exist: leaving follow trusts the keys, skips the rewrite and
+				// leaves the card blank until the next track. Check the flag under the same lock
+				// the clear takes.
+				if (!_smtcFollow)
+				{
+					_coverTextureKey = text2;
+					_coverPreviewKey = text2;
+					_miniKey = text3;
+				}
 			}
 		}
 		// F7 loads ncm_room_cover.dat for the room's track. Use the same thumbnail key the
