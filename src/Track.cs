@@ -1,3 +1,5 @@
+using System.Web.Script.Serialization;
+
 namespace Hd2Qd.HD2Music;
 
 public sealed class Track
@@ -18,7 +20,10 @@ public sealed class Track
 	public string LocalPath = "";
 
 	/// <summary>Embedded cover bytes of a local track, decoded by CoverService.LoadBytes. A sidecar
-	/// image is read into this same field at index time so the decode path stays shared.</summary>
+	/// image is read into this same field at index time so the decode path stays shared. Never
+	/// written to ncm_queue.json: a whole local library's art would rewrite tens of megabytes
+	/// every ten seconds. Engine.RestoreQueueFrom re-attaches it from the local index by id.</summary>
+	[ScriptIgnore]
 	public byte[] CoverBytes = new byte[0];
 
 	/// <summary>art_stamp of the chosen sidecar (size + mtime), empty for an embedded cover. Part

@@ -155,6 +155,18 @@ namespace Hd2Qd.HD2Music.Verify
             CheckStaleRequestKeepsVersion(asm);
             CheckModStatusVisual(asm);
             CheckQueuePersistence(asm);
+            try { CheckQueueCoverRestore(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("queue cover restore threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckQueuePublishSnapshot(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("queue publish snapshot threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             CheckUnplayableSkip(asm);
             CheckPlaybackTolerance(asm);
             CheckDiagnosticsLink(asm);
@@ -9095,6 +9107,161 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("playlist persists across launches, cleared on account change or invalid login");
+        }
+
+        /// <summary>A saved queue keeps ids, not art: a thousand local tracks with embedded covers
+        /// would rewrite tens of megabytes through ncm_queue.json every ten seconds. Restore
+        /// re-attaches each local cover from the index the player already reads; NetEase rows,
+        /// which never had bytes, stay untouched.</summary>
+        static void CheckQueueCoverRestore(Assembly asm)
+        {
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track");
+            Type snapshotType = asm.GetType("Hd2Qd.HD2Music.QueueSnapshot");
+            Type utilType = asm.GetType("Hd2Qd.HD2Music.Util");
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo serialize = utilType == null ? null : utilType.GetMethod("Serialize", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo restoreFrom = engineType == null ? null : engineType.GetMethod("RestoreQueueFrom", f);
+            MethodInfo loadIndex = engineType == null ? null : engineType.GetMethod("LoadLocalIndex", f);
+            FieldInfo coverField = trackType == null ? null : trackType.GetField("CoverBytes");
+            FieldInfo queueField = engineType == null ? null : engineType.GetField("_queueTracks", f);
+            if (trackType == null || snapshotType == null || serialize == null || restoreFrom == null
+                || loadIndex == null || coverField == null || queueField == null)
+            {
+                Fail("queue cover restore: Engine.RestoreQueueFrom or the local index seam is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-queue-cover-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                string music = Path.Combine(root, "song.mp3");
+                File.WriteAllText(music, new string('x', 256));
+                byte[] cover = Enumerable.Repeat((byte)0x5A, 40960).ToArray();
+                var serializer = new JavaScriptSerializer();
+                File.WriteAllText(Path.Combine(root, "ncm_local_index.json"), serializer.Serialize(new Dictionary<string, object>
+                {
+                    { "version", 2 },
+                    { "tracks", new[]
+                        {
+                            new Dictionary<string, object>
+                            {
+                                { "id", "localA" }, { "path", music }, { "title", "本地甲" },
+                                { "artist", "甲" }, { "album", "专辑" }, { "duration", 12.0 },
+                                { "cover", Convert.ToBase64String(cover) }
+                            }
+                        }
+                    }
+                }));
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                loadIndex.Invoke(engine, null);
+
+                object local = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(local, "localA");
+                trackType.GetField("Title").SetValue(local, "本地甲");
+                trackType.GetField("Duration").SetValue(local, 12.0);
+                trackType.GetField("LocalPath").SetValue(local, music);
+                coverField.SetValue(local, cover);
+                object online = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(online, "netease1");
+                trackType.GetField("Title").SetValue(online, "在线乙");
+                Type trackList = typeof(List<>).MakeGenericType(trackType);
+                var rows = (System.Collections.IList)Activator.CreateInstance(trackList);
+                rows.Add(local);
+                rows.Add(online);
+                object saved = Activator.CreateInstance(snapshotType);
+                snapshotType.GetField("Version").SetValue(saved, 2);
+                snapshotType.GetField("Index").SetValue(saved, 0);
+                snapshotType.GetField("Tracks").SetValue(saved, rows);
+
+                string json = (string)serialize.Invoke(null, new object[] { saved });
+                string payload = Convert.ToBase64String(cover).Substring(0, 64);
+                if (json.IndexOf(payload, StringComparison.Ordinal) >= 0)
+                {
+                    Fail("the queue file still carries the cover art of every local track");
+                    return;
+                }
+                if (json.Length > 4096)
+                {
+                    Fail("a two-track queue file is " + json.Length + " bytes: cover bytes escaped serialization");
+                    return;
+                }
+                object restored = serializer.Deserialize(json, snapshotType);
+                var restoredRows = (System.Collections.IList)snapshotType.GetField("Tracks").GetValue(restored);
+                object restoredLocal = restoredRows[0];
+                byte[] beforeRestore = (byte[])coverField.GetValue(restoredLocal) ?? new byte[0];
+                if (beforeRestore.Length != 0)
+                {
+                    Fail("a queue file that never stored cover bytes restored them anyway");
+                    return;
+                }
+                restoreFrom.Invoke(engine, new object[] { restored });
+                var queued = (System.Collections.IList)queueField.GetValue(engine);
+                if (queued.Count != 2)
+                {
+                    Fail("the restored queue has " + queued.Count + " rows, expected 2");
+                    return;
+                }
+                byte[] reattached = (byte[])coverField.GetValue(queued[0]) ?? new byte[0];
+                byte[] untouched = (byte[])coverField.GetValue(queued[1]) ?? new byte[0];
+                if (reattached.Length != cover.Length || !reattached.SequenceEqual(cover))
+                {
+                    Fail("restore did not re-attach the local cover from the index (" + reattached.Length + " bytes)");
+                    return;
+                }
+                if (untouched.Length != 0)
+                {
+                    Fail("restore invented cover bytes for a NetEase track");
+                    return;
+                }
+                Pass("the queue file keeps no cover art and restore re-attaches local covers from the index");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Publish copies its lists into locals under _lock; the queue and recent rows
+        /// used to enumerate the live lists afterwards, where a worker edit can throw inside the
+        /// frame and silently drop it. A concurrent mutation cannot be scheduled deterministically,
+        /// so this pins the shape instead: Publish never reads those fields outside its snapshot.</summary>
+        static void CheckQueuePublishSnapshot(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string enginePath = Path.Combine(root, "src", "Engine.cs");
+            if (!File.Exists(enginePath)) { Fail("queue publish snapshot: src/Engine.cs not found"); return; }
+            string source = File.ReadAllText(enginePath);
+            int start = source.IndexOf("private void Publish()", StringComparison.Ordinal);
+            int open = start < 0 ? -1 : source.IndexOf('{', start);
+            if (open < 0) { Fail("queue publish snapshot: Engine.Publish not found"); return; }
+            int depth = 0;
+            string body = "";
+            for (int i = open; i < source.Length; i++)
+            {
+                if (source[i] == '{') depth++;
+                else if (source[i] == '}' && --depth == 0) { body = source.Substring(open, i - open + 1); break; }
+            }
+            if (body.Length == 0) { Fail("queue publish snapshot: Engine.Publish body not found"); return; }
+            if (body.Contains("_recent.Take(40)") || body.Contains("_queueTracks.Where(")
+                || body.Contains("_queueTracks.Count("))
+            {
+                Fail("Publish still enumerates the live recent/queue lists outside the snapshot lock");
+                return;
+            }
+            if (!body.Contains("new List<RecentEntry>(_recent)"))
+            {
+                Fail("Publish no longer snapshots the recent list");
+                return;
+            }
+            Pass("Publish builds queue and recent rows from the locked snapshot, never from the live lists");
         }
 
         /// <summary>A track the service will not serve (copyright, no licence, VIP only) must say

@@ -2198,7 +2198,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_historyCheckpoint = Util.Obj(body.TryGetValue("checkpoint", out object checkpoint) ? checkpoint : null);
 			_resumeTitle = _historyCheckpoint == null ? "" : Util.Str(_historyCheckpoint, "name");
 			_resumePos = _historyCheckpoint == null ? 0.0 : Util.Double(_historyCheckpoint, "position");
-			_recent.Clear();
+			var loaded = new List<RecentEntry>();
 			if (body.TryGetValue("recent", out object rows) && rows is IEnumerable<object> list)
 			{
 				foreach (object row in list)
@@ -2208,16 +2208,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						continue;
 					}
-					_recent.Add(new RecentEntry
+					loaded.Add(new RecentEntry
 					{
 						Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
 						Artist = Util.Str(item, "artist"), Path = Util.Str(item, "path")
 					});
 				}
 			}
-			while (_recent.Count > 40)
+			while (loaded.Count > 40)
 			{
-				_recent.RemoveAt(_recent.Count - 1);
+				loaded.RemoveAt(loaded.Count - 1);
+			}
+			lock (_lock)
+			{
+				_recent.Clear();
+				_recent.AddRange(loaded);
 			}
 		}
 		catch
@@ -2235,6 +2240,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		try
 		{
 			Dictionary<string, object> checkpoint;
+			object[] recent;
 			lock (_lock)
 			{
 				checkpoint = new Dictionary<string, object>
@@ -2247,17 +2253,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						{ "album", t.Album }, { "duration", t.Duration }, { "path", t.LocalPath }
 					}).ToArray() }
 				};
+				recent = _recent.Take(40).Select(x => new Dictionary<string, object>
+				{
+					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path }
+				}).ToArray();
 			}
 			_historyCheckpoint = checkpoint;
 			_resumeTitle = Util.Str(checkpoint, "name");
 			_resumePos = Util.Double(checkpoint, "position");
 			var body = new Dictionary<string, object>
 			{
-				{ "version", 1 }, { "checkpoint", checkpoint },
-				{ "recent", _recent.Take(40).Select(x => new Dictionary<string, object>
-				{
-					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path }
-				}).ToArray() }
+				{ "version", 1 }, { "checkpoint", checkpoint }, { "recent", recent }
 			};
 			Util.AtomicWrite(HistoryFile, Util.Serialize(body));
 		}
@@ -2272,18 +2278,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
-		RecentEntry existing = _recent.FirstOrDefault(x => x.Id == track.Id);
-		if (existing != null)
+		// the publish and history snapshots copy this list; an unguarded insert here could make
+		// them enumerate a list that changed underneath
+		lock (_lock)
 		{
-			_recent.Remove(existing);
-		}
-		_recent.Insert(0, new RecentEntry
-		{
-			Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath
-		});
-		while (_recent.Count > 40)
-		{
-			_recent.RemoveAt(_recent.Count - 1);
+			RecentEntry existing = _recent.FirstOrDefault(x => x.Id == track.Id);
+			if (existing != null)
+			{
+				_recent.Remove(existing);
+			}
+			_recent.Insert(0, new RecentEntry
+			{
+				Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath
+			});
+			while (_recent.Count > 40)
+			{
+				_recent.RemoveAt(_recent.Count - 1);
+			}
 		}
 		WriteHistory();
 	}
@@ -2300,15 +2311,25 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (action == "check")
 		{
 			LoadHistory();
-			_recentMissing.Clear();
-			foreach (RecentEntry item in _recent)
+			RecentEntry[] rows;
+			lock (_lock)
+			{
+				rows = _recent.ToArray();
+			}
+			var missing = new List<string>();
+			foreach (RecentEntry item in rows)
 			{
 				if (!string.IsNullOrEmpty(item.Path) && !File.Exists(item.Path))
 				{
-					_recentMissing.Add(item.Id);
+					missing.Add(item.Id);
 				}
 			}
-			Notice(_recentMissing.Count == 0 ? I18n.Text("最近播放检查完成") : I18n.Text("部分本地歌曲已移动或删除"));
+			lock (_lock)
+			{
+				_recentMissing.Clear();
+				_recentMissing.AddRange(missing);
+			}
+			Notice(missing.Count == 0 ? I18n.Text("最近播放检查完成") : I18n.Text("部分本地歌曲已移动或删除"));
 			return;
 		}
 		if (action == "continue")
@@ -3630,37 +3651,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return;
 			}
 			_restoredQueueUid = saved.AccountUid ?? "";
-			lock (_lock)
-			{
-				if (!string.IsNullOrEmpty(_restoredQueueUid) && !string.IsNullOrEmpty(_accountUid)
-					&& _restoredQueueUid != _accountUid)
-				{
-					return;
-				}
-				_queueTracks.Clear();
-				_queueTracks.AddRange(saved.Tracks);
-				_queueRevision++;
-				_priorityNext = null;
-				_index = Math.Max(-1, Math.Min(saved.Index, _queueTracks.Count - 1));
-				_currentListId = saved.ListId ?? "";
-				_currentList = saved.ListName ?? "";
-				_trackFirst = Math.Max(1, saved.TrackFirst);
-				_state = "idle";
-				_notice = "已恢复上次的播放列表";
-			}
-			if (Player != null && saved.Volume >= 0 && saved.Volume <= 100)
-			{
-				Player.SetVolume(saved.Volume);
-			}
-			// keep the position for the next Play press; opening the manager must not start
-			// audio on its own
-			_resumePosition = saved.Pos;
-			lock (_lock)
-			{
-				_state = "paused";
-				_notice = "已恢复上次的播放列表，点播放继续";
-			}
-			_queueSignature = QueueKey();
+			RestoreQueueFrom(saved);
 		}
 		catch
 		{
@@ -3670,6 +3661,88 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch
 			{
+			}
+		}
+	}
+
+	/// <summary>Apply a parsed queue file. Split from RestoreQueue so the re-attach of local art
+	/// (the file keeps no cover bytes) can be exercised without a session or a player.</summary>
+	internal void RestoreQueueFrom(QueueSnapshot saved)
+	{
+		List<LocalTrack> local;
+		lock (_localGate)
+		{
+			local = new List<LocalTrack>(_localTracks);
+		}
+		lock (_lock)
+		{
+			if (!string.IsNullOrEmpty(_restoredQueueUid) && !string.IsNullOrEmpty(_accountUid)
+				&& _restoredQueueUid != _accountUid)
+			{
+				return;
+			}
+			_queueTracks.Clear();
+			_queueTracks.AddRange(saved.Tracks);
+			AttachLocalCovers(_queueTracks, local);
+			_queueRevision++;
+			_priorityNext = null;
+			_index = Math.Max(-1, Math.Min(saved.Index, _queueTracks.Count - 1));
+			_currentListId = saved.ListId ?? "";
+			_currentList = saved.ListName ?? "";
+			_trackFirst = Math.Max(1, saved.TrackFirst);
+			_state = "idle";
+			_notice = "已恢复上次的播放列表";
+		}
+		if (Player != null && saved.Volume >= 0 && saved.Volume <= 100)
+		{
+			Player.SetVolume(saved.Volume);
+		}
+		// keep the position for the next Play press; opening the manager must not start
+		// audio on its own
+		_resumePosition = saved.Pos;
+		lock (_lock)
+		{
+			_state = "paused";
+			_notice = "已恢复上次的播放列表，点播放继续";
+		}
+		_queueSignature = QueueKey();
+	}
+
+	/// <summary>The queue file stores ids, not art ([ScriptIgnore] on Track.CoverBytes). A
+	/// restored local row gets its cover back from the index row local playback reads; a NetEase
+	/// row never had bytes and stays untouched.</summary>
+	private static void AttachLocalCovers(List<Track> tracks, List<LocalTrack> local)
+	{
+		if (tracks == null || local == null || local.Count == 0)
+		{
+			return;
+		}
+		var byId = new Dictionary<string, LocalTrack>(StringComparer.Ordinal);
+		foreach (LocalTrack item in local)
+		{
+			if (item != null && !string.IsNullOrEmpty(item.Id))
+			{
+				byId[item.Id] = item;
+			}
+		}
+		foreach (Track track in tracks)
+		{
+			if (track == null || string.IsNullOrEmpty(track.LocalPath))
+			{
+				continue;
+			}
+			if (track.CoverBytes != null && track.CoverBytes.Length > 0)
+			{
+				continue;
+			}
+			if (!byId.TryGetValue(track.Id ?? "", out LocalTrack hit) || hit.Cover == null || hit.Cover.Length == 0)
+			{
+				continue;
+			}
+			track.CoverBytes = hit.Cover;
+			if (string.IsNullOrEmpty(track.CoverStamp))
+			{
+				track.CoverStamp = hit.CoverStamp ?? "";
 			}
 		}
 	}
@@ -7082,6 +7155,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		bool flag;
 		string localMode;
 		string localQuery;
+		// queue/query/recent rows are built from these copies: the worker mutates the live lists,
+		// and enumerating one mid-edit throws inside the frame, silently dropping it
+		string queueQuery;
+		int queueFirst;
+		List<RecentEntry> recentRows;
+		List<string> missingIds;
 		lock (_lock)
 		{
 			state = _state;
@@ -7136,6 +7215,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			dictionary3 = new Dictionary<string, string>(_listTiles, StringComparer.Ordinal);
 			dictionary4 = new Dictionary<string, string>(_listKeys, StringComparer.Ordinal);
 			hashSet = new HashSet<string>(_visibleLists, StringComparer.Ordinal);
+			queueQuery = _queueQuery;
+			queueFirst = _queueMatchFirst;
+			recentRows = new List<RecentEntry>(_recent);
+			missingIds = new List<string>(_recentMissing);
 			if (index2 >= 0 && index2 < list3.Count)
 			{
 				value = list3[index2].Title;
@@ -7278,19 +7361,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		list8.Add("ui_protocol=2");
 		list8.Add("ui_open=" + (_uiOpen ? 1 : 0));
 		list8.Add("ui_rev=" + UiRev);
-		_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t => QueueMatch(t, _queueQuery));
-		list8.Add("queue_query=" + Util.Clean(_queueQuery));
+		_queueMatchCount = queueQuery.Length == 0 ? 0 : list3.Count(t => QueueMatch(t, queueQuery));
+		list8.Add("queue_query=" + Util.Clean(queueQuery));
 		list8.Add("queue_match_count=" + _queueMatchCount.ToString(CultureInfo.InvariantCulture));
-		list8.Add("queue_match_first=" + _queueMatchFirst.ToString(CultureInfo.InvariantCulture));
-		foreach (Track hit in _queueTracks.Where(t => _queueQuery.Length > 0 && QueueMatch(t, _queueQuery)).Take(15))
+		list8.Add("queue_match_first=" + queueFirst.ToString(CultureInfo.InvariantCulture));
+		foreach (Track hit in list3.Where(t => queueQuery.Length > 0 && QueueMatch(t, queueQuery)).Take(15))
 		{
 			list8.Add("queue_hit=" + hit.Id + "\t" + Util.Clean(hit.Title) + "\t" + Util.Clean(hit.Artist));
 		}
-		foreach (RecentEntry recent in _recent.Take(40))
+		foreach (RecentEntry recent in recentRows)
 		{
 			list8.Add("recent_track=" + recent.Id + "\t" + Util.Clean(recent.Title) + "\t" + Util.Clean(recent.Artist));
 		}
-		foreach (string id in _recentMissing)
+		foreach (string id in missingIds)
 		{
 			list8.Add("recent_missing=" + Util.Clean(id));
 		}
