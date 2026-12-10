@@ -95,4 +95,10 @@
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
+  <!-- the Windows SMTC session reader (SmtcFollow.cs). net48 needs the contract assemblies;
+       they resolve against %SystemRoot%\System32\WinMetadata at run time. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.22621.3233" />
+  </ItemGroup>
+
 </Project>

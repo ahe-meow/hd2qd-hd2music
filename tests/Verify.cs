@@ -451,6 +451,9 @@ namespace Hd2Qd.HD2Music.Verify
                 "System.Xaml", "System.Drawing", "System.Numerics", "System.Runtime",
                 "PresentationCore", "PresentationFramework", "WindowsBase", "System.Configuration",
                 "System.Security", "System.IO.Compression", "System.IO.Compression.FileSystem",
+                // the SMTC reader: contract assemblies resolve from WinMetadata at run time
+                "System.Runtime.WindowsRuntime", "Windows.Foundation.UniversalApiContract",
+                "Windows.Foundation.FoundationContract",
             };
             var outside = asm.GetReferencedAssemblies()
                 .Where(r => !framework.Contains(r.Name))
@@ -1350,6 +1353,23 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("SMTC lyrics parse markers and build read-only state lines");
+
+            Type session = asm.GetType("Hd2Qd.HD2Music.SmtcSession", false);
+            if (session == null
+                || session.GetMethod("Poll", BindingFlags.Public | BindingFlags.Instance) == null
+                || session.GetMethod("Dispose", BindingFlags.Public | BindingFlags.Instance) == null)
+            {
+                Fail("SmtcSession.Poll/Dispose is missing");
+                return;
+            }
+            bool contract = asm.GetReferencedAssemblies()
+                .Any(r => string.Equals(r.Name, "Windows.Foundation.UniversalApiContract", StringComparison.OrdinalIgnoreCase));
+            if (!contract)
+            {
+                Fail("the plugin does not reference the WinRT SMTC contract");
+                return;
+            }
+            Pass("SMTC session reader exists and references the WinRT contract");
         }
 
         static object engineOf(Assembly asm)

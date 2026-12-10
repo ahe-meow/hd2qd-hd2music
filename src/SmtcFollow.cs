@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Windows.Media.Control;
 
 namespace Hd2Qd.HD2Music;
 
@@ -198,5 +199,193 @@ internal static class SmtcStateLines
 				+ "\t" + Util.Clean(snapshot.NextLyric) + "\t");
 		}
 		return rows;
+	}
+}
+
+/// <summary>Reads the Windows media session (SMTC) of whatever player the user is running.
+/// The plugin never controls it: only properties, playback status and the timeline are read,
+/// and only while the follow switch is on. Every WinRT call is guarded — a machine without the
+/// API or a player that vanishes mid-poll must never take the playback thread down.</summary>
+internal sealed class SmtcSession
+{
+	GlobalSystemMediaTransportControlsSessionManager _manager;
+	DateTime _nextManagerTry;
+	int _listSerial;
+	string _lastKey = "";
+	int _lyricIndex = -1;
+	string _lastLyric = "";
+	double _previousStart = -1;
+	double _currentStart;
+	string _error = "";
+
+	public SmtcSnapshot Poll(string iniPath)
+	{
+		SmtcSnapshot snapshot = new SmtcSnapshot();
+		try
+		{
+			PollCore(iniPath, snapshot);
+		}
+		catch (Exception error)
+		{
+			_error = error.GetType().Name;
+			snapshot.HasSession = false;
+			snapshot.State = "idle";
+			snapshot.LyricIndex = -1;
+			snapshot.Lyric = "";
+			snapshot.NextLyric = "";
+		}
+		snapshot.Error = _error;
+		return snapshot;
+	}
+
+	public void Dispose()
+	{
+		_manager = null;
+	}
+
+	void PollCore(string iniPath, SmtcSnapshot snapshot)
+	{
+		DateTime now = DateTime.UtcNow;
+		if (_manager == null)
+		{
+			if (now < _nextManagerTry)
+			{
+				snapshot.Error = _error;
+				return;
+			}
+			try
+			{
+				_manager = GlobalSystemMediaTransportControlsSessionManager.RequestAsync()
+					.AsTask().GetAwaiter().GetResult();
+				_error = "";
+			}
+			catch (Exception error)
+			{
+				_nextManagerTry = now.AddSeconds(10.0);
+				throw new InvalidOperationException(error.GetType().Name, error);
+			}
+		}
+		SmtcConfig config = SmtcConfig.Parse(ReadText(iniPath));
+		GlobalSystemMediaTransportControlsSession session = Pick(_manager, config.Source);
+		if (session == null)
+		{
+			snapshot.HasSession = false;
+			snapshot.State = "idle";
+			snapshot.LyricIndex = -1;
+			_lyricIndex = -1;
+			_lastLyric = "";
+			_lastKey = "";
+			_previousStart = -1;
+			return;
+		}
+		GlobalSystemMediaTransportControlsSessionMediaProperties properties =
+			session.TryGetMediaPropertiesAsync().AsTask().GetAwaiter().GetResult();
+		string title = properties?.Title ?? "";
+		string artist = properties?.Artist ?? "";
+		string subtitle = properties?.Subtitle ?? "";
+		GlobalSystemMediaTransportControlsSessionPlaybackInfo playback = session.GetPlaybackInfo();
+		string state = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
+			? "playing"
+			: playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused ? "paused" : "idle";
+		double position = 0.0;
+		double duration = 0.0;
+		try
+		{
+			GlobalSystemMediaTransportControlsSessionTimelineProperties timeline = session.GetTimelineProperties();
+			if (timeline != null)
+			{
+				duration = Math.Max(0.0, timeline.EndTime.TotalSeconds);
+				position = Math.Max(0.0, timeline.Position.TotalSeconds);
+				if (state == "playing")
+				{
+					position += Math.Max(0.0, (now - timeline.LastUpdatedTime.UtcDateTime).TotalSeconds);
+				}
+				if (duration > 0.0)
+				{
+					position = Math.Min(duration, position);
+				}
+			}
+		}
+		catch
+		{
+			// some players publish no timeline at all; position 0 still renders
+		}
+		string key = title + "|" + artist;
+		if (!string.Equals(key, _lastKey, StringComparison.Ordinal))
+		{
+			_lastKey = key;
+			_listSerial++;
+			_lyricIndex = -1;
+			_lastLyric = "";
+			_previousStart = -1;
+		}
+		SmtcLyricText text = SmtcLyrics.FromProperties(title, artist, subtitle, config.Field);
+		if (!string.IsNullOrEmpty(text.Lyric))
+		{
+			if (!string.Equals(text.Lyric, _lastLyric, StringComparison.Ordinal))
+			{
+				_previousStart = _currentStart;
+				_currentStart = position;
+				_lyricIndex++;
+				_lastLyric = text.Lyric;
+			}
+		}
+		else
+		{
+			_lyricIndex = -1;
+			_lastLyric = "";
+			_previousStart = -1;
+		}
+		snapshot.HasSession = true;
+		snapshot.Title = title;
+		snapshot.Artist = artist;
+		snapshot.State = state;
+		snapshot.ListId = "smtc-" + _listSerial.ToString(CultureInfo.InvariantCulture);
+		snapshot.Position = position;
+		snapshot.Duration = duration;
+		snapshot.LyricIndex = _lyricIndex;
+		snapshot.Lyric = text.Lyric;
+		snapshot.NextLyric = text.Next;
+		if (_lyricIndex > 0 && _previousStart >= 0)
+		{
+			snapshot.HasPrevious = true;
+			snapshot.PreviousAt = _previousStart;
+		}
+		if (!string.IsNullOrEmpty(text.Next) && text.NextOffsetSeconds > 0.0)
+		{
+			snapshot.HasNext = true;
+			snapshot.NextAt = _currentStart + text.NextOffsetSeconds;
+		}
+	}
+
+	static GlobalSystemMediaTransportControlsSession Pick(
+		GlobalSystemMediaTransportControlsSessionManager manager, string source)
+	{
+		if (string.IsNullOrEmpty(source))
+		{
+			return manager.GetCurrentSession();
+		}
+		foreach (GlobalSystemMediaTransportControlsSession candidate in manager.GetSessions())
+		{
+			string id = candidate.SourceAppUserModelId ?? "";
+			if (id.IndexOf(source, StringComparison.OrdinalIgnoreCase) >= 0)
+			{
+				return candidate;
+			}
+		}
+		return null;
+	}
+
+	static string ReadText(string path)
+	{
+		try
+		{
+			return string.IsNullOrEmpty(path) || !System.IO.File.Exists(path)
+				? "" : System.IO.File.ReadAllText(path);
+		}
+		catch
+		{
+			return "";
+		}
 	}
 }
