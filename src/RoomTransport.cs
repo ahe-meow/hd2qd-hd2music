@@ -17,6 +17,10 @@ internal static class RoomTransport
 	/// ntfy. The production stream is the default; no room code depends on the injection.</summary>
 	internal static Action<string, string, Action<string>> StreamSource;
 
+	/// <summary>Verify seam: an offline poll supplies the response body the room worker would
+	/// read from ntfy. The production request is the default; no room code depends on it.</summary>
+	internal static Func<string, string, string> PollBodySource;
+
 	static HttpWebRequest Request(string url, string method, int timeout)
 	{
 		var request = (HttpWebRequest)WebRequest.Create(url);
@@ -79,29 +83,45 @@ internal static class RoomTransport
 	public static List<string> Poll(string url, string since, int timeout = 5000)
 	{
 		var messages = new List<string>();
-		HttpWebRequest request = Request(url + "/json?poll=1&since=" + since, "GET", timeout);
-		using (WebResponse response = request.GetResponse())
-		using (var stream = new MemoryStream())
+		string body;
+		Func<string, string, string> source = PollBodySource;
+		if (source != null)
 		{
-			byte[] chunk = new byte[8192];
-			int read;
-			while ((read = response.GetResponseStream().Read(chunk, 0, chunk.Length)) > 0)
+			body = source(url, since) ?? "";
+		}
+		else
+		{
+			HttpWebRequest request = Request(url + "/json?poll=1&since=" + since, "GET", timeout);
+			using (WebResponse response = request.GetResponse())
+			using (var stream = new MemoryStream())
 			{
-				stream.Write(chunk, 0, read);
-				if (stream.Length > 262144)
+				byte[] chunk = new byte[8192];
+				int read;
+				while ((read = response.GetResponseStream().Read(chunk, 0, chunk.Length)) > 0)
 				{
-					throw new IOException("ntfy response too large");
+					stream.Write(chunk, 0, read);
+					if (stream.Length > 262144)
+					{
+						throw new IOException("ntfy response too large");
+					}
 				}
+				body = new UTF8Encoding(false, false).GetString(stream.ToArray());
 			}
-			string body = new UTF8Encoding(false, false).GetString(stream.ToArray());
-			foreach (string line in body.Split('\n'))
+		}
+		foreach (string line in body.Split('\n'))
+		{
+			if (line.Length == 0)
 			{
-				if (line.Length == 0)
-				{
-					continue;
-				}
+				continue;
+			}
+			// The topic is public: any JSON object or half-written line can arrive. One bad
+			// line is not a transport failure, so skip only it and keep the valid messages
+			// behind it in this batch, exactly as RoomFeed.Drain already does for streaming.
+			try
+			{
 				Dictionary<string, object> envelope = RoomJson.Parse(line.TrimEnd('\r'));
-				if (envelope == null || !string.Equals(RoomJson.Str(envelope["event"]), "message", StringComparison.Ordinal))
+				if (envelope == null || !envelope.TryGetValue("event", out object eventValue)
+					|| !string.Equals(RoomJson.Str(eventValue), "message", StringComparison.Ordinal))
 				{
 					continue;
 				}
@@ -109,6 +129,10 @@ internal static class RoomTransport
 				{
 					messages.Add(text);
 				}
+			}
+			catch
+			{
+				// A bad envelope is one bad line, not a relay failure.
 			}
 		}
 		return messages;

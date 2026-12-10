@@ -196,7 +196,7 @@ public sealed class StreamPlayer
 
 	public static string SpectrumBands(byte[] pcm)
 	{
-		int num = Math.Min(1024, (pcm.Length + 3) / 4);
+		int num = Math.Min(1024, pcm.Length / 8);
 		if (num <= 0)
 		{
 			return "00000000000000000000000000000000";

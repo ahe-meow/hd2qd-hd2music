@@ -378,6 +378,18 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("room feed malformed line check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckSpectrumBandsShortChunk(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("spectrum short chunk check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomPollSkipsMalformedLine(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room poll malformed line check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckNoGameGate(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
@@ -9820,6 +9832,131 @@ namespace Hd2Qd.HD2Music.Verify
                 source.SetValue(null, previous);
             }
             Pass("room feed skips bad JSON and a key-less JSON envelope, keeps the batch and does not back off");
+        }
+
+        /// <summary>Gapless advance passes SpectrumBands the first part of a ~7k-byte crossfade,
+        /// but the band count used 4 bytes per band while every read needs 8. A short chunk threw
+        /// IndexOutOfRangeException -> "读取音频失败" and no crossfade.</summary>
+        static void CheckSpectrumBandsShortChunk(Assembly asm)
+        {
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo bands = playerType == null ? null
+                : playerType.GetMethod("SpectrumBands", BindingFlags.Static | BindingFlags.Public);
+            if (bands == null)
+            {
+                Fail("spectrum: StreamPlayer.SpectrumBands(byte[]) is missing");
+                return;
+            }
+            foreach (int length in new[] { 3528, 8, 8820 })
+            {
+                string result = null;
+                Exception error = null;
+                try
+                {
+                    result = (string)bands.Invoke(null, new object[] { new byte[length] });
+                }
+                catch (TargetInvocationException tie)
+                {
+                    error = tie.InnerException ?? tie;
+                }
+                catch (Exception e)
+                {
+                    error = e;
+                }
+                if (error != null)
+                {
+                    Fail("spectrum: a " + length + "-byte PCM chunk threw " + error.GetType().Name
+                        + ": " + error.Message);
+                    return;
+                }
+                if (result == null || result.Length != 32 || result.Any(c => !Uri.IsHexDigit(c)))
+                {
+                    Fail("spectrum: a " + length + "-byte PCM chunk returned \"" + (result ?? "null")
+                        + "\" instead of 16 bands (32 hex digits)");
+                    return;
+                }
+            }
+            // `num` is a local, so assert the band-count formula in source: a divide by 8 keeps
+            // all 1024 bands on a normal 8820-byte chunk and stays in bounds on short ones.
+            string repoRoot = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(repoRoot, "src", "StreamPlayer.cs")))
+            {
+                repoRoot = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(repoRoot, "src", "StreamPlayer.cs")) && Directory.GetParent(repoRoot) != null)
+                {
+                    repoRoot = Directory.GetParent(repoRoot).FullName;
+                }
+            }
+            string sourcePath = Path.Combine(repoRoot, "src", "StreamPlayer.cs");
+            if (!File.Exists(sourcePath))
+            {
+                Fail("spectrum: cannot locate src/StreamPlayer.cs for the band-count assertion");
+                return;
+            }
+            if (!File.ReadAllText(sourcePath).Contains("Math.Min(1024, pcm.Length / 8)"))
+            {
+                Fail("spectrum: band count is not capped at 1024 with an 8-byte stride (full bands on 8820 bytes)");
+                return;
+            }
+            Pass("spectrum: short PCM chunks stay in bounds, normal 8820-byte chunk keeps all 1024 bands");
+        }
+
+        /// <summary>The fake ntfy poll body: a keyless JSON object, a malformed line and one valid
+        /// message. The raw envelope["event"] indexer threw on the keyless line and the unguarded
+        /// parse threw on the bad JSON, backing off and losing the valid message in the batch.</summary>
+        static string PollBody(string url, string since)
+        {
+            return "{}\n{ this is not json at all\n"
+                + "{\"event\":\"message\",\"message\":\"verify-poll-valid\"}\n";
+        }
+
+        static void CheckRoomPollSkipsMalformedLine(Assembly asm)
+        {
+            Type transport = asm.GetType("Hd2Qd.HD2Music.RoomTransport", true);
+            MethodInfo poll = transport == null ? null
+                : transport.GetMethod("Poll", BindingFlags.Static | BindingFlags.Public);
+            FieldInfo source = transport == null ? null
+                : transport.GetField("PollBodySource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (poll == null || source == null)
+            {
+                Fail("room poll: RoomTransport.Poll or the PollBodySource seam is missing");
+                return;
+            }
+            Delegate fake = Delegate.CreateDelegate(source.FieldType,
+                typeof(Program).GetMethod("PollBody", BindingFlags.Static | BindingFlags.NonPublic));
+            object previous = source.GetValue(null);
+            List<string> messages = null;
+            Exception error = null;
+            try
+            {
+                source.SetValue(null, fake);
+                messages = (List<string>)poll.Invoke(null, new object[] { "https://ntfy.sh/verify-poll", "270s", 5000 });
+            }
+            catch (TargetInvocationException tie)
+            {
+                error = tie.InnerException ?? tie;
+            }
+            catch (Exception e)
+            {
+                error = e;
+            }
+            finally
+            {
+                source.SetValue(null, previous);
+            }
+            if (error != null)
+            {
+                Fail("room poll: a body with a keyless envelope and a malformed line threw "
+                    + error.GetType().Name + ": " + error.Message + " (backoff + whole batch lost)");
+                return;
+            }
+            if (messages == null || messages.Count != 1 || messages[0] != "verify-poll-valid")
+            {
+                Fail("room poll: expected only the one valid message, got "
+                    + (messages == null ? "null" : messages.Count + " messages"));
+                return;
+            }
+            Pass("room poll skips a keyless envelope and a malformed line, keeps the valid batch and does not back off");
         }
 
         static void CheckNoGameGate(Assembly asm)
