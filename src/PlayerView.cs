@@ -3114,7 +3114,9 @@ namespace Hd2Qd.HD2Music
                 }
                 if (_smtcNotice != null)
                 {
-                    _smtcNotice.Text = follow ? I18n.Text(state.SmtcNotice) : "";
+                    _smtcNotice.Text = follow
+                        ? I18n.Text(state.SmtcNotice)
+                        : (_engine.IsLockedOut ? I18n.Text("在线助手已在运行，SMTC 由助手接管") : "");
                 }
             }
             string stateName = (state.State ?? "idle").ToUpperInvariant();
