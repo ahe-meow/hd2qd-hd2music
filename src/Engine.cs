@@ -309,6 +309,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _localGroup = "";
 	private string _localNotice = "";
 	private int _localFirst = 1;
+	// Snapshot used to allocate one LocalTrackView per row on every publish (5000 objects,
+	// 5-10x/s). The view list is keyed by the page, the filters and a revision bumped by every
+	// library mutation, and the same List instance is handed out until that key changes; no
+	// published list is ever mutated in place, so a reader can keep it.
+	private List<LocalTrackView> _localRowsCache = new List<LocalTrackView>();
+	private string _localRowsKey;
+	private int _localRowsRevision;
 	// The game's F7 local page pages the 10-row browser snapshot; the PC workbench still
 	// scrolls the whole index. They cannot share one cursor.
 	private int _localUiFirst;
@@ -1433,6 +1440,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_localGate)
 		{
 			_localGeneration++;
+			_localRowsRevision++;
 			_localFolders.Clear();
 			_localTracks.Clear();
 			_localFolder = "";
@@ -1662,6 +1670,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				lock (_localGate)
 				{
 					_localGeneration++;
+					_localRowsRevision++;
 					_localTracks.Clear();
 					_localTracks.AddRange(found.OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase));
 					_localReady = true;
@@ -1824,6 +1833,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				_localTracks.Clear();
 				_localTracks.AddRange(loaded);
+				_localRowsRevision++;
 				_localReady = loaded.Count > 0;
 				committed = true;
 			}
@@ -1878,6 +1888,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_localGate)
 		{
 			_localFavorites.Clear();
+			_localRowsRevision++;
 			foreach (var pair in loaded)
 			{
 				_localFavorites.Add(pair.Key, pair.Value);
@@ -1941,10 +1952,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					Title = RoomHex.Text(track.Title, 160), Artist = RoomHex.Text(track.Artist, 160)
 				};
+				_localRowsRevision++;
 			}
 			else
 			{
 				_localFavorites.Remove(id);
+				_localRowsRevision++;
 			}
 			_localNotice = saved ? "已收藏" : "已取消收藏";
 		}
@@ -2019,6 +2032,34 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			int unavailable = string.IsNullOrEmpty(track.Path) ? 1 : 0;
 			rows.Add("local_favorite_row=" + track.Id + "\t" + unavailable.ToString(CultureInfo.InvariantCulture));
 		}
+	}
+
+	/// <summary>The visible local rows in the shape the UI reads. Rebuilt only when the page, the
+	/// filters or the library revision changed, so an idle publish reuses the same list instead
+	/// of allocating thousands of view objects. Snapshot hands that instance out; nothing here
+	/// mutates a list once it has been published.</summary>
+	List<LocalTrackView> LocalRowsView()
+	{
+		string key;
+		lock (_localGate)
+		{
+			key = _localRowsRevision.ToString(CultureInfo.InvariantCulture)
+				+ "|" + _localFirst.ToString(CultureInfo.InvariantCulture)
+				+ "|" + _localTracks.Count.ToString(CultureInfo.InvariantCulture)
+				+ "|" + _localFolder + "|" + _localQuery + "|" + _localMode + "|" + _localGroup;
+		}
+		if (_localRowsKey != null && string.Equals(_localRowsKey, key, StringComparison.Ordinal))
+		{
+			return _localRowsCache;
+		}
+		List<LocalTrackView> rows = LocalVisible().Select(x => new LocalTrackView
+		{
+			Id = x.Id, Path = x.Path, Title = x.Title, Artist = x.Artist,
+			Album = x.Album, Duration = x.Duration
+		}).ToList();
+		_localRowsCache = rows;
+		_localRowsKey = key;
+		return rows;
 	}
 
 	List<LocalTrack> LocalVisible()
@@ -2268,6 +2309,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 							return string.Equals(candidate, prefix, StringComparison.OrdinalIgnoreCase)
 								|| candidate.StartsWith(prefix + "\\", StringComparison.OrdinalIgnoreCase);
 						});
+						_localRowsRevision++;
 					}
 					_localReady = _localTracks.Count > 0;
 				}
@@ -3072,7 +3114,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 		SpatialPose pose = SpatialProcessor.ReadPose(Path.Combine(Root, "ncm_spatial_pose.txt"), now);
-		_spatial.Pose = pose;
+		// The decoder thread reads this pose for every buffer: publish it as one gated copy.
+		_spatial.SetPose(pose);
 		_spatialState = pose.Valid ? "active" : "fallback";
 	}
 
@@ -3103,6 +3146,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>Verify seam: capture mania work instead of scheduling it, so a test can prove
 	/// a 128 MB prepare_play is never run on Player.Tick's state loop.</summary>
 	internal static Action<Action> ManiaPost = null;
+
+	// Set when a scan is queued, cleared when it finishes (including failure), so a second
+	// F7 open cannot stack another full pass of every .osz behind it.
+	private volatile bool _maniaScanPending;
 
 	/// <summary>Network work must not block the state loop: Player.Tick lives there. Verify
 	/// installs offline transports on ManiaCatalog, and those assertions need to be synchronous,
@@ -3140,8 +3187,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 		case "scan":
 			// Opening every .osz belongs on the command worker like search/download: doing it
-			// here stopped ncm_state.txt, Player.Tick and the F7 run file for seconds.
-			ManiaWork(() => _mania.Scan());
+			// here stopped ncm_state.txt, Player.Tick and the F7 run file for seconds. A pending
+			// scan is deduped: reopening F7 twice used to queue two full passes and starve other
+			// commands behind them.
+			if (!_maniaScanPending)
+			{
+				_maniaScanPending = true;
+				ManiaWork(delegate
+				{
+					try
+					{
+						_mania.Scan();
+					}
+					finally
+					{
+						_maniaScanPending = false;
+					}
+				});
+			}
 			break;
 		case "search":
 			{
@@ -4190,11 +4253,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				obj.LocalPlaying = _localPlaying;
 				obj.LocalFolders = new List<string>(_localFolders);
 			}
-			obj.LocalRows = LocalVisible().Select(x => new LocalTrackView
-			{
-				Id = x.Id, Path = x.Path, Title = x.Title, Artist = x.Artist,
-				Album = x.Album, Duration = x.Duration
-			}).ToList();
+			obj.LocalRows = LocalRowsView();
 			obj.ResumeTitle = _resumeTitle;
 			obj.ResumePos = _resumePos;
 			obj.RecentRows = _recent.Take(8).Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist).ToList();

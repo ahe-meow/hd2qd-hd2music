@@ -162,6 +162,9 @@ namespace Hd2Qd.HD2Music
         TextBlock _localEmpty;
         Button[] _localModeButtons;
         string _localSignature = "";
+        // The engine hands out one list instance per visible set, so identity is the exact
+        // "the rows changed" signal; the string signature is the cheap fallback.
+        List<LocalTrackView> _localShownRows;
         string _localFolderSignature = "";
         // A 5000-file folder built thousands of visual trees in one pass and froze the window.
         // RefreshLocal keeps the snapshot here and AddLocalRows adds it in bounded batches.
@@ -3416,13 +3419,20 @@ namespace Hd2Qd.HD2Music
             _localNotice.Text = string.IsNullOrEmpty(state.LocalNotice)
                 ? state.LocalBusy ? I18n.Text("正在扫描本地音乐…") : ""
                 : state.LocalNotice;
-            string signature = state.LocalMode + "|" + state.LocalGroup + "|" + state.LocalQuery + "|"
-                + state.LocalFirst + "|" + string.Join("|", state.LocalRows.Select(x => x.Id + x.Title + x.Artist));
-            if (signature == _localSignature)
+            // A join of Id+Title+Artist over every row ran on the UI thread on every 300 ms
+            // tick (5000 rows at the cap). The engine hands out the same list instance until the
+            // visible set changes, so the serial, the filters and the first/last row id are
+            // enough to tell a new list from the one already shown.
+            string signature = state.LocalSerial + "|" + state.LocalTotal + "|" + state.LocalMode + "|"
+                + state.LocalGroup + "|" + state.LocalQuery + "|" + state.LocalRows.Count + "|"
+                + (state.LocalRows.Count == 0 ? ""
+                    : state.LocalRows[0].Id + "|" + state.LocalRows[state.LocalRows.Count - 1].Id);
+            if (signature == _localSignature && ReferenceEquals(state.LocalRows, _localShownRows))
             {
                 return;
             }
             _localSignature = signature;
+            _localShownRows = state.LocalRows;
             // Bump the serial first: any batch still queued for the previous snapshot stops on
             // its next tick instead of appending stale rows to the new list.
             _localBatchSerial++;

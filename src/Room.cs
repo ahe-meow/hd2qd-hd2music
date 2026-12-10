@@ -94,7 +94,17 @@ internal sealed class RoomFeed : IDisposable
 			{
 				RoomTransport.Stream(_url, since, line =>
 				{
-					Dictionary<string, object> envelope = RoomJson.Parse(line);
+					// One malformed relay line is not a transport failure: skipping it keeps the
+					// valid packets behind it in the same batch and leaves Ready/backoff alone.
+					Dictionary<string, object> envelope;
+					try
+					{
+						envelope = RoomJson.Parse(line);
+					}
+					catch
+					{
+						return;
+					}
 					if (envelope == null)
 					{
 						return;
@@ -110,7 +120,15 @@ internal sealed class RoomFeed : IDisposable
 						return;
 					}
 					long at = Wall();
-					RoomPacket packet = _accept(text, at);
+					RoomPacket packet;
+					try
+					{
+						packet = _accept(text, at);
+					}
+					catch
+					{
+						return;
+					}
 					if (packet == null)
 					{
 						return;

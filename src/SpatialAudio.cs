@@ -65,14 +65,37 @@ public struct SpatialPose
 /// stereo when no fresh pose is available.</summary>
 public sealed class SpatialProcessor
 {
+	const int SampleRate = 44100;
+
 	public volatile bool Enabled;
-	public SpatialPose Pose;
-	readonly byte[] _delay = new byte[44100 * 4 / 2];
+
+	/// <summary>The pose is written by the state loop and read by the decoder thread. It is a
+	/// struct, so a bare field let one 100 ms buffer mix two poses; both sides copy it under this
+	/// gate, which is held for the copy only, never across a buffer.</summary>
+	readonly object _poseGate = new object();
+	SpatialPose _pose;
+	readonly byte[] _delay = new byte[SampleRate * 4 / 2];
 	int _delayAt;
+
+	public void SetPose(SpatialPose pose)
+	{
+		lock (_poseGate)
+		{
+			_pose = pose;
+		}
+	}
+
+	public SpatialPose GetPose()
+	{
+		lock (_poseGate)
+		{
+			return _pose;
+		}
+	}
 
 	public byte[] Apply(byte[] pcm)
 	{
-		SpatialPose pose = Pose;
+		SpatialPose pose = GetPose();
 		if (!Enabled || !pose.Valid || pcm == null || pcm.Length < 4)
 		{
 			return pcm;
@@ -83,6 +106,17 @@ public sealed class SpatialProcessor
 		double left = gain * (1.0 - Math.Max(0.0, pan) * 0.7);
 		double right = gain * (1.0 - Math.Max(0.0, -pan) * 0.7);
 		byte[] result = new byte[pcm.Length];
+		// The reflection is the input from pose.ReflectionDelay seconds ago. Reading the ring at
+		// the write cursor (what this used to do) always returned the oldest sample, so every
+		// reflection came back a fixed half second late: a slapback echo, not a room.
+		bool reflect = pose.Reflection && _delay.Length >= 4;
+		int delayBytes = 0;
+		if (reflect)
+		{
+			int delayFrames = (int)Math.Round(pose.ReflectionDelay * (double)SampleRate);
+			int maxFrames = _delay.Length / 4 - 1;
+			delayBytes = Math.Max(0, Math.Min(maxFrames, delayFrames)) * 4;
+		}
 		// The decoder hands over interleaved 16-bit stereo: L at i*4, R at i*4+2. Iterate whole
 		// frames, not pcm.Length/2 mono samples, or the last write runs past the array; a buffer
 		// that is not a whole number of frames keeps its tail bytes untouched.
@@ -94,16 +128,17 @@ public sealed class SpatialProcessor
 			short sampleRight = (short)(pcm[at + 2] | (pcm[at + 3] << 8));
 			short l = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, sampleLeft * left));
 			short r = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, sampleRight * right));
-			if (pose.Reflection && _delay.Length >= 4)
+			if (reflect)
 			{
-				int delayAt = _delayAt & ~3;
-				short oldLeft = (short)(_delay[delayAt] | (_delay[delayAt + 1] << 8));
-				short oldRight = (short)(_delay[delayAt + 2] | (_delay[delayAt + 3] << 8));
-				_delay[delayAt] = (byte)(sampleLeft & 0xff);
-				_delay[delayAt + 1] = (byte)((sampleLeft >> 8) & 0xff);
-				_delay[delayAt + 2] = (byte)(sampleRight & 0xff);
-				_delay[delayAt + 3] = (byte)((sampleRight >> 8) & 0xff);
-				_delayAt = (delayAt + 4) % _delay.Length;
+				int write = _delayAt & ~3;
+				int readAt = (write - delayBytes + _delay.Length) % _delay.Length;
+				short oldLeft = (short)(_delay[readAt] | (_delay[readAt + 1] << 8));
+				short oldRight = (short)(_delay[readAt + 2] | (_delay[readAt + 3] << 8));
+				_delay[write] = (byte)(sampleLeft & 0xff);
+				_delay[write + 1] = (byte)((sampleLeft >> 8) & 0xff);
+				_delay[write + 2] = (byte)(sampleRight & 0xff);
+				_delay[write + 3] = (byte)((sampleRight >> 8) & 0xff);
+				_delayAt = (write + 4) % _delay.Length;
 				l = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, l + oldLeft * pose.ReflectionLevel));
 				r = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, r + oldRight * pose.ReflectionLevel));
 			}

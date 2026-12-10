@@ -1070,9 +1070,22 @@ public sealed class ManiaCatalog
 		try { File.Delete(Path.Combine(RootPath, "ncm_mania_run.txt")); } catch { }
 		try
 		{
+			// Prepare creates its session folder on the worker while F7 may press leave here.
+			// Only genuinely stale folders are ours to remove; a fresh one is that pending run.
+			DateTime staleBefore = DateTime.UtcNow.AddMinutes(-1.0);
 			foreach (string stale in Directory.GetDirectories(RootPath, "mania_session_*"))
 			{
-				try { Directory.Delete(stale, true); } catch { }
+				try
+				{
+					if (Directory.GetLastWriteTimeUtc(stale) > staleBefore)
+					{
+						continue;
+					}
+					Directory.Delete(stale, true);
+				}
+				catch
+				{
+				}
 			}
 		}
 		catch

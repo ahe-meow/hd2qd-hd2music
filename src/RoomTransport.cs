@@ -13,6 +13,10 @@ internal static class RoomTransport
 {
 	public const string LobbyUrl = "https://ntfy.sh/hd2music-public-lobby-v1";
 
+	/// <summary>Verify seam: an offline feed supplies the lines the room worker would read from
+	/// ntfy. The production stream is the default; no room code depends on the injection.</summary>
+	internal static Action<string, string, Action<string>> StreamSource;
+
 	static HttpWebRequest Request(string url, string method, int timeout)
 	{
 		var request = (HttpWebRequest)WebRequest.Create(url);
@@ -49,6 +53,12 @@ internal static class RoomTransport
 	/// stays open until the relay closes it. A 429 carries Retry-After in a response header.</summary>
 	public static void Stream(string url, string since, Action<string> line, int timeout = 65000)
 	{
+		Action<string, string, Action<string>> source = StreamSource;
+		if (source != null)
+		{
+			source(url, since, line);
+			return;
+		}
 		HttpWebRequest request = Request(url + "/json?since=" + since, "GET", timeout);
 		using (WebResponse response = request.GetResponse())
 		using (StreamReader reader = new StreamReader(response.GetResponseStream(), new UTF8Encoding(false, false)))

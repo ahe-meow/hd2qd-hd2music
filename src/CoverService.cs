@@ -34,6 +34,44 @@ internal static class CoverService
 
 	private const int MaxImageBytes = 786432;
 
+	/// <summary>WIC materialises the whole frame before the crop, so a 786 KB PNG that declares
+	/// 60000x60000 pixels would allocate gigabytes. Every decode entry point refuses a frame
+	/// over this many pixels and falls back to no cover.</summary>
+	internal const int MaxDecodePixels = 4000000;
+
+	internal static bool PixelCapExceeded(int width, int height)
+	{
+		// An unknown size is not "over the cap": the decoder's own width/height guard rejects it.
+		return width > 0 && height > 0 && (long)width * height > MaxDecodePixels;
+	}
+
+	/// <summary>Read only the image header: no pixel buffer is allocated, so the cap can be
+	/// applied before the decoder is asked for a bitmap. False when the header cannot be read,
+	/// which leaves the format to the normal WIC/ffmpeg path.</summary>
+	internal static bool ProbeSize(byte[] image, out int width, out int height)
+	{
+		width = 0;
+		height = 0;
+		if (image == null || image.Length == 0)
+		{
+			return false;
+		}
+		try
+		{
+			using (MemoryStream stream = new MemoryStream(image, writable: false))
+			{
+				BitmapFrame frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+				width = frame.PixelWidth;
+				height = frame.PixelHeight;
+				return true;
+			}
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
 	/// <summary>Cover bytes already read from a local file (ID3 APIC / MP4 covr). Uses the same
 	/// WIC/ffmpeg decode pipeline as a downloaded image, with no network hop.</summary>
 	public static CoverArt LoadBytes(byte[] image, int size, bool thumbnail)
@@ -191,6 +229,11 @@ internal static class CoverService
 	/// is used only for an image WIC cannot read.</summary>
 	private static byte[] Decode(string ffmpeg, byte[] image, int side)
 	{
+		// The header decides before any decoder allocates a full-size bitmap.
+		if (ProbeSize(image, out int probedWidth, out int probedHeight) && PixelCapExceeded(probedWidth, probedHeight))
+		{
+			return null;
+		}
 		byte[] pixels = DecodeWic(image, side);
 		if (pixels == null && !string.IsNullOrEmpty(ffmpeg) && File.Exists(ffmpeg))
 		{
@@ -210,7 +253,7 @@ internal static class CoverService
 			}
 			int width = frame.PixelWidth;
 			int height = frame.PixelHeight;
-			if (width <= 0 || height <= 0)
+			if (width <= 0 || height <= 0 || PixelCapExceeded(width, height))
 			{
 				return null;
 			}

@@ -267,7 +267,27 @@ namespace Hd2Qd.HD2Music.Verify
             CheckAudioDevices(asm);
             CheckSpatial(asm);
             CheckSpatialMix(asm);
+            CheckSpatialReflectionDelay(asm);
+            CheckSpatialPoseGate(asm);
+            try { CheckCoverPixelCap(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("cover pixel cap check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckMania(asm);
+            try { CheckManiaScanDedupe(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("mania scan dedupe check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaLeaveKeepsFreshSession(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("mania leave check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckManiaScanOffThread(asm); }
             catch (Exception e)
             {
@@ -279,6 +299,12 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("local list batching check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckLocalRowsSnapshotReuse(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local rows snapshot check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             try { CheckManiaPlayChain(asm); }
             catch (Exception e)
@@ -346,6 +372,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckTwoNodeRoom(asm);
             CheckHandoffFlow(asm);
             CheckReceiveLobbyLink(asm);
+            try { CheckRoomFeedSkipsMalformedLine(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room feed malformed line check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckNoGameGate(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
@@ -3319,7 +3351,7 @@ namespace Hd2Qd.HD2Music.Verify
             poseType.GetField("X").SetValue(pose, -5f);
             poseType.GetField("Y").SetValue(pose, 0f);
             poseType.GetField("Z").SetValue(pose, 0f);
-            processorType.GetField("Pose").SetValue(processor, pose);
+            processorType.GetMethod("SetPose").Invoke(processor, new[] { pose });
             processorType.GetField("Enabled").SetValue(processor, true);
 
             const int frames = 480;
@@ -3381,6 +3413,271 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("spatial mix walks stereo frames, pans L/R and leaves a short tail intact");
+        }
+
+        /// <summary>The pose carries a reflection delay, but the delay line was always read at
+        /// the write cursor, i.e. exactly one buffer length (0.5 s) back: every room reflection
+        /// came out as a fixed slapback echo. Read it delayFrames before the cursor instead, and
+        /// a delay of 0 must not invent an echo out of the unwritten part of the ring.</summary>
+        static void CheckSpatialReflectionDelay(Assembly asm)
+        {
+            Type poseType = asm.GetType("Hd2Qd.HD2Music.SpatialPose", true);
+            Type processorType = asm.GetType("Hd2Qd.HD2Music.SpatialProcessor", true);
+            MethodInfo apply = processorType.GetMethod("Apply");
+            MethodInfo setPoseMethod = processorType.GetMethod("SetPose");
+            FieldInfo poseField = processorType.GetField("Pose");
+            if (apply == null || (setPoseMethod == null && poseField == null))
+            {
+                Fail("spatial reflection: SpatialProcessor.Apply or its pose seam is missing");
+                return;
+            }
+            const int frames = 480;
+            const int delayFrames = 44;
+            Func<float, float, object> makePose = delegate (float delay, float level)
+            {
+                object pose = Activator.CreateInstance(poseType);
+                poseType.GetField("Valid").SetValue(pose, true);
+                poseType.GetField("Reflection").SetValue(pose, true);
+                poseType.GetField("X").SetValue(pose, 0f);
+                poseType.GetField("Y").SetValue(pose, 0f);
+                poseType.GetField("Z").SetValue(pose, 1f);
+                poseType.GetField("ReflectionDelay").SetValue(pose, delay);
+                poseType.GetField("ReflectionLevel").SetValue(pose, level);
+                return pose;
+            };
+            Func<object, object, byte[]> run = delegate (object processor, object pose)
+            {
+                if (setPoseMethod != null) setPoseMethod.Invoke(processor, new[] { pose });
+                else poseField.SetValue(processor, pose);
+                var pcm = new byte[frames * 4];
+                pcm[0] = 0x10; pcm[1] = 0x27;       // L = 10000
+                pcm[2] = 0x10; pcm[3] = 0x27;       // R = 10000
+                return (byte[])apply.Invoke(processor, new object[] { pcm });
+            };
+            Func<byte[], int, int> read = delegate (byte[] buffer, int at) { return (short)(buffer[at] | (buffer[at + 1] << 8)); };
+            object echo = Activator.CreateInstance(processorType);
+            processorType.GetField("Enabled").SetValue(echo, true);
+            byte[] mixed = run(echo, makePose(0.001f, 0.5f));
+            int first = -1;
+            for (int i = 1; i < frames; i++)
+            {
+                if (read(mixed, i * 4) != 0 || read(mixed, i * 4 + 2) != 0)
+                {
+                    first = i;
+                    break;
+                }
+            }
+            if (first != delayFrames)
+            {
+                Fail("spatial reflection: a 1 ms delay echoed at frame " + first + " instead of frame "
+                    + delayFrames + " (the delay line is read at a fixed 0.5 s)");
+                return;
+            }
+            int level = read(mixed, delayFrames * 4);
+            if (Math.Abs(level - 5000) > 40)
+            {
+                Fail("spatial reflection: the delayed copy is " + level
+                    + ", expected ~5000 (level 0.5 of the 10000 impulse)");
+                return;
+            }
+            object zero = Activator.CreateInstance(processorType);
+            processorType.GetField("Enabled").SetValue(zero, true);
+            byte[] none = run(zero, makePose(0f, 0.5f));
+            for (int i = 1; i < frames; i++)
+            {
+                if (read(none, i * 4) != 0 || read(none, i * 4 + 2) != 0)
+                {
+                    Fail("spatial reflection: a zero delay echoed frame " + i
+                        + " out of the unwritten ring instead of staying silent");
+                    return;
+                }
+            }
+            Pass("spatial reflection reads the delay line at the pose's delay, not at a fixed 0.5 s");
+        }
+
+        static object PoseOf(Type poseType, float x, bool reflection, float delay, float level)
+        {
+            object pose = Activator.CreateInstance(poseType);
+            poseType.GetField("Valid").SetValue(pose, true);
+            poseType.GetField("Reflection").SetValue(pose, reflection);
+            poseType.GetField("X").SetValue(pose, x);
+            poseType.GetField("Y").SetValue(pose, 0f);
+            poseType.GetField("Z").SetValue(pose, 1f);
+            poseType.GetField("ReflectionDelay").SetValue(pose, delay);
+            poseType.GetField("ReflectionLevel").SetValue(pose, level);
+            return pose;
+        }
+
+        /// <summary>SpatialProcessor.Pose is a 28-byte struct: the state loop wrote it while the
+        /// decoder read it, so one 100 ms buffer could mix two poses. Both sides go through a
+        /// gate that is held only for the struct copy, so the audio thread never blocks.</summary>
+        static void CheckSpatialPoseGate(Assembly asm)
+        {
+            Type poseType = asm.GetType("Hd2Qd.HD2Music.SpatialPose", true);
+            Type processorType = asm.GetType("Hd2Qd.HD2Music.SpatialProcessor", true);
+            MethodInfo setPose = processorType.GetMethod("SetPose");
+            MethodInfo getPose = processorType.GetMethod("GetPose");
+            if (setPose == null || getPose == null)
+            {
+                Fail("spatial pose: SetPose/GetPose are missing, so the pose is still a bare struct field");
+                return;
+            }
+            if (processorType.GetField("Pose") != null)
+            {
+                Fail("spatial pose: the public Pose field must be replaced by SetPose/GetPose");
+                return;
+            }
+            object processor = Activator.CreateInstance(processorType);
+            object a = PoseOf(poseType, 1f, false, 0f, 0f);
+            object b = PoseOf(poseType, 2f, true, 0.001f, 0.5f);
+            Exception thrown = null;
+            var writer = new Thread(delegate ()
+            {
+                try
+                {
+                    for (int i = 0; i < 50000; i++)
+                    {
+                        setPose.Invoke(processor, new object[] { (i & 1) == 0 ? a : b });
+                    }
+                }
+                catch (Exception e)
+                {
+                    thrown = e;
+                }
+            });
+            writer.IsBackground = true;
+            writer.Start();
+            int sawA = 0;
+            int sawB = 0;
+            for (int i = 0; i < 50000; i++)
+            {
+                object pose = getPose.Invoke(processor, null);
+                bool valid = (bool)poseType.GetField("Valid").GetValue(pose);
+                // The processor starts with the zero pose before the first publish; that is
+                // the documented fallback, not a torn read of two published poses.
+                if (!valid)
+                {
+                    continue;
+                }
+                bool reflection = (bool)poseType.GetField("Reflection").GetValue(pose);
+                float x = (float)poseType.GetField("X").GetValue(pose);
+                float delay = (float)poseType.GetField("ReflectionDelay").GetValue(pose);
+                float level = (float)poseType.GetField("ReflectionLevel").GetValue(pose);
+                if (valid && !reflection && x == 1f && delay == 0f && level == 0f)
+                {
+                    sawA++;
+                    continue;
+                }
+                if (valid && reflection && x == 2f && delay == 0.001f && level == 0.5f)
+                {
+                    sawB++;
+                    continue;
+                }
+                writer.Join();
+                Fail("spatial pose: a torn read mixed two poses (x=" + x + " reflection=" + reflection + ")");
+                return;
+            }
+            writer.Join();
+            if (thrown != null)
+            {
+                Fail("spatial pose: SetPose threw " + thrown.GetType().Name + ": " + thrown.Message);
+                return;
+            }
+            if (sawA == 0 || sawB == 0)
+            {
+                Fail("spatial pose: GetPose never returned both published poses (A=" + sawA + " B=" + sawB + ")");
+                return;
+            }
+            Pass("spatial pose is published and read as one copy under a gate");
+        }
+
+        /// <summary>A 786 KB PNG can declare 60000x60000 pixels, and WIC allocates the whole
+        /// bitmap before any crop. The header is probed first and an oversized frame is no cover.</summary>
+        static void CheckCoverPixelCap(Assembly asm)
+        {
+            Type coverType = asm.GetType("Hd2Qd.HD2Music.CoverService", true);
+            Type artType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            MethodInfo loadBytes = coverType.GetMethod("LoadBytes", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo probe = coverType.GetMethod("ProbeSize", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo cap = coverType.GetMethod("PixelCapExceeded", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            if (loadBytes == null || probe == null || cap == null)
+            {
+                Fail("cover pixel cap: CoverService.LoadBytes/ProbeSize/PixelCapExceeded is missing");
+                return;
+            }
+            if (!(bool)cap.Invoke(null, new object[] { 2000, 2001 }) || (bool)cap.Invoke(null, new object[] { 2000, 2000 })
+                || (bool)cap.Invoke(null, new object[] { 0, 10 }))
+            {
+                Fail("cover pixel cap: the 4M-pixel boundary or the zero-size rejection is wrong");
+                return;
+            }
+            byte[] huge = HugePng(60000, 60000);
+            var args = new object[] { huge, 0, 0 };
+            if (!(bool)probe.Invoke(null, args) || (int)args[1] != 60000 || (int)args[2] != 60000)
+            {
+                Fail("cover pixel cap: the header probe did not report the crafted 60000x60000 frame");
+                return;
+            }
+            object art = loadBytes.Invoke(null, new object[] { huge, 24, false });
+            if (art == null || !string.IsNullOrEmpty((string)artType.GetField("Preview").GetValue(art)))
+            {
+                Fail("cover pixel cap: an oversized PNG decoded instead of falling back to no cover");
+                return;
+            }
+            byte[] tiny = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==");
+            object ok = loadBytes.Invoke(null, new object[] { tiny, 24, false });
+            if (ok == null || ((byte[])artType.GetField("Texture").GetValue(ok)).Length == 0)
+            {
+                Fail("cover pixel cap: a valid small PNG no longer decodes");
+                return;
+            }
+            Pass("cover decode probes the header and refuses a frame over 4M pixels");
+        }
+
+        /// <summary>A PNG whose IHDR declares width x height but whose IDAT is a stub: enough for
+        /// a header probe, which is exactly what a hostile download or APIC frame looks like.</summary>
+        static byte[] HugePng(int width, int height)
+        {
+            var bytes = new List<byte>();
+            bytes.AddRange(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+            var ihdr = new byte[13];
+            ihdr[0] = (byte)(width >> 24); ihdr[1] = (byte)(width >> 16); ihdr[2] = (byte)(width >> 8); ihdr[3] = (byte)width;
+            ihdr[4] = (byte)(height >> 24); ihdr[5] = (byte)(height >> 16); ihdr[6] = (byte)(height >> 8); ihdr[7] = (byte)height;
+            ihdr[8] = 8;    // bit depth
+            ihdr[9] = 2;    // truecolour RGB
+            AppendPngChunk(bytes, "IHDR", ihdr);
+            // A zlib stream of a handful of zero bytes: a real decoder rejects it as short, but
+            // the IHDR above is all the probe and the guard need.
+            AppendPngChunk(bytes, "IDAT", new byte[] { 0x78, 0x9C, 0x63, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01 });
+            AppendPngChunk(bytes, "IEND", new byte[0]);
+            return bytes.ToArray();
+        }
+
+        static void AppendPngChunk(List<byte> target, string type, byte[] data)
+        {
+            target.Add((byte)(data.Length >> 24)); target.Add((byte)(data.Length >> 16));
+            target.Add((byte)(data.Length >> 8)); target.Add((byte)data.Length);
+            var typed = new byte[4 + data.Length];
+            Encoding.ASCII.GetBytes(type, 0, 4, typed, 0);
+            Buffer.BlockCopy(data, 0, typed, 4, data.Length);
+            target.AddRange(typed);
+            uint crc = PngCrc(typed);
+            target.Add((byte)(crc >> 24)); target.Add((byte)(crc >> 16));
+            target.Add((byte)(crc >> 8)); target.Add((byte)crc);
+        }
+
+        static uint PngCrc(byte[] data)
+        {
+            uint crc = 0xFFFFFFFFu;
+            foreach (byte value in data)
+            {
+                crc ^= value;
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    crc = (crc & 1u) != 0u ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+                }
+            }
+            return crc ^ 0xFFFFFFFFu;
         }
 
         /// <summary>scan opens every .osz and art decodes up to eight covers. Both used to run
@@ -3464,6 +3761,121 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
             Pass("mania scan returns at once, runs through ManiaWork and publishes the rows afterwards");
+        }
+
+        /// <summary>Now that scan runs on the worker, nothing deduped it: opening F7 twice queued
+        /// two full .osz passes and starved the other commands. A scan that is already pending
+        /// drops a repeat request, and the next request after it finishes runs again.</summary>
+        static void CheckManiaScanDedupe(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags statics = BindingFlags.Static | BindingFlags.NonPublic;
+            FieldInfo post = engineType.GetField("ManiaPost", statics);
+            if (command == null || snapshot == null || post == null)
+            {
+                Fail("mania scan dedupe: Engine command, Snapshot or ManiaPost seam is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-dedupe-" + Guid.NewGuid().ToString("N"));
+            string charts = Path.Combine(root, "mania_beatmaps");
+            Directory.CreateDirectory(charts);
+            File.WriteAllBytes(Path.Combine(charts, "one.osz"), ManiaOsz("Dedupe Song"));
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("_mania", instance).SetValue(engine, Activator.CreateInstance(catalogType, root));
+            Action<Action> previous = (Action<Action>)post.GetValue(null);
+            var posted = new List<Action>();
+            post.SetValue(null, (Action<Action>)(a => posted.Add(a)));
+            Func<string> notice = delegate ()
+            {
+                object state = snapshot.Invoke(engine, null);
+                return (string)state.GetType().GetField("ManiaNotice").GetValue(state);
+            };
+            try
+            {
+                command.Invoke(engine, new object[] { "mania scan", 0.0 });
+                command.Invoke(engine, new object[] { "mania scan", 0.0 });
+                if (posted.Count != 1)
+                {
+                    Fail("mania scan dedupe: two scan commands while one is pending queued " + posted.Count + " passes");
+                    return;
+                }
+                posted[0].Invoke();
+                if (notice() != "本地谱面 1 个")
+                {
+                    Fail("mania scan dedupe: the first scan published \"" + notice() + "\"");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania scan", 0.0 });
+                if (posted.Count != 2)
+                {
+                    Fail("mania scan dedupe: a scan after the first finished was dropped (queued " + posted.Count + ")");
+                    return;
+                }
+                posted[1].Invoke();
+                if (notice() != "本地谱面 1 个")
+                {
+                    Fail("mania scan dedupe: the second scan published \"" + notice() + "\"");
+                    return;
+                }
+            }
+            finally
+            {
+                post.SetValue(null, previous);
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania scan drops repeats while one is pending and runs again once it finishes");
+        }
+
+        /// <summary>Leave's wildcard cleanup ran while Prepare (on the worker) had just created its
+        /// session folder, so that F7 press failed with 谱面或音频无法读取. Only folders older than
+        /// a minute are stale.</summary>
+        static void CheckManiaLeaveKeepsFreshSession(Assembly asm)
+        {
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            MethodInfo leave = catalogType.GetMethod("Leave");
+            if (leave == null)
+            {
+                Fail("mania leave: ManiaCatalog.Leave is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-leave-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(root, "mania_beatmaps"));
+            // Prepare writes its session folder beside mania_beatmaps/, not inside it: that is
+            // the directory Leave's wildcard sweeps.
+            string fresh = Path.Combine(root, "mania_session_fresh001");
+            string stale = Path.Combine(root, "mania_session_stale001");
+            Directory.CreateDirectory(fresh);
+            Directory.CreateDirectory(stale);
+            File.WriteAllText(Path.Combine(fresh, "hits.txt"), "", Encoding.ASCII);
+            File.WriteAllText(Path.Combine(stale, "hits.txt"), "", Encoding.ASCII);
+            try
+            {
+                DateTime old = DateTime.UtcNow.AddMinutes(-5);
+                Directory.SetLastWriteTimeUtc(stale, old);
+                File.SetLastWriteTimeUtc(Path.Combine(stale, "hits.txt"), old);
+                object catalog = Activator.CreateInstance(catalogType, root);
+                leave.Invoke(catalog, null);
+                if (!Directory.Exists(fresh))
+                {
+                    Fail("mania leave: the cleanup deleted the session folder Prepare had just created");
+                    return;
+                }
+                if (Directory.Exists(stale))
+                {
+                    Fail("mania leave: a five-minute-old session folder survived the cleanup");
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania leave keeps a fresh session folder and still removes stale ones");
         }
 
         /// <summary>Pump the current dispatcher once at Background priority: the next queued
@@ -3561,6 +3973,93 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("the local list realizes " + realized + " of " + count + " containers (virtualized)");
+        }
+
+        /// <summary>Snapshot built one LocalTrackView per row on every publish (5000 objects,
+        /// 5-10x/s) and the view then joined Id+Title+Artist for the whole list each tick. Both
+        /// now key off a cheap signature: unchanged snapshots share the same list instance.</summary>
+        static void CheckLocalRowsSnapshotReuse(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            FieldInfo rowsField = stateType == null ? null : stateType.GetField("LocalRows");
+            if (command == null || snapshot == null || rowsField == null || playerType == null)
+            {
+                Fail("local rows snapshot: the engine snapshot seam is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-localrows-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(root, "music");
+            Directory.CreateDirectory(music);
+            var tracks = new List<Dictionary<string, object>>();
+            for (int i = 0; i < 500; i++)
+            {
+                string path = Path.Combine(music, "t" + i.ToString("000", CultureInfo.InvariantCulture) + ".mp3");
+                File.WriteAllText(path, new string('x', 64));
+                tracks.Add(new Dictionary<string, object>
+                {
+                    { "id", (0x100000 + i).ToString("x", CultureInfo.InvariantCulture).PadLeft(24, '0') },
+                    { "path", path },
+                    { "title", "曲" + (i + 1).ToString("000", CultureInfo.InvariantCulture) },
+                    { "artist", "歌手" },
+                    { "album", "专辑" },
+                    { "duration", 1.0 },
+                    { "cover", "AQID" }
+                });
+            }
+            File.WriteAllText(Path.Combine(root, "ncm_local_index.json"), new JavaScriptSerializer().Serialize(
+                new Dictionary<string, object> { { "version", 2 }, { "tracks", tracks } }));
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            object player = Activator.CreateInstance(playerType,
+                Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+            engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+            try
+            {
+                command.Invoke(engine, new object[] { "local_music load", 0.0 });
+                object first = snapshot.Invoke(engine, null);
+                var rows1 = (System.Collections.IList)rowsField.GetValue(first);
+                if (rows1.Count != 500)
+                {
+                    Fail("local rows snapshot: the 500-track index published " + rows1.Count + " rows");
+                    return;
+                }
+                object second = snapshot.Invoke(engine, null);
+                var rows2 = (System.Collections.IList)rowsField.GetValue(second);
+                if (!ReferenceEquals(rows1, rows2))
+                {
+                    Fail("local rows snapshot: two unchanged snapshots rebuilt the " + rows2.Count
+                        + "-row view list instead of reusing it");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "local_music search 曲01", 0.0 });
+                object third = snapshot.Invoke(engine, null);
+                var rows3 = (System.Collections.IList)rowsField.GetValue(third);
+                if (ReferenceEquals(rows1, rows3))
+                {
+                    Fail("local rows snapshot: a filter change reused the previous rows");
+                    return;
+                }
+                if (rows3.Count != 10)
+                {
+                    Fail("local rows snapshot: the filter published " + rows3.Count + " rows, expected 10");
+                    return;
+                }
+                object fourth = snapshot.Invoke(engine, null);
+                if (!ReferenceEquals(rows3, (System.Collections.IList)rowsField.GetValue(fourth)))
+                {
+                    Fail("local rows snapshot: the filtered list was rebuilt on an unchanged snapshot");
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("local rows are rebuilt only when the visible set changes; unchanged snapshots share the list");
         }
 
         static void CheckMania(Assembly asm)
@@ -9161,6 +9660,113 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("room receive: streaming feed with poll fallback, incremental lobby and 429 backoff present");
+        }
+
+        static string _feedPacket;
+        static int _feedFed;
+        static readonly ManualResetEventSlim _feedDone = new ManualResetEventSlim(false);
+
+        /// <summary>The feed's (payload, now) delegate with the room closed over as null.
+        /// Generic so the delegate's return type matches the plugin's RoomPacket exactly.</summary>
+        static Delegate FeedAcceptFor<T>(object validator, object room) where T : class
+        {
+            return new Func<string, long, T>((text, at) => (T)validator.GetType()
+                .GetMethod("Accept", BindingFlags.Instance | BindingFlags.Public)
+                .Invoke(validator, new object[] { text, room, at }));
+        }
+
+        /// <summary>The fake ntfy stream: one malformed line, one open, one valid message, then it
+        /// blocks until the check is done and reports a transport end.</summary>
+        static void FeedSource(string url, string since, Action<string> line)
+        {
+            if (Interlocked.Exchange(ref _feedFed, 1) == 0)
+            {
+                line("{ this is not json at all");
+                line("{\"event\":\"open\"}");
+                string escaped = _feedPacket.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                line("{\"event\":\"message\",\"message\":\"" + escaped + "\",\"time\":"
+                    + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture) + "}");
+            }
+            _feedDone.Wait(3000);
+            throw new IOException("verify feed end");
+        }
+
+        /// <summary>One malformed ntfy line threw out of the stream callback, so the feed counted
+        /// it as a transport failure: Ready cleared, backoff doubled, and the valid packet behind
+        /// it in the same batch was never read.</summary>
+        static void CheckRoomFeedSkipsMalformedLine(Assembly asm)
+        {
+            Type feedType = asm.GetType("Hd2Qd.HD2Music.RoomFeed", true);
+            Type transportType = asm.GetType("Hd2Qd.HD2Music.RoomTransport", true);
+            Type identityType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            FieldInfo source = transportType == null ? null
+                : transportType.GetField("StreamSource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            MethodInfo packet = packetType == null ? null
+                : packetType.GetMethod("Packet", BindingFlags.Static | BindingFlags.Public);
+            MethodInfo drain = feedType == null ? null : feedType.GetMethod("Drain");
+            if (source == null || packet == null || drain == null)
+            {
+                Fail("room feed: RoomFeed.Drain or the RoomTransport.StreamSource seam is missing");
+                return;
+            }
+            object host = Activator.CreateInstance(identityType, new object[] { true, null, null, null });
+            string invitation = (string)identityType.GetField("Invitation").GetValue(host);
+            object guest = Activator.CreateInstance(identityType, new object[] { false, invitation, null, null });
+            object validator = Activator.CreateInstance(packetType, new object[] { null });
+            _feedPacket = (string)packet.Invoke(null, new object[] { host, "presence", "测试房间", "host", null });
+            _feedFed = 0;
+            _feedDone.Reset();
+            var acceptType = typeof(Func<,,>).MakeGenericType(typeof(string), typeof(long), packetType);
+            // RoomPacket.Accept is (payload, room, now); the feed closes over a null room.
+            Delegate accept = (Delegate)typeof(Program)
+                .GetMethod("FeedAcceptFor", BindingFlags.Static | BindingFlags.NonPublic)
+                .MakeGenericMethod(packetType)
+                .Invoke(null, new object[] { validator, guest });
+            Delegate feedSource = Delegate.CreateDelegate(typeof(Action<string, string, Action<string>>),
+                typeof(Program).GetMethod("FeedSource", BindingFlags.Static | BindingFlags.NonPublic));
+            object previous = source.GetValue(null);
+            source.SetValue(null, feedSource);
+            object feed = null;
+            try
+            {
+                feed = Activator.CreateInstance(feedType, new object[] { "https://ntfy.sh/verify-feed", accept });
+                Array events = null;
+                for (int i = 0; i < 200; i++)
+                {
+                    events = (Array)drain.Invoke(feed, null);
+                    if (events.Length > 0) break;
+                    Thread.Sleep(25);
+                }
+                if (events == null || events.Length != 1)
+                {
+                    Fail("room feed: a batch with one malformed line and one valid packet delivered "
+                        + (events == null ? 0 : events.Length) + " packets, expected 1");
+                    return;
+                }
+                if (!(bool)feedType.GetProperty("Ready").GetValue(feed))
+                {
+                    Fail("room feed: one malformed line cleared Ready as if the relay had failed");
+                    return;
+                }
+                long quiet = (long)feedType.GetProperty("QuietUntil").GetValue(feed);
+                if (quiet != 0L)
+                {
+                    Fail("room feed: one malformed line armed a " + quiet + " backoff window");
+                    return;
+                }
+            }
+            finally
+            {
+                _feedDone.Set();
+                if (feed is IDisposable disposable)
+                {
+                    try { disposable.Dispose(); } catch { }
+                }
+                Thread.Sleep(100);
+                source.SetValue(null, previous);
+            }
+            Pass("room feed skips one malformed line, keeps the batch and does not back off");
         }
 
         static void CheckNoGameGate(Assembly asm)
