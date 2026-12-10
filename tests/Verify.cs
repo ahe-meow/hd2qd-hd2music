@@ -148,6 +148,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
+            CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
             CheckModInstalledProbe(asm);
@@ -9020,6 +9021,87 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("bilingual UI infrastructure present, all new 1.3.5 labels translated in both languages");
+        }
+
+        /// <summary>AGENTS.md §1: a visible literal without a key silently stays Chinese in
+        /// English mode, because Words.Get hands back the key itself. These are the literals a
+        /// whole-repo sweep found raw on screen — button labels, tooltips, notice and status
+        /// lines, a window title, and the fragments those lines are concatenated from. The list
+        /// is curated rather than "every CJK literal in src": state-file rows, command words, the
+        /// room nickname suffix and the SMTC regexes are Chinese on purpose, and log lines never
+        /// reach a control.</summary>
+        static void CheckVisibleTextKeys(Assembly asm)
+        {
+            string[] keys =
+            {
+                // PlayerView: dock tooltips, library page, settings sheet
+                "静音", "取消静音 (", "音质 · 点击切换", "音质 · ", "播放顺序 · ", "列表循环",
+                "← 返回歌单", "搜索歌名或歌手", "全部播放", "（0）", "（", "）", "：",
+                "放大歌词", "缩小歌词", "试听", "系统解码器 Media Foundation",
+                " 首   ·   单击结果开始播放，⇢ 插到当前歌曲之后",
+                // PlayerView.Together: lobby row action
+                "加入",
+                // Engine: notices, the local library, the folder picker, the handshake warning
+                "另一个进程持有播放锁，本窗口暂时不播放",
+                "网易云在线助手已在运行，播放交给它",
+                "另一个管理器窗口（进程 ", "）正在接管，关掉它后本窗口会自动恢复",
+                "选择本地音乐文件", "本地音乐扫描失败：", "无法读取本地收藏文件",
+                "歌曲已不在曲库中", "本地收藏已满", "已收藏", "已取消收藏", "本地歌曲不存在",
+                "已向模组交付播放器资源，但游戏内主体没有加载起来（模组侧）",
+                "已恢复上次的播放列表，点播放继续", "歌单读取失败：", "已加入播放列表",
+                "加载更多电台失败：", "加载更多节目失败：", "播放已取消", "未知歌曲",
+                "续播失败：", "播放启动失败：", "已导出诊断：", "诊断导出失败：", "播放由主持人控制",
+                // Engine.Room and Mania: the listening-room list name and the chart scan count
+                "一起听", "本地谱面 ", " 个",
+                // NeteaseClient: verification codes, SMS sign-in failures
+                "网易云要求完成安全验证（-462）", "网易云提示当前网络环境存在风险（8810）",
+                "网易云要求切换登录方式（8821）", "网易云要求安全验证（", "），请在官网登录",
+                "发送验证码失败，请检查号码或稍后重试", "短信登录失败，请检查验证码是否正确或过期",
+                "网易云未返回登录凭证，请尝试官网登录",
+                // StreamPlayer and WaveOut: the text behind the fault bar and the audio error
+                "读取音频失败", "音源读取超时",
+                "打开设备", "释放缓冲区", "准备缓冲区", "提交音频", "暂停播放"
+            };
+            var byTag = new Dictionary<string, Dictionary<string, string>>();
+            foreach (string tag in new[] { "zh-CN", "en" })
+            {
+                using (Stream stream = asm.GetManifestResourceStream("Lang." + tag + ".json"))
+                {
+                    if (stream == null)
+                    {
+                        Fail("visible text: Lang." + tag + ".json is missing");
+                        return;
+                    }
+                    using (var reader = new StreamReader(stream))
+                    {
+                        byTag[tag] = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
+                    }
+                }
+            }
+            foreach (string key in keys)
+            {
+                foreach (string tag in new[] { "zh-CN", "en" })
+                {
+                    if (!byTag[tag].ContainsKey(key))
+                    {
+                        Fail("visible text \"" + key + "\" has no key in Lang." + tag + ".json, so English mode shows it untranslated");
+                        return;
+                    }
+                }
+                // A Chinese-source key keeps the literal as its zh-CN value; an English value
+                // that is still the key is a missing translation, exactly as CheckI18n rules.
+                if (byTag["zh-CN"][key] != key)
+                {
+                    Fail("visible text \"" + key + "\" must keep the literal as its zh-CN value");
+                    return;
+                }
+                if (byTag["en"][key] == key)
+                {
+                    Fail("visible text \"" + key + "\" has no English translation");
+                    return;
+                }
+            }
+            Pass("all " + keys.Length + " swept visible literals are bilingual keys");
         }
 
         /// <summary>The lobby refresh hint is visible text on the TOGETHER page: loading,
