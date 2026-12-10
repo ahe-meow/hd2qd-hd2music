@@ -130,6 +130,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckDataHub(asm);
             Check139HandshakePayload(asm);
             Check140HandshakePayload(asm);
+            try { CheckSmtcFollow(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("SMTC follow check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckFfmpeg(asm);
             CheckEnvProxy(asm);
             CheckFfmpegProxy(asm);
@@ -1253,6 +1259,97 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("1.4.0 handshake pinned by session, size, digest and unlock header, delivered from cache with the header rewritten");
+        }
+
+        /// <summary>The external-player mode is read-only: it only turns marked text from the
+        /// SMTC media properties into the state rows the mod reads, and must never publish a
+        /// title/artist/duration it did not get from that same state protocol.</summary>
+        static void CheckSmtcFollow(Assembly asm)
+        {
+            Type lyrics = asm.GetType("Hd2Qd.HD2Music.SmtcLyrics", true);
+            MethodInfo from = lyrics.GetMethod("FromProperties", BindingFlags.Public | BindingFlags.Static);
+            if (from == null)
+            {
+                Fail("SmtcLyrics.FromProperties is missing");
+                return;
+            }
+            Func<string, string, string, string, object> parse = (t, a, s, f) =>
+                from.Invoke(null, new object[] { t, a, s, f });
+            Func<object, string> lyric = o => (string)o.GetType().GetField("Lyric").GetValue(o);
+            Func<object, string> next = o => (string)o.GetType().GetField("Next").GetValue(o);
+            Func<object, double> nextAt = o => (double)o.GetType().GetField("NextOffsetSeconds").GetValue(o);
+
+            object auto = parse("Song", "Artist", "Lyrics: 第一句", "auto");
+            if (!Same(lyric(auto), "第一句") || !Same(next(auto), "") || nextAt(auto) != 0)
+            {
+                Fail("SMTC auto field did not read the subtitle marker");
+                return;
+            }
+            object artistField = parse("Song", "Lyrics: 第二句", "", "auto");
+            if (!Same(lyric(artistField), "第二句"))
+            {
+                Fail("SMTC auto did not fall back to the artist field");
+                return;
+            }
+            object forced = parse("整首歌词", "Artist", "", "title");
+            if (!Same(lyric(forced), "整首歌词"))
+            {
+                Fail("SMTC field=title did not use the whole title");
+                return;
+            }
+            object timed = parse("Song", "Lyrics: 当前句 · Next Lyrics +1.5s: 下一句", "", "auto");
+            if (!Same(lyric(timed), "当前句") || !Same(next(timed), "下一句") || Math.Abs(nextAt(timed) - 1.5) > 0.001)
+            {
+                Fail("SMTC Next Lyrics offset was not parsed");
+                return;
+            }
+            object chinese = parse("歌", "下一句歌词：下一句中文", "", "auto");
+            if (!Same(next(chinese), "下一句中文"))
+            {
+                Fail("SMTC 下一句歌词 marker was not parsed");
+                return;
+            }
+            object plain = parse("Song", "Artist", "plain text", "auto");
+            if (!Same(lyric(plain), "") || !Same(next(plain), ""))
+            {
+                Fail("SMTC auto invented lyrics without a marker");
+                return;
+            }
+
+            Type lines = asm.GetType("Hd2Qd.HD2Music.SmtcStateLines", true);
+            Type snapshot = asm.GetType("Hd2Qd.HD2Music.SmtcSnapshot", true);
+            object snap = Activator.CreateInstance(snapshot);
+            snapshot.GetField("HasSession").SetValue(snap, true);
+            snapshot.GetField("Title").SetValue(snap, "Song");
+            snapshot.GetField("Artist").SetValue(snap, "Artist");
+            snapshot.GetField("State").SetValue(snap, "playing");
+            snapshot.GetField("ListId").SetValue(snap, "smtc-3");
+            snapshot.GetField("Position").SetValue(snap, 42.25);
+            snapshot.GetField("LyricIndex").SetValue(snap, 4);
+            snapshot.GetField("Lyric").SetValue(snap, "当前句");
+            snapshot.GetField("NextLyric").SetValue(snap, "下一句");
+            snapshot.GetField("HasNext").SetValue(snap, true);
+            snapshot.GetField("NextAt").SetValue(snap, 45.0);
+            var rows = (List<string>)lines.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { snap, 1700000000L });
+            string text = string.Join("\n", rows);
+            foreach (string want in new[] { "time=1700000000", "source=smtc", "state=playing", "lyrics_on=1", "world_timing=1", "list_id=smtc-3", "lyric=当前句", "next_lyric=下一句", "world_timed=next\t5\t45.000\t下一句\t" })
+            {
+                if (!text.Contains(want))
+                {
+                    Fail("SMTC state lines lack " + want);
+                    return;
+                }
+            }
+            foreach (string banned in new[] { "title=", "artist=", "duration=", "cover" })
+            {
+                if (text.Contains(banned))
+                {
+                    Fail("SMTC state lines must not write " + banned);
+                    return;
+                }
+            }
+            Pass("SMTC lyrics parse markers and build read-only state lines");
         }
 
         static object engineOf(Assembly asm)

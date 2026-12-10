@@ -67,6 +67,7 @@
     <Compile Include="Session.cs" />
     <Compile Include="SmsLoginError.cs" />
     <Compile Include="SpatialAudio.cs" />
+    <Compile Include="SmtcFollow.cs" />
     <Compile Include="StreamPlayer.cs" />
     <Compile Include="Theme.cs" />
     <Compile Include="Track.cs" />
