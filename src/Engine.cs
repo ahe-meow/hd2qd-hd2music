@@ -139,6 +139,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	internal static Func<string, object> SmsValidateSource;
 	internal static Func<string, object> CookieAccountSource;
 
+	// Offline seams for the account refresh (saved login at Start, QR success and the manual
+	// refresh button). Verify pins one refresh in flight while a newer sign-in completes.
+	internal static Func<object> AccountRefreshSource;
+	internal static Func<string, object> PlaylistsRefreshSource;
+
 	private readonly object _lock = new object();
 
 	private readonly BlockingCollection<Action> _queue = new BlockingCollection<Action>();
@@ -190,9 +195,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private double _nextScan;
 
-	// Bumped by every new QR request (and by CancelLogin). A poll posted before the bump must
-	// not write its success/verification over the freshly shown QR or close the login window.
-	private long _qrGeneration;
+	// One counter for every auth flow: QR request/scan, SMS, cookie login and the saved-account
+	// refresh. Bumped by each new request (BeginQrLogin/CancelLogin/SendSms/CookieLogin and QR
+	// expiry); a callback that captured an older value may not publish a session or account after
+	// a newer request started. Keeping two counters let a stale cookie/SMS callback win over a
+	// freshly shown QR.
+	private long _authGeneration;
 
 	private string _key = "";
 
@@ -473,10 +481,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private readonly List<int> _shuffleHistory = new List<int>();
 
 	private PasswordCredentials _sms;
-
-	// Bumped by every SendSms and every CookieLogin. Both flows end in AcceptSession, which
-	// writes _qrResult="success" and switches accounts; a superseded callback must not do either.
-	private long _loginGeneration;
 
 	private DateTime _nextSms = DateTime.MinValue;
 
@@ -1159,10 +1163,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		Post(StartupLoad);
 		if (Api.Session.LoggedIn)
 		{
+			long generation;
+			lock (_lock)
+			{
+				generation = _authGeneration;
+			}
 			_notice = "正在读取已保存的登录状态…";
 			Post(delegate
 			{
-				RefreshAccount(initial: true);
+				RefreshAccount(initial: true, generation: generation);
 			});
 		}
 		else
@@ -4405,13 +4414,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void RefreshAccount()
 	{
+		long generation;
+		lock (_lock)
+		{
+			generation = _authGeneration;
+		}
 		Post(delegate
 		{
-			RefreshAccount(initial: false);
+			RefreshAccount(initial: false, generation: generation);
 		});
 	}
 
-	private void RefreshAccount(bool initial)
+	private void RefreshAccount(bool initial, long generation)
 	{
 		lock (_lock)
 		{
@@ -4419,13 +4433,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		try
 		{
-			AccountInfo accountInfo = Api.Account();
+			AccountInfo accountInfo = AccountRefreshSource != null
+				? AccountRefreshSource() as AccountInfo
+				: Api.Account();
 			List<Playlist> list = null;
 			if (!string.IsNullOrEmpty(accountInfo.Uid))
 			{
 				try
 				{
-					list = Api.Playlists(accountInfo.Uid);
+					list = PlaylistsRefreshSource != null
+						? PlaylistsRefreshSource(accountInfo.Uid) as List<Playlist>
+						: Api.Playlists(accountInfo.Uid);
 				}
 				catch
 				{
@@ -4434,6 +4452,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			lock (_lock)
 			{
+				// The account read above is slow. A newer QR/cookie/SMS sign-in bumps the shared
+				// generation while it runs; its result must not overwrite the newer account.
+				if (generation != _authGeneration)
+				{
+					_accountLoading = false;
+					return;
+				}
 				string account = _account;
 				_account = ((!string.IsNullOrEmpty(accountInfo.Nickname)) ? accountInfo.Nickname : (string.IsNullOrEmpty(accountInfo.Uid) ? "" : "网易云账号"));
 				_accountUid = accountInfo.Uid ?? "";
@@ -4472,6 +4497,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			lock (_lock)
 			{
 				_accountLoading = false;
+				if (generation != _authGeneration)
+				{
+					return;
+				}
 				_notice = (initial ? "已保存的登录状态不可用，请重新登录" : "无法读取网易云账号，请稍后刷新");
 				if (initial || !Api.Session.LoggedIn)
 				{
@@ -4488,7 +4517,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		long generation;
 		lock (_lock)
 		{
-			generation = ++_qrGeneration;
+			generation = ++_authGeneration;
 			_key = "";
 			_matrix = "";
 			_qrResult = "";
@@ -4503,7 +4532,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				string matrix = QrCode.MakeMatrix("https://music.163.com/login" + HttpJson.Query(values));
 				lock (_lock)
 				{
-					if (generation != _qrGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4519,7 +4548,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _qrGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4533,7 +4562,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _qrGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4549,7 +4578,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		lock (_lock)
 		{
-			_qrGeneration++;
+			_authGeneration++;
 			_key = "";
 			_matrix = "";
 			_qrResult = "";
@@ -4564,7 +4593,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			key = _key;
-			generation = _qrGeneration;
+			generation = _authGeneration;
 			double nextScan = _nextScan;
 			double qrExpires = _qrExpires;
 			if (string.IsNullOrEmpty(key) || Now() < nextScan)
@@ -4573,7 +4602,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			if (Now() >= qrExpires)
 			{
-				_qrGeneration++;
+				_authGeneration++;
 				_key = "";
 				_matrix = "";
 				_notice = "二维码已过期，请重新登录";
@@ -4596,17 +4625,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			// flight. Nothing from this callback may then touch the newer QR's state.
 			lock (_lock)
 			{
-				if (generation != _qrGeneration)
+				if (generation != _authGeneration)
 				{
 					return;
 				}
 			}
 			if (obj is int && (int)obj == 803)
 			{
-				RefreshAccount(initial: false);
+				RefreshAccount(initial: false, generation: generation);
 				lock (_lock)
 				{
-					if (generation != _qrGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4621,7 +4650,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _qrGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4633,7 +4662,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _qrGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4645,7 +4674,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _qrGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4659,7 +4688,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _qrGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4671,7 +4700,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			lock (_lock)
 			{
-				if (generation != _qrGeneration)
+				if (generation != _authGeneration)
 				{
 					return;
 				}
@@ -4684,7 +4713,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
-				if (generation != _qrGeneration)
+				if (generation != _authGeneration)
 				{
 					return;
 				}
@@ -4698,7 +4727,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
-				if (generation != _qrGeneration)
+				if (generation != _authGeneration)
 				{
 					return;
 				}
@@ -4746,7 +4775,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		long generation;
 		lock (_lock)
 		{
-			generation = ++_loginGeneration;
+			generation = ++_authGeneration;
 			_cookieNotice = "正在验证 Cookie…";
 		}
 		Post(delegate
@@ -4782,7 +4811,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					// Checked again after the network work: a newer cookie/SMS login invalidates
 					// this callback, so neither its saved session nor its account may be published.
-					if (generation != _loginGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -4791,7 +4820,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				AcceptSession(candidate, accountInfo, lists);
 				lock (_lock)
 				{
-					if (generation != _loginGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -7369,7 +7398,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		long generation;
 		lock (_lock)
 		{
-			generation = ++_loginGeneration;
+			generation = ++_authGeneration;
 			_sms = sms;
 			_smsStage = "sending";
 			_smsNotice = "正在发送验证码…";
@@ -7388,7 +7417,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				lock (_lock)
 				{
-					if (generation != _loginGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -7400,7 +7429,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _loginGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -7418,7 +7447,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			sms = _sms;
-			generation = _loginGeneration;
+			generation = _authGeneration;
 			if (sms == null || _smsStage != "code")
 			{
 				_smsNotice = "请先发送短信验证码";
@@ -7437,7 +7466,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
-				if (generation != _loginGeneration)
+				if (generation != _authGeneration)
 				{
 					return;
 				}
@@ -7475,7 +7504,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					// The check before validation is not enough: a resend to another phone bumps
 					// the generation while validation is in flight. Nothing after this point may
 					// publish the old session, switch accounts or set _qrResult="success".
-					if (generation != _loginGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -7484,7 +7513,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				AcceptSession(sms.Session, accountInfo, lists);
 				lock (_lock)
 				{
-					if (generation != _loginGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}
@@ -7497,7 +7526,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _loginGeneration)
+					if (generation != _authGeneration)
 					{
 						return;
 					}

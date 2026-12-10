@@ -66,6 +66,28 @@ internal static class SmtcLyrics
 	const string CurrentPattern = @"(^|[·|])[ \t]*(Lyrics?|歌词)([ \t]+[0-9]+(/[0-9]+)?)?[ \t]*[:：]";
 	const string NextPattern = @"(^|[\r\n·|])[ \t]*(Next[ \t]+Lyrics?|下一句歌词|下一句)([ \t]+\+([0-9]{1,2}(\.[0-9]{1,3})?)s)?[ \t]*[:：]";
 
+	/// <summary>Song identity for the lyric timeline. A player using field=title (or auto with a
+	/// marked title) rewrites the title on every new line, so raw title+artist would look like a
+	/// new song each poll: the list id churned, the timeline reset and the previous-line cue was
+	/// lost. Cut the title at the first "Lyrics:"/"下一句" marker and fall back to artist plus the
+	/// timeline duration when the title is nothing but a marker.</summary>
+	public static string SongKey(string title, string artist, double duration)
+	{
+		string text = title ?? "";
+		Match current = Regex.Match(text, CurrentPattern);
+		Match next = Regex.Match(text, NextPattern);
+		int cut = text.Length;
+		if (current.Success) cut = Math.Min(cut, current.Index);
+		if (next.Success) cut = Math.Min(cut, next.Index);
+		string clean = Regex.Replace(text.Substring(0, cut), @"[ \t]+", " ").Trim().TrimEnd(' ', '-', '·', '|', ':');
+		string key = clean + "|" + (artist ?? "");
+		if (clean.Length == 0 && duration > 0.0)
+		{
+			key += "|" + duration.ToString("0.###", CultureInfo.InvariantCulture);
+		}
+		return key;
+	}
+
 	public static SmtcLyricText FromProperties(string title, string artist, string subtitle, string field)
 	{
 		string whole = null;
@@ -481,7 +503,10 @@ internal sealed class SmtcSession
 		{
 			// some players publish no timeline at all; position 0 still renders
 		}
-		string key = title + "|" + artist;
+		// The lyric marker and its text live in the title on some players; only the part before
+		// the marker identifies the song. Resetting the timeline on a new line would drop the
+		// previous-line cue and restart lyric_index at 0.
+		string key = SmtcLyrics.SongKey(title, artist, duration);
 		if (!string.Equals(key, _lastKey, StringComparison.Ordinal))
 		{
 			_lastKey = key;

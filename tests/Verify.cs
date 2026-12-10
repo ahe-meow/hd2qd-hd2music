@@ -446,6 +446,24 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("login accept guard check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckStaleLoginCannotBeatFreshQr(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("stale login vs fresh QR check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckStaleSavedRefreshCannotBeatLogin(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("stale saved refresh check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckSmtcMarkedTitleKeepsSongKey(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("SMTC marked title key check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             try { CheckCoverDecodeDeadline(asm); }
             catch (Exception e)
             {
@@ -13544,6 +13562,369 @@ namespace Hd2Qd.HD2Music.Verify
 
         static bool Has(Type type, string name, Type returns) =>
             type.GetMethod(name, BindingFlags.Public | BindingFlags.Static)?.ReturnType == returns;
+
+        /// <summary>A cookie/SMS validation may still be in flight when the user asks for a fresh
+        /// QR. BeginQrLogin used to bump only the QR counter, so the older callback's login
+        /// counter still matched: it saved its session, accepted its account and set
+        /// _qrResult="success", closing the login window on the old account over the new QR.</summary>
+        static void CheckStaleLoginCannotBeatFreshQr(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type accountType = asm.GetType("Hd2Qd.HD2Music.AccountInfo", true);
+            Type clientType = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            FieldInfo rootField = engineType.GetField("Root", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo apiField = engineType.GetField("Api", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo queueField = engineType.GetField("_queue", priv);
+            FieldInfo resultField = engineType.GetField("_qrResult", priv);
+            FieldInfo noticeField = engineType.GetField("_notice", priv);
+            FieldInfo accountField = engineType.GetField("_account", priv);
+            FieldInfo stageField = engineType.GetField("_smsStage", priv);
+            FieldInfo cookieSeam = engineType.GetField("CookieAccountSource", stat);
+            FieldInfo validateSeam = engineType.GetField("SmsValidateSource", stat);
+            FieldInfo sendSeam = engineType.GetField("SmsSendSource", stat);
+            MethodInfo beginQr = engineType.GetMethod("BeginQrLogin", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo cookieLogin = engineType.GetMethod("CookieLogin", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo sendSms = engineType.GetMethod("SendSms", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo submitSms = engineType.GetMethod("SubmitSms", BindingFlags.Instance | BindingFlags.Public);
+            if (rootField == null || apiField == null || queueField == null || resultField == null || noticeField == null
+                || accountField == null || stageField == null || cookieSeam == null || validateSeam == null || sendSeam == null
+                || beginQr == null || cookieLogin == null || sendSms == null || submitSms == null || accountType == null || clientType == null)
+            {
+                Fail("stale login vs QR: a seam (CookieAccountSource/SmsValidateSource/BeginQrLogin) is missing");
+                return;
+            }
+            Func<string, string, object> account = (uid, nick) =>
+            {
+                object value = Activator.CreateInstance(accountType);
+                accountType.GetField("Uid").SetValue(value, uid);
+                accountType.GetField("Nickname").SetValue(value, nick);
+                return value;
+            };
+            Func<BlockingCollection<Action>, Action> take = queue =>
+            {
+                Action action;
+                var watch = Stopwatch.StartNew();
+                while (watch.ElapsedMilliseconds < 5000)
+                {
+                    if (queue.TryTake(out action)) return action;
+                    Thread.Sleep(10);
+                }
+                return null;
+            };
+            Action<object> injectApi = target => apiField.SetValue(target, Activator.CreateInstance(clientType, new object[] { null }));
+            string cookieRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-qr-cookie-" + Guid.NewGuid().ToString("N"));
+            string smsRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-qr-sms-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(cookieRoot);
+            Directory.CreateDirectory(smsRoot);
+            var entered = new ManualResetEventSlim(false);
+            var gate = new ManualResetEventSlim(false);
+            try
+            {
+                object cookieEngine = engineOf(asm);
+                rootField.SetValue(cookieEngine, cookieRoot);
+                injectApi(cookieEngine);
+                var cookieQueue = (BlockingCollection<Action>)queueField.GetValue(cookieEngine);
+                cookieSeam.SetValue(null, (Func<string, object>)(raw =>
+                {
+                    if (raw == "MUSIC_U=token-a")
+                    {
+                        entered.Set();
+                        gate.Wait(15000);
+                    }
+                    return account("uid-a", "A-user");
+                }));
+                cookieLogin.Invoke(cookieEngine, new object[] { "MUSIC_U=token-a" });
+                Action staleCookie = take(cookieQueue);
+                if (staleCookie == null)
+                {
+                    Fail("stale login vs QR: CookieLogin did not queue its callback");
+                    return;
+                }
+                var cookieThread = new Thread(() => { try { staleCookie(); } catch { } }) { IsBackground = true };
+                cookieThread.Start();
+                if (!entered.Wait(15000))
+                {
+                    Fail("stale login vs QR: the cookie validation never reached the seam");
+                    return;
+                }
+                beginQr.Invoke(cookieEngine, null);
+                gate.Set();
+                if (!cookieThread.Join(20000))
+                {
+                    Fail("stale login vs QR: the cookie validation did not finish");
+                    return;
+                }
+                string cookieResult = resultField.GetValue(cookieEngine) as string;
+                string cookieAccount = accountField.GetValue(cookieEngine) as string;
+                string cookieNotice = noticeField.GetValue(cookieEngine) as string;
+                if (cookieResult == "success" || cookieAccount == "A-user"
+                    || !Same(cookieNotice, "正在获取网易云二维码…")
+                    || File.Exists(Path.Combine(cookieRoot, "ncm_session.json")))
+                {
+                    Fail("a stale cookie callback beat the fresh QR: result=" + cookieResult + " account=" + cookieAccount + " notice=" + cookieNotice);
+                    return;
+                }
+                Pass("a stale cookie validation cannot save/accept once a fresh QR starts");
+
+                object smsEngine = engineOf(asm);
+                rootField.SetValue(smsEngine, smsRoot);
+                injectApi(smsEngine);
+                var smsQueue = (BlockingCollection<Action>)queueField.GetValue(smsEngine);
+                sendSeam.SetValue(null, (Action<string, string>)((country, phone) => { }));
+                sendSms.Invoke(smsEngine, new object[] { "13800000000" });
+                Action firstSend = take(smsQueue);
+                if (firstSend == null)
+                {
+                    Fail("stale login vs QR: SendSms did not queue its callback");
+                    return;
+                }
+                firstSend();
+                if (!Same(stageField.GetValue(smsEngine) as string, "code"))
+                {
+                    Fail("stale login vs QR: SendSms did not reach the code stage");
+                    return;
+                }
+                var smsEntered = new ManualResetEventSlim(false);
+                var smsGate = new ManualResetEventSlim(false);
+                validateSeam.SetValue(null, (Func<string, object>)(phone =>
+                {
+                    if (phone == "13800000000")
+                    {
+                        smsEntered.Set();
+                        smsGate.Wait(15000);
+                    }
+                    return account("uid-a", "A-user");
+                }));
+                try
+                {
+                    submitSms.Invoke(smsEngine, new object[] { "123456" });
+                    Action staleSubmit = take(smsQueue);
+                    if (staleSubmit == null)
+                    {
+                        Fail("stale login vs QR: SubmitSms did not queue its callback");
+                        return;
+                    }
+                    var smsThread = new Thread(() => { try { staleSubmit(); } catch { } }) { IsBackground = true };
+                    smsThread.Start();
+                    if (!smsEntered.Wait(15000))
+                    {
+                        Fail("stale login vs QR: the SMS validation never reached the seam");
+                        return;
+                    }
+                    beginQr.Invoke(smsEngine, null);
+                    smsGate.Set();
+                    if (!smsThread.Join(20000))
+                    {
+                        Fail("stale login vs QR: the SMS validation did not finish");
+                        return;
+                    }
+                    string smsResult = resultField.GetValue(smsEngine) as string;
+                    string smsAccount = accountField.GetValue(smsEngine) as string;
+                    string smsNotice = noticeField.GetValue(smsEngine) as string;
+                    if (smsResult == "success" || smsAccount == "A-user"
+                        || !Same(smsNotice, "正在获取网易云二维码…")
+                        || File.Exists(Path.Combine(smsRoot, "ncm_session.json")))
+                    {
+                        Fail("a stale SMS callback beat the fresh QR: result=" + smsResult + " account=" + smsAccount + " notice=" + smsNotice);
+                        return;
+                    }
+                    Pass("a stale SMS validation cannot save/accept once a fresh QR starts");
+                }
+                finally
+                {
+                    smsGate.Set();
+                }
+            }
+            finally
+            {
+                gate.Set();
+                cookieSeam.SetValue(null, null);
+                validateSeam.SetValue(null, null);
+                sendSeam.SetValue(null, null);
+            }
+        }
+
+        /// <summary>Start() posts a saved-account refresh without pinning the auth generation. A
+        /// slow refresh could finish after a fresh sign-in and write its old account/lists over
+        /// the new ones. The refresh's refresh-source seams hold the stale call in flight.</summary>
+        static void CheckStaleSavedRefreshCannotBeatLogin(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type accountType = asm.GetType("Hd2Qd.HD2Music.AccountInfo", true);
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
+            Type clientType = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            FieldInfo rootField = engineType.GetField("Root", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo apiField = engineType.GetField("Api", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo queueField = engineType.GetField("_queue", priv);
+            FieldInfo genField = engineType.GetField("_authGeneration", priv);
+            FieldInfo accountField = engineType.GetField("_account", priv);
+            FieldInfo noticeField = engineType.GetField("_notice", priv);
+            FieldInfo listsField = engineType.GetField("_lists", priv);
+            FieldInfo accountSeam = engineType.GetField("AccountRefreshSource", stat);
+            FieldInfo playlistsSeam = engineType.GetField("PlaylistsRefreshSource", stat);
+            FieldInfo cookieSeam = engineType.GetField("CookieAccountSource", stat);
+            MethodInfo refresh = engineType.GetMethod("RefreshAccount", priv, null, new[] { typeof(bool), typeof(long) }, null);
+            MethodInfo cookieLogin = engineType.GetMethod("CookieLogin", BindingFlags.Instance | BindingFlags.Public);
+            if (rootField == null || apiField == null || queueField == null || genField == null || accountField == null
+                || noticeField == null || listsField == null || accountSeam == null || playlistsSeam == null || cookieSeam == null
+                || refresh == null || cookieLogin == null || accountType == null || playlistType == null || clientType == null)
+            {
+                Fail("stale saved refresh: RefreshAccount(bool,long)/_authGeneration/refresh seams are missing");
+                return;
+            }
+            Func<string, string, object> account = (uid, nick) =>
+            {
+                object value = Activator.CreateInstance(accountType);
+                accountType.GetField("Uid").SetValue(value, uid);
+                accountType.GetField("Nickname").SetValue(value, nick);
+                return value;
+            };
+            Func<BlockingCollection<Action>, Action> take = queue =>
+            {
+                Action action;
+                var watch = Stopwatch.StartNew();
+                while (watch.ElapsedMilliseconds < 5000)
+                {
+                    if (queue.TryTake(out action)) return action;
+                    Thread.Sleep(10);
+                }
+                return null;
+            };
+            Func<string, object, string, string> waitFor = (fieldName, target, wanted) =>
+            {
+                FieldInfo field = engineType.GetField(fieldName, priv);
+                var watch = Stopwatch.StartNew();
+                while (watch.ElapsedMilliseconds < 15000)
+                {
+                    if (Same(wanted, field.GetValue(target) as string)) return wanted;
+                    Thread.Sleep(25);
+                }
+                return field.GetValue(target) as string;
+            };
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-verify-stale-refresh-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            rootField.SetValue(engine, root);
+            apiField.SetValue(engine, Activator.CreateInstance(clientType, new object[] { null }));
+            var queue = (BlockingCollection<Action>)queueField.GetValue(engine);
+            long pinned = (long)genField.GetValue(engine);
+            var entered = new ManualResetEventSlim(false);
+            var gate = new ManualResetEventSlim(false);
+            try
+            {
+                accountSeam.SetValue(null, (Func<object>)(() =>
+                {
+                    entered.Set();
+                    gate.Wait(15000);
+                    return account("old-uid", "old-user");
+                }));
+                playlistsSeam.SetValue(null, (Func<string, object>)(uid =>
+                {
+                    var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(playlistType));
+                    object row = Activator.CreateInstance(playlistType);
+                    playlistType.GetField("Name").SetValue(row, "old-list");
+                    list.Add(row);
+                    return list;
+                }));
+                var refreshThread = new Thread(() => { try { refresh.Invoke(engine, new object[] { true, pinned }); } catch { } }) { IsBackground = true };
+                refreshThread.Start();
+                if (!entered.Wait(15000))
+                {
+                    Fail("stale saved refresh: the refresh never reached its account seam");
+                    return;
+                }
+                cookieSeam.SetValue(null, (Func<string, object>)(raw => account("new-uid", "new-user")));
+                cookieLogin.Invoke(engine, new object[] { "MUSIC_U=token-new" });
+                Action fresh = take(queue);
+                if (fresh == null)
+                {
+                    Fail("stale saved refresh: CookieLogin did not queue its callback");
+                    return;
+                }
+                fresh();
+                if (!Same(waitFor("_account", engine, "new-user"), "new-user"))
+                {
+                    Fail("stale saved refresh: the fresh sign-in did not switch the account");
+                    return;
+                }
+                gate.Set();
+                if (!refreshThread.Join(20000))
+                {
+                    Fail("stale saved refresh: the stale refresh did not finish");
+                    return;
+                }
+                string finalAccount = accountField.GetValue(engine) as string;
+                var lists = (System.Collections.IList)listsField.GetValue(engine);
+                if (!Same(finalAccount, "new-user") || lists.Count != 0)
+                {
+                    Fail("a stale saved refresh overwrote the newer login: account=" + finalAccount + " lists=" + lists.Count);
+                    return;
+                }
+                Pass("a stale saved-account refresh cannot overwrite a newer sign-in");
+            }
+            finally
+            {
+                gate.Set();
+                accountSeam.SetValue(null, null);
+                playlistsSeam.SetValue(null, null);
+                cookieSeam.SetValue(null, null);
+            }
+        }
+
+        /// <summary>With field=title (or auto where the player puts "Lyrics:" in the title) every
+        /// lyric line changes the raw title. Keying a song on raw title+artist therefore reset the
+        /// SMTC timeline on every line. The song key must ignore the marker and its lyric text.</summary>
+        static void CheckSmtcMarkedTitleKeepsSongKey(Assembly asm)
+        {
+            Type lyrics = asm.GetType("Hd2Qd.HD2Music.SmtcLyrics", true);
+            Type timelineType = asm.GetType("Hd2Qd.HD2Music.SmtcLyricTimeline", true);
+            MethodInfo keyMethod = lyrics.GetMethod("SongKey", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo from = lyrics.GetMethod("FromProperties", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo advance = timelineType?.GetMethod("Advance", BindingFlags.Public | BindingFlags.Instance);
+            if (keyMethod == null || from == null || advance == null)
+            {
+                Fail("SMTC song key: SmtcLyrics.SongKey is missing");
+                return;
+            }
+            Func<string, string, double, string> key = (t, a, d) =>
+                (string)keyMethod.Invoke(null, new object[] { t, a, d });
+            string firstLine = key("Song · Lyrics: 第一句", "Artist", 180.0);
+            string secondLine = key("Song · Lyrics: 第二句", "Artist", 180.0);
+            string otherSong = key("Other · Lyrics: 第一句", "Artist", 180.0);
+            if (!Same(firstLine, secondLine) || Same(firstLine, otherSong))
+            {
+                Fail("SMTC song key changed with a new lyric line or ignored the real song title: "
+                    + firstLine + " / " + secondLine + " / " + otherSong);
+                return;
+            }
+            string noPrefixA = key("Lyrics: 第一句", "Artist", 180.0);
+            string noPrefixB = key("Lyrics: 第二句", "Artist", 180.0);
+            string otherDuration = key("Lyrics: 第一句", "Artist", 240.0);
+            if (!Same(noPrefixA, noPrefixB) || Same(noPrefixA, otherDuration))
+            {
+                Fail("SMTC song key lost the artist/duration fallback for a title that is only a lyric marker");
+                return;
+            }
+            Func<string, object> parse = title => from.Invoke(null, new object[] { title, "Artist", "", "auto" });
+            Func<object, string> lyric = o => (string)o.GetType().GetField("Lyric").GetValue(o);
+            object track = Activator.CreateInstance(timelineType);
+            object first = parse("Song · Lyrics: 第一句");
+            object second = parse("Song · Lyrics: 第二句");
+            advance.Invoke(track, new object[] { lyric(first), 10.0 });
+            object snapshot = advance.Invoke(track, new object[] { lyric(second), 11.0 });
+            int index = (int)snapshot.GetType().GetField("LyricIndex").GetValue(snapshot);
+            string previous = snapshot.GetType().GetField("PreviousLyric").GetValue(snapshot) as string;
+            if (index != 1 || !Same(previous, lyric(first)))
+            {
+                Fail("SMTC timeline reset across two lyric lines of the same song: index=" + index + " previous=" + previous);
+                return;
+            }
+            Pass("SMTC song key ignores the lyric marker so list id and lyric index keep advancing");
+        }
 
         /// <summary>A QR scan or SMS send that belongs to a superseded request must not write its
         /// success/verification or "code" stage over the newer request. The queued callbacks are
