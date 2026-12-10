@@ -157,8 +157,7 @@ internal static class HttpJson
 				}
 			}
 			using Stream stream2 = httpWebResponse.GetResponseStream();
-			using StreamReader streamReader = new StreamReader(stream2, Encoding.UTF8);
-			return streamReader.ReadToEnd();
+			return ReadBody(stream2);
 		}
 		catch (WebException ex)
 		{
@@ -169,8 +168,7 @@ internal static class HttpJson
 				try
 				{
 					using Stream stream3 = httpWebResponse2.GetResponseStream();
-					using StreamReader streamReader2 = new StreamReader(stream3, Encoding.UTF8);
-					text = streamReader2.ReadToEnd();
+					text = ReadBody(stream3);
 				}
 				catch
 				{
@@ -179,6 +177,40 @@ internal static class HttpJson
 				throw new ApiException("HTTP " + (int)httpWebResponse2.StatusCode + " " + httpWebResponse2.StatusDescription + " -- " + Trim(text), num, text);
 			}
 			throw new ApiException("network error for " + url + ": " + ex.Message);
+		}
+	}
+
+	/// <summary>Upper bound on one response body. The 8 s window alone lets a broken endpoint or
+	/// an env-configured proxy stream hundreds of megabytes into the command worker; past this the
+	/// request fails like any other instead of buffering the rest.</summary>
+	const int MaxBodyBytes = 16 * 1024 * 1024;
+
+	/// <summary>Read the body with that cap instead of ReadToEnd(). The text is decoded exactly as
+	/// StreamReader did (UTF-8, BOM stripped) and an over-cap body throws <see cref="ApiException"/>,
+	/// the type every caller already maps. The caller keeps ownership of the stream.</summary>
+	internal static string ReadBody(Stream stream)
+	{
+		using (var buffer = new MemoryStream())
+		{
+			byte[] chunk = new byte[16384];
+			while (true)
+			{
+				int read = stream.Read(chunk, 0, chunk.Length);
+				if (read <= 0)
+				{
+					break;
+				}
+				if (buffer.Length + read > MaxBodyBytes)
+				{
+					throw new ApiException("response body exceeds " + (MaxBodyBytes / (1024 * 1024)) + " MB");
+				}
+				buffer.Write(chunk, 0, read);
+			}
+			buffer.Position = 0L;
+			using (var reader = new StreamReader(buffer, Encoding.UTF8))
+			{
+				return reader.ReadToEnd();
+			}
 		}
 	}
 

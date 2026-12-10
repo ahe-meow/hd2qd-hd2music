@@ -98,7 +98,7 @@ public sealed partial class Engine
 	{
 		if (lockedOut)
 		{
-			return _room.Copy();
+			return _session.Snapshot(_room);
 		}
 		_session.Publish(_room);
 		// the lobby poll has no other plugin-side trace: mirror its outcome into the same
@@ -115,7 +115,10 @@ public sealed partial class Engine
 				Diagnostic("lobby-refresh-ok", "state=ready");
 			}
 		}
-		return _room.Copy();
+		// The copy goes through the room gate too: a second Snapshot caller and the room worker
+		// both write this view, and a List<T> copied mid-rebuild tears (a null row, a count that
+		// never existed). Copy() touches no engine state, so the gate is not nested here.
+		return _session.Snapshot(_room);
 	}
 
 	/// <summary>A guest sees the same vote progress as the host; on that side it comes from
@@ -236,11 +239,23 @@ public sealed partial class Engine
 	}
 
 	/// <summary>One entry point for both UIs: the tab's buttons and the mod's
-	/// <c>together …</c> commands land here, so there is only ever one implementation.</summary>
+	/// <c>together …</c> commands land here, so there is only ever one implementation. While the
+	/// helper owns the lock this side is read-only: queueing the command would start the room
+	/// worker, post to ntfy and write room files the helper also owns, leaving an orphan room
+	/// and a second client behind a button that looks like it worked.</summary>
 	public void RoomAct(string action, string value = null)
 	{
 		if (string.IsNullOrEmpty(action))
 		{
+			return;
+		}
+		if (_lockedOut)
+		{
+			lock (_lock)
+			{
+				_notice = LockedOutNotice();
+			}
+			Util.Log("room action " + action + " refused: the helper owns the lock");
 			return;
 		}
 		_session.Act(action, value);

@@ -300,6 +300,24 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRoomProtocol(asm);
             CheckRoomAcceptConcurrency(asm);
             CheckRoomLockOrder(asm);
+            try { CheckRoomCopyUnderGate(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room copy gate check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomActLockedOut(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room act locked-out check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckHttpBodyCap(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("HTTP body cap check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckHandoffProtocol(asm);
             CheckRoomStateMachine(asm);
             CheckRoomNickname(asm);
@@ -6071,6 +6089,357 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("quality label follows the real level after a click");
+        }
+
+        /// <summary>While the official helper holds ncm_helper.lock this side is read-only. A
+        /// Together-tab click used to queue a room command anyway: the worker posted to ntfy and
+        /// wrote room files while Publish/Snapshot were locked out, so the user got an orphan
+        /// room and a second client and saw nothing happen. The click has to refuse with the
+        /// same notice the locked-out play buttons use.</summary>
+        static void CheckRoomActLockedOut(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            string body = MethodBody(File.ReadAllText(SourceOf("src", "Engine.Room.cs")),
+                "public void RoomAct(string action, string value = null)");
+            if (body == null)
+            {
+                Fail("Engine.RoomAct is missing");
+                return;
+            }
+            int guard = body.IndexOf("_lockedOut", StringComparison.Ordinal);
+            int queue = body.IndexOf("_session.Act(", StringComparison.Ordinal);
+            if (queue >= 0 && (guard < 0 || guard > queue))
+            {
+                Fail("Engine.RoomAct queues a room command before it checks _lockedOut: with the helper holding the lock the worker posts to ntfy and writes room files while the plugin is read-only");
+                return;
+            }
+            if (body.IndexOf("LockedOutNotice()", StringComparison.Ordinal) < 0)
+            {
+                Fail("Engine.RoomAct refuses a locked-out click without a notice: the button looks dead");
+                return;
+            }
+            FieldInfo locked = engineType.GetField("_lockedOut", priv);
+            FieldInfo sessionField = engineType.GetField("_session", priv);
+            FieldInfo noticeField = engineType.GetField("_notice", priv);
+            FieldInfo roomField = engineType.GetField("_room", priv);
+            MethodInfo act = engineType.GetMethod("RoomAct", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo workerField = sessionType.GetField("_worker", priv);
+            FieldInfo roleField = roomType.GetField("Role");
+            if (locked == null || sessionField == null || noticeField == null || roomField == null
+                || act == null || workerField == null || roleField == null)
+            {
+                Fail("Engine.RoomAct locked-out seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            object session = sessionField.GetValue(engine);
+            locked.SetValue(engine, true);
+            noticeField.SetValue(engine, "");
+            try
+            {
+                act.Invoke(engine, new object[] { "create", null });
+                Thread.Sleep(400);
+                object worker = workerField.GetValue(session);
+                string role = (string)roleField.GetValue(roomField.GetValue(engine));
+                string notice = (string)noticeField.GetValue(engine);
+                if (worker != null)
+                {
+                    Fail("a Together click started the room worker while the helper held the lock: it posts to ntfy and writes room files this plugin must not own");
+                    return;
+                }
+                if (!string.IsNullOrEmpty(role))
+                {
+                    Fail("a Together click created a " + role + " room while the helper held the lock");
+                    return;
+                }
+                if (string.IsNullOrEmpty(notice))
+                {
+                    Fail("a Together click while locked out left no notice: the user sees nothing happen");
+                    return;
+                }
+            }
+            finally
+            {
+                locked.SetValue(engine, false);
+            }
+            Pass("a Together click while the helper holds the lock starts no worker, creates no room and shows the locked-out notice");
+        }
+
+        /// <summary>ReadToEnd() inside the 8 s window lets a broken endpoint or an env proxy
+        /// stream hundreds of MB into the command worker. The body reader has to stop at 16 MB
+        /// and fail the request with the type the callers already map.</summary>
+        static void CheckHttpBodyCap(Assembly asm)
+        {
+            const long cap = 16L * 1024L * 1024L;
+            Type http = asm.GetType("Hd2Qd.HD2Music.HttpJson", true);
+            Type apiError = asm.GetType("Hd2Qd.HD2Music.ApiException", true);
+            MethodInfo read = http.GetMethod("ReadBody", BindingFlags.Static | BindingFlags.NonPublic,
+                null, new[] { typeof(Stream) }, null);
+            if (read == null)
+            {
+                Fail("HttpJson has no bounded body reader: Send still reads to the end, so a streaming endpoint can exhaust the manager's memory");
+                return;
+            }
+            using (var exact = new CappedStream(cap))
+            {
+                string text = (string)read.Invoke(null, new object[] { exact });
+                if (text == null || text.Length != cap)
+                {
+                    Fail("the body reader truncated a " + cap + "-byte body that is exactly the cap");
+                    return;
+                }
+            }
+            using (var over = new CappedStream(cap + 1L))
+            {
+                try
+                {
+                    read.Invoke(null, new object[] { over });
+                    Fail("the body reader accepted " + (cap + 1L) + " bytes: one byte over the cap must fail the request");
+                    return;
+                }
+                catch (TargetInvocationException e)
+                {
+                    if (!apiError.IsInstanceOfType(e.InnerException))
+                    {
+                        Fail("an over-cap body failed with " + (e.InnerException == null ? "null" : e.InnerException.GetType().Name)
+                            + ", not the ApiException the callers map");
+                        return;
+                    }
+                }
+            }
+            using (var huge = new CappedStream(64L * 1024L * 1024L))
+            {
+                try
+                {
+                    read.Invoke(null, new object[] { huge });
+                    Fail("the body reader drained a 64 MB body instead of stopping at the cap");
+                    return;
+                }
+                catch (TargetInvocationException)
+                {
+                }
+                if (huge.Served >= huge.Total)
+                {
+                    Fail("the body reader read the whole 64 MB body before failing: it must stop as soon as the cap is passed");
+                    return;
+                }
+            }
+            Pass("the HTTP body reader stops at 16 MB, accepts exactly the cap and fails over-cap bodies with ApiException");
+        }
+
+        /// <summary>SnapshotRoom copied the engine's room view outside the room gate while the
+        /// room worker rebuilt the same view under it: List&lt;T&gt; then tears (a null member row
+        /// or a count that never existed) and the caught refresh is skipped. The copy has to
+        /// happen under _gate, and the copy itself must not call into the engine.</summary>
+        static void CheckRoomCopyUnderGate(Assembly asm)
+        {
+            string body = MethodBody(File.ReadAllText(SourceOf("src", "Engine.Room.cs")),
+                "RoomView SnapshotRoom(bool lockedOut)");
+            if (body == null)
+            {
+                Fail("Engine.SnapshotRoom is missing");
+                return;
+            }
+            if (body.Contains("_room.Copy()"))
+            {
+                Fail("Engine.SnapshotRoom copies the room view outside the room gate: a concurrent publish tears List<T> rows and the refresh is skipped");
+                return;
+            }
+            string copy = MethodBody(File.ReadAllText(SourceOf("src", "Room.cs")),
+                "public RoomView Snapshot(RoomView view)");
+            if (copy == null)
+            {
+                Fail("RoomSession has no gate-locked room snapshot: the copy still runs outside _gate");
+                return;
+            }
+            int at = copy.IndexOf("view.Copy()", StringComparison.Ordinal);
+            bool inside = false;
+            foreach (int[] span in LockSpans(copy, "_gate"))
+            {
+                if (at > span[0] && at < span[1])
+                {
+                    inside = true;
+                }
+            }
+            if (at < 0 || !inside)
+            {
+                Fail("RoomSession.Snapshot copies the view outside lock (_gate)");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            Type memberType = asm.GetType("Hd2Qd.HD2Music.RoomMember", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo snapshotRoom = engineType.GetMethod("SnapshotRoom", priv, null, new[] { typeof(bool) }, null);
+            FieldInfo roomField = engineType.GetField("_room", priv);
+            FieldInfo sessionField = engineType.GetField("_session", priv);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo gateField = sessionType.GetField("_gate", priv);
+            FieldInfo membersField = roomType.GetField("Members");
+            FieldInfo roleField = memberType.GetField("Role");
+            FieldInfo nameField = memberType.GetField("Name");
+            if (snapshotRoom == null || roomField == null || sessionField == null || rootField == null
+                || gateField == null || membersField == null || roleField == null || nameField == null)
+            {
+                Fail("the room snapshot hammer seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-roomcopy-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try
+            {
+                rootField.SetValue(engine, temp);
+                object room = roomField.GetValue(engine);
+                object session = sessionField.GetValue(engine);
+                object gate = gateField.GetValue(session);
+                var members = (System.Collections.IList)membersField.GetValue(room);
+                const int rows = 4;
+                var prepared = new object[rows];
+                for (int i = 0; i < rows; i++)
+                {
+                    object member = Activator.CreateInstance(memberType);
+                    roleField.SetValue(member, "guest");
+                    nameField.SetValue(member, "verify-" + i);
+                    prepared[i] = member;
+                }
+                var stop = new ManualResetEventSlim(false);
+                Exception error = null;
+                int torn = 0;
+                int blanks = 0;
+                var mutator = new Thread(() =>
+                {
+                    try
+                    {
+                        while (!stop.IsSet)
+                        {
+                            lock (gate)
+                            {
+                                members.Clear();
+                                for (int i = 0; i < rows; i++)
+                                {
+                                    members.Add(prepared[i]);
+                                    Thread.Sleep(1);
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        error = e;
+                    }
+                })
+                { IsBackground = true, Name = "verify-room-copy-mutator" };
+                mutator.Start();
+                try
+                {
+                    for (int i = 0; i < 200; i++)
+                    {
+                        object copyOfRoom = snapshotRoom.Invoke(engine, new object[] { false });
+                        var copied = (System.Collections.IList)membersField.GetValue(copyOfRoom);
+                        if (copied.Count != 0 && copied.Count != rows)
+                        {
+                            torn++;
+                        }
+                        foreach (object row in copied)
+                        {
+                            if (row == null)
+                            {
+                                blanks++;
+                            }
+                        }
+                    }
+                }
+                catch (Exception e)
+                {
+                    error = e;
+                }
+                finally
+                {
+                    stop.Set();
+                    mutator.Join(2000);
+                }
+                if (error != null)
+                {
+                    Exception cause = error is TargetInvocationException tie ? tie.InnerException : error;
+                    Fail("SnapshotRoom threw while the room was being rebuilt under _gate: "
+                        + (cause == null ? "null" : cause.GetType().Name + ": " + cause.Message));
+                    return;
+                }
+                if (torn > 0)
+                {
+                    Fail("SnapshotRoom copied a half-rebuilt member list " + torn
+                        + " times in 200: the copy still runs outside the room gate");
+                    return;
+                }
+                if (blanks > 0)
+                {
+                    Fail("SnapshotRoom copied " + blanks + " null member rows: the copy raced a List<T> rebuild");
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            Pass("SnapshotRoom copies the room view under the room gate: 200 copies during a rebuild stayed consistent");
+        }
+
+        /// <summary>A response body that never ends before Total bytes, and records how much the
+        /// reader actually took: the cap check has to prove the read stopped, not just that it threw.</summary>
+        sealed class CappedStream : Stream
+        {
+            readonly long _total;
+            public long Served;
+
+            public CappedStream(long total)
+            {
+                _total = total;
+            }
+
+            public long Total => _total;
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                long left = _total - Served;
+                if (left <= 0)
+                {
+                    return 0;
+                }
+                int take = (int)Math.Min(count, left);
+                Array.Clear(buffer, offset, take);
+                Served += take;
+                return take;
+            }
+
+            public override bool CanRead => true;
+
+            public override bool CanSeek => false;
+
+            public override bool CanWrite => false;
+
+            public override long Length => _total;
+
+            public override long Position
+            {
+                get { return Served; }
+                set { throw new NotSupportedException(); }
+            }
+
+            public override void Flush()
+            {
+            }
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
 
         /// <summary>F7 reads ncm_state.txt, not the manager window. A room created from F7 must

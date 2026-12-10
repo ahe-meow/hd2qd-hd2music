@@ -462,6 +462,19 @@ internal sealed class RoomSession : IDisposable
 		}
 	}
 
+	/// <summary>The UI's copy of the view, taken under the room gate. Publish() and this copy are
+	/// two separate gate acquisitions, so another Snapshot caller can rebuild the same view while
+	/// it is copied; List&lt;T&gt; then tears (a null row, or a count that never existed) and the
+	/// caught refresh is skipped. RoomView.Copy touches no engine state, so the engine lock is not
+	/// taken here and the gate order stays the one Snapshot established.</summary>
+	public RoomView Snapshot(RoomView view)
+	{
+		lock (_gate)
+		{
+			return view.Copy();
+		}
+	}
+
 	/// <summary>Position is extrapolated from the packet's wall clock: ntfy latency is real and
 	/// a follower that starts from zero is always a few seconds behind the host.</summary>
 	public static double RoomPosition(RoomCue cue)
