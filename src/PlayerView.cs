@@ -210,6 +210,7 @@ namespace Hd2Qd.HD2Music
         CheckBox _automixTick;
         CheckBox _smtcTick;
         TextBlock _smtcNotice;
+        bool _smtcSyncing;
         TextBlock _lyricOffsetText;
         TextBlock _diagnosticsText;
         CheckBox _translationTick;
@@ -2476,6 +2477,10 @@ namespace Hd2Qd.HD2Music
             };
             _smtcTick.Checked += delegate
             {
+                if (_smtcSyncing)
+                {
+                    return;
+                }
                 if (!_engine.SetSmtcFollow(true))
                 {
                     _smtcTick.IsChecked = false;
@@ -2484,6 +2489,10 @@ namespace Hd2Qd.HD2Music
             };
             _smtcTick.Unchecked += delegate
             {
+                if (_smtcSyncing)
+                {
+                    return;
+                }
                 _engine.SetSmtcFollow(false);
                 Refresh();
             };
@@ -3088,9 +3097,24 @@ namespace Hd2Qd.HD2Music
             if (_smtcTick != null)
             {
                 _smtcTick.IsEnabled = !_engine.IsLockedOut;
+                // the sheet is built once and auto-exit happens on play/next, so the box has to
+                // follow the engine or it keeps claiming a mode that is off
+                bool follow = state.SmtcFollow;
+                if (_smtcTick.IsChecked != follow)
+                {
+                    _smtcSyncing = true;
+                    try
+                    {
+                        _smtcTick.IsChecked = follow;
+                    }
+                    finally
+                    {
+                        _smtcSyncing = false;
+                    }
+                }
                 if (_smtcNotice != null)
                 {
-                    _smtcNotice.Text = state.SmtcFollow ? I18n.Text(state.SmtcNotice) : "";
+                    _smtcNotice.Text = follow ? I18n.Text(state.SmtcNotice) : "";
                 }
             }
             string stateName = (state.State ?? "idle").ToUpperInvariant();

@@ -161,6 +161,61 @@ internal sealed class SmtcSnapshot
 	public string Error = "";
 }
 
+/// <summary>The player only reports the line it is on, so the previous line's text has to be
+/// remembered here. The mod's 3D pre-set row needs both text and start; a row without text
+/// would overwrite the previous line with nothing.</summary>
+internal sealed class SmtcLyricTimeline
+{
+	int _index = -1;
+	string _current = "";
+	double _currentAt;
+	string _previous = "";
+	double _previousAt;
+	bool _hasPrevious;
+
+	public SmtcSnapshot Advance(string lyric, double position)
+	{
+		if (string.IsNullOrEmpty(lyric))
+		{
+			_index = -1;
+			_current = "";
+			_previous = "";
+			_hasPrevious = false;
+			return null;
+		}
+		if (!string.Equals(lyric, _current, StringComparison.Ordinal))
+		{
+			_previous = _current;
+			_previousAt = _currentAt;
+			_hasPrevious = _index >= 0 && _current.Length > 0;
+			_current = lyric;
+			_currentAt = position;
+			_index++;
+		}
+		return new SmtcSnapshot
+		{
+			LyricIndex = _index,
+			Lyric = _current,
+			PreviousLyric = _hasPrevious ? _previous : "",
+			PreviousAt = _previousAt,
+			HasPrevious = _hasPrevious,
+			NextAt = _currentAt
+		};
+	}
+
+	public void Reset()
+	{
+		_index = -1;
+		_current = "";
+		_currentAt = 0.0;
+		_previous = "";
+		_previousAt = 0.0;
+		_hasPrevious = false;
+	}
+
+	public double CurrentStart { get { return _currentAt; } }
+}
+
 /// <summary>The rows the mod reads from ncm_state.txt while source=smtc. Deliberately no
 /// title/artist/duration/cover: upstream's SMTC reader publishes none either, and the card
 /// and cover paths were only ever tested with the online helper's full row set.</summary>
@@ -212,11 +267,9 @@ internal sealed class SmtcSession
 	DateTime _nextManagerTry;
 	int _listSerial;
 	string _lastKey = "";
-	int _lyricIndex = -1;
-	string _lastLyric = "";
-	double _previousStart = -1;
-	double _currentStart;
+	readonly SmtcLyricTimeline _timeline = new SmtcLyricTimeline();
 	string _error = "";
+	SmtcSnapshot _lastGood;
 
 	public SmtcSnapshot Poll(string iniPath)
 	{
@@ -224,6 +277,12 @@ internal sealed class SmtcSession
 		try
 		{
 			PollCore(iniPath, snapshot);
+		}
+		catch (TimeoutException)
+		{
+			// a wedged player is not a missing API: keep the last line on screen instead of
+			// blanking F7 between the pauses of a slow player
+			return _lastGood ?? snapshot;
 		}
 		catch (Exception error)
 		{
@@ -235,6 +294,7 @@ internal sealed class SmtcSession
 			snapshot.NextLyric = "";
 		}
 		snapshot.Error = _error;
+		_lastGood = snapshot;
 		return snapshot;
 	}
 
@@ -255,8 +315,16 @@ internal sealed class SmtcSession
 			}
 			try
 			{
-				_manager = GlobalSystemMediaTransportControlsSessionManager.RequestAsync()
-					.AsTask().GetAwaiter().GetResult();
+				System.Threading.Tasks.Task<GlobalSystemMediaTransportControlsSessionManager> request =
+					GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask();
+				// a wedged media broker must not hold the loop that also refreshes time=; the
+				// mod treats a stale time= as disconnected after 25 s
+				if (!request.Wait(TimeSpan.FromMilliseconds(800.0)))
+				{
+					_nextManagerTry = now.AddSeconds(10.0);
+					throw new TimeoutException("SMTC manager request");
+				}
+				_manager = request.Result;
 				_error = "";
 			}
 			catch (Exception error)
@@ -272,14 +340,18 @@ internal sealed class SmtcSession
 			snapshot.HasSession = false;
 			snapshot.State = "idle";
 			snapshot.LyricIndex = -1;
-			_lyricIndex = -1;
-			_lastLyric = "";
+			_timeline.Reset();
 			_lastKey = "";
-			_previousStart = -1;
 			return;
 		}
-		GlobalSystemMediaTransportControlsSessionMediaProperties properties =
-			session.TryGetMediaPropertiesAsync().AsTask().GetAwaiter().GetResult();
+		System.Threading.Tasks.Task<GlobalSystemMediaTransportControlsSessionMediaProperties> propertiesTask =
+			session.TryGetMediaPropertiesAsync().AsTask();
+		if (!propertiesTask.Wait(TimeSpan.FromMilliseconds(800.0)))
+		{
+			// skip this poll; the previous snapshot keeps F7 showing the last known line
+			throw new TimeoutException("SMTC media properties");
+		}
+		GlobalSystemMediaTransportControlsSessionMediaProperties properties = propertiesTask.Result;
 		string title = properties?.Title ?? "";
 		string artist = properties?.Artist ?? "";
 		string subtitle = properties?.Subtitle ?? "";
@@ -315,27 +387,10 @@ internal sealed class SmtcSession
 		{
 			_lastKey = key;
 			_listSerial++;
-			_lyricIndex = -1;
-			_lastLyric = "";
-			_previousStart = -1;
+			_timeline.Reset();
 		}
 		SmtcLyricText text = SmtcLyrics.FromProperties(title, artist, subtitle, config.Field);
-		if (!string.IsNullOrEmpty(text.Lyric))
-		{
-			if (!string.Equals(text.Lyric, _lastLyric, StringComparison.Ordinal))
-			{
-				_previousStart = _currentStart;
-				_currentStart = position;
-				_lyricIndex++;
-				_lastLyric = text.Lyric;
-			}
-		}
-		else
-		{
-			_lyricIndex = -1;
-			_lastLyric = "";
-			_previousStart = -1;
-		}
+		SmtcSnapshot lyric = _timeline.Advance(text.Lyric, position) ?? new SmtcSnapshot { LyricIndex = -1 };
 		snapshot.HasSession = true;
 		snapshot.Title = title;
 		snapshot.Artist = artist;
@@ -343,18 +398,16 @@ internal sealed class SmtcSession
 		snapshot.ListId = "smtc-" + _listSerial.ToString(CultureInfo.InvariantCulture);
 		snapshot.Position = position;
 		snapshot.Duration = duration;
-		snapshot.LyricIndex = _lyricIndex;
-		snapshot.Lyric = text.Lyric;
+		snapshot.LyricIndex = lyric.LyricIndex;
+		snapshot.Lyric = lyric.Lyric;
 		snapshot.NextLyric = text.Next;
-		if (_lyricIndex > 0 && _previousStart >= 0)
-		{
-			snapshot.HasPrevious = true;
-			snapshot.PreviousAt = _previousStart;
-		}
+		snapshot.HasPrevious = lyric.HasPrevious;
+		snapshot.PreviousLyric = lyric.PreviousLyric;
+		snapshot.PreviousAt = lyric.PreviousAt;
 		if (!string.IsNullOrEmpty(text.Next) && text.NextOffsetSeconds > 0.0)
 		{
 			snapshot.HasNext = true;
-			snapshot.NextAt = _currentStart + text.NextOffsetSeconds;
+			snapshot.NextAt = _timeline.CurrentStart + text.NextOffsetSeconds;
 		}
 	}
 

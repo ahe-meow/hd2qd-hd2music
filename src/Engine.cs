@@ -150,7 +150,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	// read-only follow of an external player through Windows SMTC; never owns playback
 	private bool _smtcFollow;
 
-	private readonly SmtcSession _smtc = new SmtcSession();
+	// created on the first poll, not in the constructor: a machine whose WinRT contracts are
+	// missing must still load the plugin and play
+	private SmtcSession _smtc;
 
 	private SmtcSnapshot _smtcSnapshot;
 
@@ -3356,6 +3358,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				try
 				{
+					if (_smtc == null)
+					{
+						_smtc = new SmtcSession();
+					}
 					_smtcSnapshot = _smtc.Poll(Path.Combine(Root, "smtc-lyrics.ini"));
 				}
 				catch
@@ -3935,7 +3941,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				obj.SmtcArtist = follow != null && follow.HasSession ? follow.Artist : "";
 				obj.SmtcNotice = follow != null && follow.HasSession
 					? "跟随外部播放器（只读）"
-					: (follow != null && !string.IsNullOrEmpty(follow.Error) ? "系统不支持 SMTC" : "未检测到正在播放的外部播放器");
+					: (follow != null && !string.IsNullOrEmpty(follow.Error) ? "无法读取 SMTC 会话" : "未检测到正在播放的外部播放器");
 			}
 			if (_lockedOut)
 			{
@@ -6597,7 +6603,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// and has its own SMTC mode, so the plugin must not fight it for the same rows.</summary>
 	public bool SetSmtcFollow(bool enabled)
 	{
-		if (_lockedOut)
+		// only enabling is refused: turning the mode off must always work, or a helper that
+		// starts later would leave the plugin stuck publishing nothing
+		if (enabled && _lockedOut)
 		{
 			lock (_lock)
 			{
@@ -6629,6 +6637,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 				}
 			}
+			// the card would otherwise keep the last song's texture behind empty SMTC rows
+			try
+			{
+				foreach (string path in Directory.GetFiles(Root, "ncm_cover_*.dat"))
+				{
+					File.Delete(path);
+				}
+				File.Delete(Path.Combine(Root, "ncm_mini_cover.dat"));
+			}
+			catch
+			{
+			}
+			// both publishers skip while the signature still matches; without this the files
+			// are never recreated after leaving follow and F7's browse page stays empty
+			_browserSignature = "";
+			_spectrumKey = "";
 		}
 		else
 		{

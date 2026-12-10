@@ -1354,6 +1354,48 @@ namespace Hd2Qd.HD2Music.Verify
             }
             Pass("SMTC lyrics parse markers and build read-only state lines");
 
+            // The mod uses world_timed=previous to pre-place the 3D line. A row with empty text
+            // is worse than no row: it overwrites the previous line with nothing.
+            Type timeline = asm.GetType("Hd2Qd.HD2Music.SmtcLyricTimeline", false);
+            if (timeline == null)
+            {
+                Fail("SmtcLyricTimeline is missing");
+                return;
+            }
+            object track = Activator.CreateInstance(timeline);
+            MethodInfo advance = timeline.GetMethod("Advance", BindingFlags.Public | BindingFlags.Instance);
+            if (advance == null)
+            {
+                Fail("SmtcLyricTimeline.Advance is missing");
+                return;
+            }
+            advance.Invoke(track, new object[] { "第一句", 10.0 });
+            object second = advance.Invoke(track, new object[] { "第二句", 20.0 });
+            Func<object, string, string> fld = (o, n) => Convert.ToString(o.GetType().GetField(n).GetValue(o), CultureInfo.InvariantCulture);
+            if (fld(second, "PreviousLyric") != "第一句" || !(bool)second.GetType().GetField("HasPrevious").GetValue(second))
+            {
+                Fail("SMTC timeline did not keep the previous line text");
+                return;
+            }
+            if (Math.Abs(Convert.ToDouble(second.GetType().GetField("PreviousAt").GetValue(second)) - 10.0) > 0.001)
+            {
+                Fail("SMTC timeline lost the previous line's start");
+                return;
+            }
+            object third = advance.Invoke(track, new object[] { "第三句", 30.0 });
+            if (fld(third, "PreviousLyric") != "第二句")
+            {
+                Fail("SMTC timeline previous line did not advance");
+                return;
+            }
+            object same = advance.Invoke(track, new object[] { "第三句", 31.0 });
+            if (fld(same, "PreviousLyric") != "第二句" || (int)same.GetType().GetField("LyricIndex").GetValue(same) != 2)
+            {
+                Fail("SMTC timeline moved on an unchanged lyric");
+                return;
+            }
+            Pass("SMTC lyric timeline carries the previous line's text and start");
+
             Type session = asm.GetType("Hd2Qd.HD2Music.SmtcSession", false);
             if (session == null
                 || session.GetMethod("Poll", BindingFlags.Public | BindingFlags.Instance) == null
@@ -1378,6 +1420,17 @@ namespace Hd2Qd.HD2Music.Verify
             string settingFile = Path.Combine(settingsRoot, "ncm_plugin_smtc.txt");
             bool hadSetting = File.Exists(settingFile);
             string savedSetting = hadSetting ? File.ReadAllText(settingFile) : null;
+            // the mode deletes the plugin's own published rows; a real session must not lose them
+            string[] published = { "ncm_spectrum.txt", "ncm_browser.txt" };
+            var savedPublished = new Dictionary<string, byte[]>();
+            foreach (string name in published)
+            {
+                string path = Path.Combine(settingsRoot, name);
+                if (File.Exists(path))
+                {
+                    savedPublished[name] = File.ReadAllBytes(path);
+                }
+            }
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
             object engine = Activator.CreateInstance(engineType, Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
             try
@@ -1409,7 +1462,36 @@ namespace Hd2Qd.HD2Music.Verify
                         return;
                     }
                 }
-                setFollow.Invoke(engine, new object[] { false });
+                // a playback click must leave the mode, or the dock would show the external
+                // player while the plugin's own audio starts
+                MethodInfo startPlayAt = engineType.GetMethod("StartPlayAt", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (startPlayAt == null)
+                {
+                    Fail("Engine.StartPlayAt is missing");
+                    return;
+                }
+                startPlayAt.Invoke(engine, new object[] { 0, 0.0, false });
+                if ((bool)enabledProp.GetValue(engine))
+                {
+                    Fail("starting a track did not leave SMTC follow");
+                    return;
+                }
+                setFollow.Invoke(engine, new object[] { true });
+                // the official helper owns the state file; the switch must refuse, not fight
+                engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, true);
+                object refused = setFollow.Invoke(engine, new object[] { false });
+                if (!(bool)refused)
+                {
+                    Fail("leaving follow was refused while the helper held the lock");
+                    return;
+                }
+                object refusedOn = setFollow.Invoke(engine, new object[] { true });
+                if ((bool)refusedOn || (bool)enabledProp.GetValue(engine))
+                {
+                    Fail("SMTC follow was accepted while the helper held the lock");
+                    return;
+                }
+                engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, false);
             }
             finally
             {
@@ -1420,6 +1502,24 @@ namespace Hd2Qd.HD2Music.Verify
                 else
                 {
                     try { File.Delete(settingFile); } catch { }
+                }
+                foreach (string name in published)
+                {
+                    string path = Path.Combine(settingsRoot, name);
+                    try
+                    {
+                        if (savedPublished.ContainsKey(name))
+                        {
+                            File.WriteAllBytes(path, savedPublished[name]);
+                        }
+                        else
+                        {
+                            File.Delete(path);
+                        }
+                    }
+                    catch
+                    {
+                    }
                 }
             }
             string repoRoot = Directory.GetCurrentDirectory();
@@ -1452,7 +1552,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Words.Get is missing");
                 return;
             }
-            foreach (string key in new[] { "跟随外部播放器（SMTC）", "SMTC 跟随中", "未检测到正在播放的外部播放器", "在线助手已在运行，SMTC 由助手接管", "系统不支持 SMTC", "跟随外部播放器（只读）" })
+            foreach (string key in new[] { "SMTC", "跟随外部播放器（SMTC）", "SMTC 跟随中", "未检测到正在播放的外部播放器", "在线助手已在运行，SMTC 由助手接管", "系统不支持 SMTC", "无法读取 SMTC 会话", "跟随外部播放器（只读）" })
             {
                 // Words.Get falls back to the key itself, so absence must be checked in the
                 // embedded dictionaries rather than through Get
