@@ -56,6 +56,9 @@ internal sealed class SmtcLyricText
 	public string Lyric = "";
 	public string Next = "";
 	public double NextOffsetSeconds;
+	// Which media property supplied the lyric (title/artist/subtitle), "" when none. The song
+	// key uses this to avoid treating the ever-changing lyric field as song identity.
+	public string Field = "";
 }
 
 /// <summary>The upstream SMTC reader takes lyric text straight out of the player's own media
@@ -66,26 +69,45 @@ internal static class SmtcLyrics
 	const string CurrentPattern = @"(^|[·|])[ \t]*(Lyrics?|歌词)([ \t]+[0-9]+(/[0-9]+)?)?[ \t]*[:：]";
 	const string NextPattern = @"(^|[\r\n·|])[ \t]*(Next[ \t]+Lyrics?|下一句歌词|下一句)([ \t]+\+([0-9]{1,2}(\.[0-9]{1,3})?)s)?[ \t]*[:：]";
 
-	/// <summary>Song identity for the lyric timeline. A player using field=title (or auto with a
-	/// marked title) rewrites the title on every new line, so raw title+artist would look like a
-	/// new song each poll: the list id churned, the timeline reset and the previous-line cue was
-	/// lost. Cut the title at the first "Lyrics:"/"下一句" marker and fall back to artist plus the
-	/// timeline duration when the title is nothing but a marker.</summary>
+	/// <summary>Song identity for the lyric timeline. Whichever property carries the lyric is
+	/// rewritten on every line, so its raw value must not enter the key. Every field contributes
+	/// only the text before a marker; a field that is itself a bare lyric line contributes
+	/// nothing. Artist plus duration stays the fallback when the title is only a marker.</summary>
 	public static string SongKey(string title, string artist, double duration)
 	{
-		string text = title ?? "";
-		Match current = Regex.Match(text, CurrentPattern);
-		Match next = Regex.Match(text, NextPattern);
-		int cut = text.Length;
-		if (current.Success) cut = Math.Min(cut, current.Index);
-		if (next.Success) cut = Math.Min(cut, next.Index);
-		string clean = Regex.Replace(text.Substring(0, cut), @"[ \t]+", " ").Trim().TrimEnd(' ', '-', '·', '|', ':');
-		string key = clean + "|" + (artist ?? "");
-		if (clean.Length == 0 && duration > 0.0)
+		return SongKey(title, artist, "", duration, FromProperties(title, artist, "", "auto"));
+	}
+
+	public static string SongKey(string title, string artist, string subtitle, double duration, SmtcLyricText lyric)
+	{
+		string field = lyric == null ? "" : (lyric.Field ?? "");
+		string cleanTitle = Stable(title, string.Equals(field, "title", StringComparison.OrdinalIgnoreCase));
+		string cleanArtist = Stable(artist, string.Equals(field, "artist", StringComparison.OrdinalIgnoreCase));
+		string cleanSubtitle = Stable(subtitle, string.Equals(field, "subtitle", StringComparison.OrdinalIgnoreCase));
+		string primary = cleanTitle.Length > 0 ? cleanTitle
+			: (cleanArtist.Length > 0 ? cleanArtist : cleanSubtitle);
+		string key = primary + "|" + cleanArtist + "|" + cleanSubtitle;
+		if (cleanTitle.Length == 0 && duration > 0.0)
 		{
 			key += "|" + duration.ToString("0.###", CultureInfo.InvariantCulture);
 		}
 		return key;
+	}
+
+	static string Stable(string value, bool carriesLyric)
+	{
+		string text = value ?? "";
+		Match current = Regex.Match(text, CurrentPattern);
+		Match next = Regex.Match(text, NextPattern);
+		if (carriesLyric && !current.Success && !next.Success)
+		{
+			// field=artist holds the raw lyric line: with no marker there is no stable prefix.
+			return "";
+		}
+		int cut = text.Length;
+		if (current.Success) cut = Math.Min(cut, current.Index);
+		if (next.Success) cut = Math.Min(cut, next.Index);
+		return Regex.Replace(text.Substring(0, cut), @"[ \t]+", " ").Trim().TrimEnd(' ', '-', '·', '|', ':');
 	}
 
 	public static SmtcLyricText FromProperties(string title, string artist, string subtitle, string field)
@@ -105,13 +127,19 @@ internal static class SmtcLyrics
 		}
 		if (whole != null)
 		{
-			return new SmtcLyricText { Lyric = SingleLine(whole) };
+			return new SmtcLyricText { Lyric = SingleLine(whole), Field = field.ToLowerInvariant() };
 		}
-		foreach (string candidate in new[] { title, artist, subtitle })
+		foreach (KeyValuePair<string, string> candidate in new[]
 		{
-			SmtcLyricText parsed = Marked(candidate);
+			new KeyValuePair<string, string>("title", title),
+			new KeyValuePair<string, string>("artist", artist),
+			new KeyValuePair<string, string>("subtitle", subtitle)
+		})
+		{
+			SmtcLyricText parsed = Marked(candidate.Value);
 			if (parsed != null)
 			{
+				parsed.Field = candidate.Key;
 				return parsed;
 			}
 		}
@@ -503,17 +531,17 @@ internal sealed class SmtcSession
 		{
 			// some players publish no timeline at all; position 0 still renders
 		}
-		// The lyric marker and its text live in the title on some players; only the part before
-		// the marker identifies the song. Resetting the timeline on a new line would drop the
-		// previous-line cue and restart lyric_index at 0.
-		string key = SmtcLyrics.SongKey(title, artist, duration);
+		// Parse first so the key knows which property carried the lyric: use the stable
+		// fields only. Resetting the timeline on a new line would drop the previous-line cue
+		// and restart lyric_index at 0.
+		SmtcLyricText text = SmtcLyrics.FromProperties(title, artist, subtitle, config.Field);
+		string key = SmtcLyrics.SongKey(title, artist, subtitle, duration, text);
 		if (!string.Equals(key, _lastKey, StringComparison.Ordinal))
 		{
 			_lastKey = key;
 			_listSerial++;
 			_timeline.Reset();
 		}
-		SmtcLyricText text = SmtcLyrics.FromProperties(title, artist, subtitle, config.Field);
 		SmtcSnapshot lyric = _timeline.Advance(text.Lyric, position) ?? new SmtcSnapshot { LyricIndex = -1 };
 		snapshot.HasSession = true;
 		snapshot.Title = title;

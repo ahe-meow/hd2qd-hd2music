@@ -446,6 +446,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("login accept guard check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckStaleQrScanCannotOverwriteNewerSavedSession(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("stale QR save check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             try { CheckStaleLoginCannotBeatFreshQr(asm); }
             catch (Exception e)
             {
@@ -13882,12 +13888,20 @@ namespace Hd2Qd.HD2Music.Verify
         {
             Type lyrics = asm.GetType("Hd2Qd.HD2Music.SmtcLyrics", true);
             Type timelineType = asm.GetType("Hd2Qd.HD2Music.SmtcLyricTimeline", true);
-            MethodInfo keyMethod = lyrics.GetMethod("SongKey", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo keyMethod = null;
+            MethodInfo keyFieldMethod = null;
+            foreach (MethodInfo candidate in lyrics.GetMethods(BindingFlags.Public | BindingFlags.Static))
+            {
+                if (!string.Equals(candidate.Name, "SongKey", StringComparison.Ordinal)) continue;
+                int count = candidate.GetParameters().Length;
+                if (count == 3) keyMethod = candidate;
+                else if (count == 5) keyFieldMethod = candidate;
+            }
             MethodInfo from = lyrics.GetMethod("FromProperties", BindingFlags.Public | BindingFlags.Static);
             MethodInfo advance = timelineType?.GetMethod("Advance", BindingFlags.Public | BindingFlags.Instance);
-            if (keyMethod == null || from == null || advance == null)
+            if (keyMethod == null || keyFieldMethod == null || from == null || advance == null)
             {
-                Fail("SMTC song key: SmtcLyrics.SongKey is missing");
+                Fail("SMTC song key: SmtcLyrics.SongKey (field-aware overload) is missing");
                 return;
             }
             Func<string, string, double, string> key = (t, a, d) =>
@@ -13911,6 +13925,30 @@ namespace Hd2Qd.HD2Music.Verify
             }
             Func<string, object> parse = title => from.Invoke(null, new object[] { title, "Artist", "", "auto" });
             Func<object, string> lyric = o => (string)o.GetType().GetField("Lyric").GetValue(o);
+            // field=artist: the whole artist property is the current lyric line, so a key that
+            // appends the raw artist churns every poll and resets the timeline.
+            Func<string, string, string, double, string, string> keyIn = (t, a, s, d, f) =>
+            {
+                object parsed = from.Invoke(null, new object[] { t, a, s, f });
+                return (string)keyFieldMethod.Invoke(null, new object[] { t, a, s, d, parsed });
+            };
+            string artistLine1 = keyIn("Song", "第一句", "", 180.0, "artist");
+            string artistLine2 = keyIn("Song", "第二句", "", 180.0, "artist");
+            string artistOther = keyIn("Other", "第一句", "", 180.0, "artist");
+            if (!Same(artistLine1, artistLine2) || Same(artistLine1, artistOther))
+            {
+                Fail("SMTC song key churns when the lyric lives in artist: "
+                    + artistLine1 + " / " + artistLine2 + " / " + artistOther);
+                return;
+            }
+            // auto with Next Lyrics in artist: the changing cue must not enter the key either.
+            string autoNext1 = keyIn("Song", "Next Lyrics +2s: 下一句A", "", 180.0, "auto");
+            string autoNext2 = keyIn("Song", "Next Lyrics +2s: 下一句B", "", 180.0, "auto");
+            if (!Same(autoNext1, autoNext2))
+            {
+                Fail("SMTC song key churns on auto Next Lyrics in artist: " + autoNext1 + " / " + autoNext2);
+                return;
+            }
             object track = Activator.CreateInstance(timelineType);
             object first = parse("Song · Lyrics: 第一句");
             object second = parse("Song · Lyrics: 第二句");
@@ -14300,6 +14338,113 @@ namespace Hd2Qd.HD2Music.Verify
                 smsSeam.SetValue(null, null);
                 smsValidateSeam.SetValue(null, null);
                 cookieSeam.SetValue(null, null);
+            }
+        }
+
+        /// <summary>The generation guard used to sit after Api.Scan had already saved the QR
+        /// account into Api.Session and ncm_session.json. Drive the real Scan (through the QR
+        /// response seam, not the QrScanSource bypass) with a stale 803 that returns only after a
+        /// newer login B owns both the live session and the file; the stale poll must not write A.</summary>
+        static void CheckStaleQrScanCannotOverwriteNewerSavedSession(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type clientType = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.Session", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            FieldInfo rootField = engineType.GetField("Root", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo apiField = engineType.GetField("Api", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo queueField = engineType.GetField("_queue", priv);
+            FieldInfo keyField = engineType.GetField("_key", priv);
+            FieldInfo nextField = engineType.GetField("_nextScan", priv);
+            FieldInfo expiresField = engineType.GetField("_qrExpires", priv);
+            FieldInfo generationField = engineType.GetField("_authGeneration", priv);
+            FieldInfo scanSeam = engineType.GetField("QrScanSource", stat);
+            FieldInfo qrRequestSeam = clientType.GetField("QrRequestSource", stat);
+            MethodInfo poll = engineType.GetMethod("PollLogin", priv);
+            if (rootField == null || apiField == null || queueField == null || keyField == null || nextField == null
+                || expiresField == null || generationField == null || scanSeam == null || qrRequestSeam == null
+                || poll == null || sessionType == null)
+            {
+                Fail("stale QR save: a seam (Api/QrRequestSource/QrScanSource/PollLogin) is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-verify-qr-save-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string disk = Path.Combine(root, "ncm_session.json");
+            var gate = new ManualResetEventSlim(false);
+            var entered = new ManualResetEventSlim(false);
+            object previousSeam = qrRequestSeam.GetValue(null);
+            try
+            {
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                object bSession = Activator.CreateInstance(sessionType,
+                    new object[] { disk, "MUSIC_U=B; __csrf=bcsrf; NMTID=bntid" });
+                sessionType.GetMethod("Save").Invoke(bSession, null);
+                object client = Activator.CreateInstance(clientType, new object[] { bSession });
+                apiField.SetValue(engine, client);
+                object qrSession = Activator.CreateInstance(sessionType,
+                    new object[] { Path.Combine(root, "ncm_pending_login.json"), null });
+                clientType.GetProperty("QrSession").GetSetMethod(true).Invoke(client, new object[] { qrSession });
+                scanSeam.SetValue(engine, null); // no bypass: PollLogin must call the real Api.Scan
+                qrRequestSeam.SetValue(null, (Func<string, Dictionary<string, object>, KeyValuePair<int?, Dictionary<string, object>>>)((path, extra) =>
+                {
+                    entered.Set();
+                    gate.Wait(15000);
+                    var body = new Dictionary<string, object>
+                    {
+                        { "code", 803 },
+                        { "cookie", "MUSIC_U=A; __csrf=acsrf; NMTID=antid" }
+                    };
+                    return new KeyValuePair<int?, Dictionary<string, object>>(803, body);
+                }));
+                keyField.SetValue(engine, "key-a");
+                nextField.SetValue(engine, -1.0);
+                expiresField.SetValue(engine, double.MaxValue);
+                poll.Invoke(engine, null);
+                var queue = (BlockingCollection<Action>)queueField.GetValue(engine);
+                Action staleScan;
+                if (!queue.TryTake(out staleScan))
+                {
+                    Fail("stale QR save: PollLogin did not queue a scan");
+                    return;
+                }
+                var thread = new Thread(() => { try { staleScan(); } catch { } }) { IsBackground = true };
+                thread.Start();
+                if (!entered.Wait(15000))
+                {
+                    Fail("stale QR save: the scan never reached the QR response seam");
+                    return;
+                }
+                generationField.SetValue(engine, ((long)generationField.GetValue(engine)) + 1);
+                gate.Set();
+                if (!thread.Join(20000))
+                {
+                    Fail("stale QR save: the stale scan did not finish");
+                    return;
+                }
+                Func<object, string> musicU = s =>
+                {
+                    var cookies = (Dictionary<string, string>)sessionType.GetProperty("Cookies").GetValue(s);
+                    string value;
+                    return cookies.TryGetValue("MUSIC_U", out value) ? value : "";
+                };
+                object diskSession = Activator.CreateInstance(sessionType, new object[] { disk, null });
+                string onDisk = musicU(diskSession);
+                string inApi = musicU(clientType.GetProperty("Session").GetValue(client));
+                if (!Same(onDisk, "B") || !Same(inApi, "B"))
+                {
+                    Fail("a stale QR 803 overwrote the newer login: disk=" + onDisk + " Api.Session=" + inApi);
+                    return;
+                }
+                Pass("a stale QR 803 cannot overwrite the newer account on disk or in Api.Session");
+            }
+            finally
+            {
+                gate.Set();
+                qrRequestSeam.SetValue(null, previousSeam);
+                scanSeam.SetValue(null, null);
             }
         }
 

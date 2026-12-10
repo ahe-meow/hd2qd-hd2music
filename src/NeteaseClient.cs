@@ -6,6 +6,19 @@ using System.Linq;
 
 namespace Hd2Qd.HD2Music;
 
+/// <summary>The cookies a successful QR poll produced. Scan hands these back instead of
+/// writing them into Api.Session: a poll already in flight may be stale by the time its
+/// result is inspected, and only the caller knows whether its auth generation is current.</summary>
+internal sealed class QrLoginCookies
+{
+	public readonly Dictionary<string, string> Cookies;
+
+	public QrLoginCookies(Dictionary<string, string> cookies)
+	{
+		Cookies = cookies;
+	}
+}
+
 public sealed class NeteaseClient
 {
 	public const string Base = "https://music.163.com";
@@ -24,6 +37,10 @@ public sealed class NeteaseClient
 	public Session Session { get; set; }
 
 	public Session QrSession { get; private set; }
+
+	// Test seam for the QR HTTP response. Lets Verify drive the real Scan()/Save() path
+	// without a network call; production always uses QrRequest's plain HttpJson.Send.
+	internal static Func<string, Dictionary<string, object>, KeyValuePair<int?, Dictionary<string, object>>> QrRequestSource;
 
 	private string Root
 	{
@@ -50,6 +67,10 @@ public sealed class NeteaseClient
 
 	private KeyValuePair<int?, Dictionary<string, object>> QrRequest(string path, Dictionary<string, object> extra = null)
 	{
+		if (QrRequestSource != null)
+		{
+			return QrRequestSource(path, extra);
+		}
 		Dictionary<string, string> dictionary = new Dictionary<string, string> { { "type", "3" } };
 		if (extra != null)
 		{
@@ -132,8 +153,9 @@ public sealed class NeteaseClient
 					dictionary[key3] = value3;
 				}
 			}
-			Session.ReplaceCookies(dictionary);
-			Session.Save();
+			// Never write the live session here. This poll can outlive the QR request it
+			// belongs to; ScanLogin publishes these cookies only after its generation check.
+			return new QrLoginCookies(dictionary);
 		}
 		if (!key2.HasValue)
 		{

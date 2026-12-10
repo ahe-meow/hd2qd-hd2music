@@ -4630,9 +4630,73 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					return;
 				}
 			}
-			if (obj is int && (int)obj == 803)
+			if (obj is QrLoginCookies || (obj is int && (int)obj == 803))
 			{
-				RefreshAccount(initial: false, generation: generation);
+				QrLoginCookies qr = obj as QrLoginCookies;
+				if (qr != null)
+				{
+					// Same publishing order as CookieLogin: build a fresh session, validate,
+					// re-check the generation, then save and accept. Nothing from the poll may
+					// touch Api.Session or ncm_session.json before that re-check.
+					Session candidate = new Session(Path.Combine(Root, "ncm_session.json"));
+					candidate.ReplaceCookies(new Dictionary<string, string>());
+					candidate.ReplaceCookies(qr.Cookies);
+					if (!candidate.Cookies.ContainsKey("MUSIC_U"))
+					{
+						lock (_lock)
+						{
+							if (generation == _authGeneration)
+							{
+								_key = "";
+								_matrix = "";
+								_notice = "扫码已确认，但网易云未返回登录凭证";
+							}
+						}
+						return;
+					}
+					NeteaseClient client = new NeteaseClient(candidate);
+					AccountInfo accountInfo = AccountRefreshSource != null
+						? AccountRefreshSource() as AccountInfo
+						: client.Account();
+					if (accountInfo == null || string.IsNullOrEmpty(accountInfo.Uid))
+					{
+						lock (_lock)
+						{
+							if (generation == _authGeneration)
+							{
+								_key = "";
+								_matrix = "";
+								_notice = "扫码已确认，但网易云未返回登录凭证";
+							}
+						}
+						return;
+					}
+					List<Playlist> lists = null;
+					try
+					{
+						lists = PlaylistsRefreshSource != null
+							? PlaylistsRefreshSource(accountInfo.Uid) as List<Playlist>
+							: client.Playlists(accountInfo.Uid);
+					}
+					catch
+					{
+					}
+					lock (_lock)
+					{
+						if (generation != _authGeneration)
+						{
+							return;
+						}
+					}
+					candidate.Save();
+					AcceptSession(candidate, accountInfo, lists);
+				}
+				else
+				{
+					// The QrScanSource seam yields a bare 803 with no cookies; its refresh path
+					// already re-checks the generation and is kept for those callers.
+					RefreshAccount(initial: false, generation: generation);
+				}
 				lock (_lock)
 				{
 					if (generation != _authGeneration)
