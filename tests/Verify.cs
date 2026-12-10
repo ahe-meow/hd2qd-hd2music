@@ -1413,6 +1413,114 @@ namespace Hd2Qd.HD2Music.Verify
             }
             Pass("SMTC session reader exists and references the WinRT contract");
 
+            // A player that never sets its timeline leaves LastUpdatedTime at MinValue and
+            // EndTime at 0. Extrapolating from MinValue reports ~6.4e10 s as pos, which also
+            // poisons every world_timed start, so the interpolation must trust only a real
+            // duration.
+            MethodInfo timelinePosition = session.GetMethod(
+                "TimelinePosition", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (timelinePosition == null)
+            {
+                Fail("SmtcSession.TimelinePosition is missing");
+            }
+            else
+            {
+                DateTime clock = new DateTime(2026, 12, 10, 0, 0, 30, DateTimeKind.Utc);
+                Func<double, DateTimeOffset, bool, double, double> at = (pos, updated, playing, dur) =>
+                    (double)timelinePosition.Invoke(null, new object[] { pos, updated, clock, playing, dur });
+                double unset = at(0.0, DateTimeOffset.MinValue, true, 0.0);
+                double kept = at(12.5, DateTimeOffset.MinValue, true, 0.0);
+                bool positionOk = unset == 0.0 && kept == 12.5
+                    && Math.Abs(at(10.0, new DateTimeOffset(clock.AddSeconds(-2.0)), true, 100.0) - 12.0) <= 0.001
+                    && Math.Abs(at(10.0, new DateTimeOffset(clock.AddSeconds(-2.0)), false, 100.0) - 10.0) <= 0.001
+                    && Math.Abs(at(99.0, new DateTimeOffset(clock.AddSeconds(-5.0)), true, 100.0) - 100.0) <= 0.001;
+                if (positionOk)
+                {
+                    Pass("SMTC position ignores a timeline that was never filled in");
+                }
+                else
+                {
+                    Fail("SMTC extrapolated a timeline the player never set: pos="
+                        + unset.ToString("0.###", CultureInfo.InvariantCulture) + " kept="
+                        + kept.ToString("0.###", CultureInfo.InvariantCulture));
+                }
+            }
+
+            // smtc-lyrics.ini describes a follow session; parsing it on every 200 ms poll is
+            // pointless file churn, so the session caches it until a new session is built.
+            MethodInfo configFor = session.GetMethod(
+                "ConfigFor", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            if (configFor == null)
+            {
+                Fail("SmtcSession.ConfigFor is missing");
+            }
+            else
+            {
+                string ini = Path.Combine(Path.GetTempPath(), "hd2qd-smtc-" + Guid.NewGuid().ToString("N") + ".ini");
+                object smtcReader = Activator.CreateInstance(session);
+                MethodInfo disposeReader = session.GetMethod("Dispose", BindingFlags.Instance | BindingFlags.Public);
+                try
+                {
+                    File.WriteAllText(ini, "source=spotify\n");
+                    object firstConfig = configFor.Invoke(smtcReader, new object[] { ini });
+                    File.WriteAllText(ini, "source=foobar2000\n");
+                    object againConfig = configFor.Invoke(smtcReader, new object[] { ini });
+                    string firstSource = (string)firstConfig.GetType().GetField("Source").GetValue(firstConfig);
+                    string againSource = (string)againConfig.GetType().GetField("Source").GetValue(againConfig);
+                    if (Same(firstSource, "spotify") && Same(againSource, "spotify"))
+                    {
+                        Pass("SMTC lyric config is parsed once per follow session");
+                    }
+                    else
+                    {
+                        Fail("SmtcSession re-read smtc-lyrics.ini on every poll: first="
+                            + firstSource + " again=" + againSource);
+                    }
+                }
+                finally
+                {
+                    try { File.Delete(ini); } catch { }
+                    try { disposeReader?.Invoke(smtcReader, null); } catch { }
+                }
+            }
+
+            // A missing WinRT contract is not a player that failed to answer: the settings hint
+            // must name the unsupported system, or the user waits forever for a read to recover.
+            Type smtcErrors = asm.GetType("Hd2Qd.HD2Music.SmtcErrors", false);
+            MethodInfo unsupported = smtcErrors?.GetMethod(
+                "Unsupported", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            MethodInfo describe = smtcErrors?.GetMethod(
+                "Describe", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (unsupported == null || describe == null)
+            {
+                Fail("SmtcErrors.Unsupported/Describe is missing");
+            }
+            else
+            {
+                bool errorsOk = true;
+                foreach (string name in new[] { "SmtcUnsupportedException", "TypeLoadException", "DllNotFoundException", "MissingMethodException" })
+                {
+                    errorsOk &= (bool)unsupported.Invoke(null, new object[] { name });
+                }
+                foreach (string name in new[] { "InvalidOperationException", "UnauthorizedAccessException", "" })
+                {
+                    errorsOk &= !(bool)unsupported.Invoke(null, new object[] { name });
+                }
+                string rootCause = (string)describe.Invoke(null, new object[]
+                {
+                    new InvalidOperationException("manager", new DllNotFoundException("contract"))
+                });
+                errorsOk &= Same(rootCause, "DllNotFoundException");
+                if (errorsOk)
+                {
+                    Pass("SMTC reports a missing WinRT contract as an unsupported system");
+                }
+                else
+                {
+                    Fail("SmtcErrors misclassified a WinRT failure: root=" + rootCause);
+                }
+            }
+
             // The switch persists next to the helper's files; a test run must leave whatever
             // the user had in place, so the setting file is saved and restored around it.
             string settingsRoot = Path.Combine(
@@ -1482,6 +1590,38 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("starting a track did not leave SMTC follow");
                     return;
                 }
+                // Enabling deletes ncm_cover_*.dat and ncm_mini_cover.dat. UpdateCovers trusts
+                // the texture/preview/mini keys, so those keys must fall with the files: a pause
+                // whose keys survive leaves F7 without a cover after follow ends and no new
+                // track is started.
+                string[] coverKeys = { "_coverPreviewKey", "_coverTextureKey", "_miniKey" };
+                var keyFields = new FieldInfo[coverKeys.Length];
+                bool keysOk = true;
+                for (int i = 0; i < coverKeys.Length; i++)
+                {
+                    keyFields[i] = engineType.GetField(coverKeys[i], BindingFlags.Instance | BindingFlags.NonPublic);
+                    if (keyFields[i] == null)
+                    {
+                        Fail("Engine." + coverKeys[i] + " is missing");
+                        keysOk = false;
+                        continue;
+                    }
+                    keyFields[i].SetValue(engine, "stale-" + coverKeys[i]);
+                }
+                setFollow.Invoke(engine, new object[] { true });
+                foreach (FieldInfo keyField in keyFields)
+                {
+                    if (keyField != null && !string.IsNullOrEmpty((string)keyField.GetValue(engine)))
+                    {
+                        Fail("entering SMTC follow kept " + keyField.Name
+                            + ": the cover file it describes is deleted and never rewritten");
+                        keysOk = false;
+                    }
+                }
+                if (keysOk)
+                {
+                    Pass("SMTC follow drops the cover keys of the files it deletes");
+                }
                 setFollow.Invoke(engine, new object[] { true });
                 // the official helper owns the state file; the switch must refuse, not fight
                 engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, true);
@@ -1498,6 +1638,40 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, false);
+
+                // The hint must name the real cause: a machine without the WinRT contracts says
+                // "unsupported system"; any other failed read keeps "cannot read the session".
+                FieldInfo followField = engineType.GetField("_smtcFollow", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo liveSnapshot = engineType.GetField("_smtcSnapshot", BindingFlags.Instance | BindingFlags.NonPublic);
+                MethodInfo take = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
+                if (followField == null || liveSnapshot == null || take == null)
+                {
+                    Fail("Engine.Snapshot SMTC seams are missing");
+                }
+                else
+                {
+                    object broken = Activator.CreateInstance(snapshot);
+                    snapshot.GetField("Error").SetValue(broken, "TypeLoadException");
+                    followField.SetValue(engine, true);
+                    liveSnapshot.SetValue(engine, broken);
+                    object noticeState = take.Invoke(engine, null);
+                    string notice = (string)noticeState.GetType().GetField("SmtcNotice").GetValue(noticeState);
+                    string unsupportedNotice = notice;
+                    snapshot.GetField("Error").SetValue(broken, "COMException");
+                    noticeState = take.Invoke(engine, null);
+                    string readNotice = (string)noticeState.GetType().GetField("SmtcNotice").GetValue(noticeState);
+                    followField.SetValue(engine, false);
+                    liveSnapshot.SetValue(engine, null);
+                    if (Same(unsupportedNotice, "系统不支持 SMTC") && Same(readNotice, "无法读取 SMTC 会话"))
+                    {
+                        Pass("the SMTC hint tells an unsupported system from a failed read");
+                    }
+                    else
+                    {
+                        Fail("the SMTC hint cannot tell the causes apart: unsupported=\"" + unsupportedNotice
+                            + "\" failed read=\"" + readNotice + "\"");
+                    }
+                }
             }
             finally
             {
@@ -1536,6 +1710,58 @@ namespace Hd2Qd.HD2Music.Verify
                     catch
                     {
                     }
+                }
+            }
+            // While following, the dock shows the external player's title. The manager's mini
+            // player must not pair that title with the previous NetEase song's artwork.
+            Type dockPlayer = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type dockUi = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            MethodInfo refreshCore = dockPlayer?.GetMethod("RefreshCore", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo dockCoverField = dockPlayer?.GetField("_dockCover", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo dockSnapshot = engineType.GetMethod("Snapshot", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo rootField = engineType.GetField("Root", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (dockPlayer == null || refreshCore == null || dockCoverField == null || dockSnapshot == null || rootField == null)
+            {
+                Fail("PlayerView.RefreshCore/_dockCover or Engine.Root is missing");
+            }
+            else
+            {
+                string artRoot = Path.Combine(Path.GetTempPath(), "hd2qd-smtc-dock-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(artRoot);
+                rootField.SetValue(engine, artRoot);
+                string art = Path.Combine(artRoot, "cover.png");
+                // a 1x1 PNG: enough for BitmapImage to hand back a non-null Source
+                File.WriteAllBytes(art, Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
+                try
+                {
+                    object dockView = Activator.CreateInstance(dockPlayer, engine);
+                    var dockCover = (System.Windows.Controls.Image)dockCoverField.GetValue(dockView);
+                    object ui = dockSnapshot.Invoke(engine, null);
+                    dockUi.GetField("CoverUrl").SetValue(ui, art);
+                    dockUi.GetField("SmtcFollow").SetValue(ui, false);
+                    refreshCore.Invoke(dockView, new object[] { ui });
+                    bool painted = dockCover.Source != null;
+                    dockUi.GetField("SmtcFollow").SetValue(ui, true);
+                    dockUi.GetField("SmtcTitle").SetValue(ui, "Spotify Song");
+                    refreshCore.Invoke(dockView, new object[] { ui });
+                    bool dropped = dockCover.Source == null;
+                    dockUi.GetField("SmtcFollow").SetValue(ui, false);
+                    refreshCore.Invoke(dockView, new object[] { ui });
+                    bool restored = dockCover.Source != null;
+                    if (painted && dropped && restored)
+                    {
+                        Pass("the dock drops the stale cover while following and restores it after");
+                    }
+                    else
+                    {
+                        Fail("dock cover: painted=" + painted + " droppedWhileFollowing=" + dropped
+                            + " restoredAfter=" + restored);
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(artRoot, true); } catch { }
                 }
             }
             string repoRoot = Directory.GetCurrentDirectory();

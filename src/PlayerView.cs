@@ -3138,7 +3138,10 @@ namespace Hd2Qd.HD2Music
             // clickable and highlights the line, so one lyric surface is enough
             _notice.Text = I18n.Text(state.Notice ?? "");
 
-            SetImage(state.CoverUrl);
+            // following means the dock shows the external player's title, so the previous song's
+            // NetEase art must go with it; SetImage("") clears both images and the same call
+            // restores them when follow ends
+            SetImage(state.SmtcFollow ? "" : state.CoverUrl);
 
             MarkSegments(_qualitySegments, state.Quality);
             MarkSegments(_orderSegments, state.Order);

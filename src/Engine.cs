@@ -156,6 +156,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private SmtcSnapshot _smtcSnapshot;
 
+	// next moment the loop may build/ask the SMTC reader; a machine whose WinRT contracts are
+	// missing fails before SmtcSession can store its own backoff
+	private DateTime _nextSmtcTry;
+
 	// pid that owned ncm_helper.lock when we last failed to take it, 0 when unknown
 	private int _lockHolder;
 
@@ -1115,6 +1119,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_lockFile = null;
 		}
 		_session?.Dispose();
+		if (_smtc != null)
+		{
+			_smtc.Dispose();
+			_smtc = null;
+		}
 		// the files are the running helper's when this player never got the lock
 		if (!_lockedOut)
 		{
@@ -3354,7 +3363,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_notice = Friendly(error);
 				}
 			}
-			if (SmtcFollowEnabled)
+			if (SmtcFollowEnabled && DateTime.UtcNow >= _nextSmtcTry)
 			{
 				try
 				{
@@ -3364,9 +3373,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					}
 					_smtcSnapshot = _smtc.Poll(Path.Combine(Root, "smtc-lyrics.ini"));
 				}
-				catch
+				catch (Exception error)
 				{
-					_smtcSnapshot = null;
+					// without the WinRT contracts the reader cannot even be constructed, before
+					// SmtcSession can store its own manager backoff: asking again on every tick
+					// would activate WinRT five times a second forever
+					_nextSmtcTry = DateTime.UtcNow.AddSeconds(10.0);
+					_smtcSnapshot = new SmtcSnapshot { Error = SmtcErrors.Describe(error) };
 				}
 			}
 			try
@@ -3941,7 +3954,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				obj.SmtcArtist = follow != null && follow.HasSession ? follow.Artist : "";
 				obj.SmtcNotice = follow != null && follow.HasSession
 					? "跟随外部播放器（只读）"
-					: (follow != null && !string.IsNullOrEmpty(follow.Error) ? "无法读取 SMTC 会话" : "未检测到正在播放的外部播放器");
+					: (follow != null && !string.IsNullOrEmpty(follow.Error)
+						? (SmtcErrors.Unsupported(follow.Error) ? "系统不支持 SMTC" : "无法读取 SMTC 会话")
+						: "未检测到正在播放的外部播放器");
 			}
 			if (_lockedOut)
 			{
@@ -6650,9 +6665,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 			}
 			// both publishers skip while the signature still matches; without this the files
-			// are never recreated after leaving follow and F7's browse page stays empty
-			_browserSignature = "";
-			_spectrumKey = "";
+			// are never recreated after leaving follow and F7's browse page stays empty.
+			// The cover files were deleted above too, and UpdateCovers trusts the texture /
+			// preview / mini keys: an unchanged key means it never writes those files again.
+			lock (_lock)
+			{
+				_browserSignature = "";
+				_spectrumKey = "";
+				_coverPreviewKey = "";
+				_coverTextureKey = "";
+				_miniKey = "";
+			}
+			_nextSmtcTry = DateTime.MinValue;
 		}
 		else
 		{
@@ -6663,6 +6687,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			WriteSetting("ncm_plugin_smtc.txt", "0");
 			_smtcSnapshot = null;
+			// the ini is a per-follow-session setting: dropping the reader makes the next enable
+			// build a new session that parses smtc-lyrics.ini again instead of reusing the cache
+			if (_smtc != null)
+			{
+				_smtc.Dispose();
+				_smtc = null;
+			}
 		}
 		return true;
 	}

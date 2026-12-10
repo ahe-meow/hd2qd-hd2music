@@ -149,7 +149,6 @@ internal sealed class SmtcSnapshot
 	public string State = "idle";
 	public string ListId = "smtc-0";
 	public double Position;
-	public double Duration;
 	public int LyricIndex = -1;
 	public string Lyric = "";
 	public string NextLyric = "";
@@ -159,6 +158,50 @@ internal sealed class SmtcSnapshot
 	public bool HasPrevious;
 	public bool HasNext;
 	public string Error = "";
+}
+
+/// <summary>Raised when WinRT itself cannot provide a media session manager: the contract is
+/// missing or RequestAsync answered null. Not a player error, so the hint says the system
+/// cannot do SMTC instead of asking the user to retry.</summary>
+internal sealed class SmtcUnsupportedException : Exception
+{
+	public SmtcUnsupportedException(string message) : base(message)
+	{
+	}
+}
+
+/// <summary>WinRT reports a missing contract three ways: the projected type cannot load, its
+/// dll is absent, or a member the contract never provided is missing. Those mean "this system
+/// cannot follow a media session at all", not "a player failed to answer", and the settings
+/// hint has to distinguish the two or the switch claims a fixable read error forever.</summary>
+internal static class SmtcErrors
+{
+	static readonly HashSet<string> TypeOrLoad = new HashSet<string>(StringComparer.Ordinal)
+	{
+		"SmtcUnsupportedException",
+		"TypeLoadException",
+		"DllNotFoundException",
+		"MissingMemberException",
+		"MissingMethodException",
+		"MissingFieldException"
+	};
+
+	/// <summary>The innermost type name: the manager request wraps the real failure in an
+	/// InvalidOperationException, and the WinRT projection can nest one more level.</summary>
+	public static string Describe(Exception error)
+	{
+		Exception root = error;
+		while (root != null && root.InnerException != null)
+		{
+			root = root.InnerException;
+		}
+		return root == null ? "" : root.GetType().Name;
+	}
+
+	public static bool Unsupported(string error)
+	{
+		return !string.IsNullOrEmpty(error) && TypeOrLoad.Contains(error);
+	}
 }
 
 /// <summary>The player only reports the line it is on, so the previous line's text has to be
@@ -198,8 +241,7 @@ internal sealed class SmtcLyricTimeline
 			Lyric = _current,
 			PreviousLyric = _hasPrevious ? _previous : "",
 			PreviousAt = _previousAt,
-			HasPrevious = _hasPrevious,
-			NextAt = _currentAt
+			HasPrevious = _hasPrevious
 		};
 	}
 
@@ -270,6 +312,32 @@ internal sealed class SmtcSession
 	readonly SmtcLyricTimeline _timeline = new SmtcLyricTimeline();
 	string _error = "";
 	SmtcSnapshot _lastGood;
+	SmtcConfig _config;
+
+	/// <summary>The ini describes one follow session, not every 200 ms poll: parse it on the
+	/// first poll and re-read only when Engine builds a new SmtcSession (the next enable).</summary>
+	internal SmtcConfig ConfigFor(string iniPath)
+	{
+		return _config ?? (_config = SmtcConfig.Parse(ReadText(iniPath)));
+	}
+
+	/// <summary>A player that never fills in its timeline leaves LastUpdatedTime at
+	/// DateTimeOffset.MinValue and EndTime at zero. Extrapolating from MinValue adds ~6.4e10
+	/// seconds to pos and poisons every world_timed start, so only a real duration is trusted.</summary>
+	internal static double TimelinePosition(
+		double position, DateTimeOffset lastUpdated, DateTime nowUtc, bool playing, double duration)
+	{
+		double value = Math.Max(0.0, position);
+		if (duration > 0.0)
+		{
+			if (playing)
+			{
+				value += Math.Max(0.0, (nowUtc - lastUpdated.UtcDateTime).TotalSeconds);
+			}
+			value = Math.Min(duration, value);
+		}
+		return value;
+	}
 
 	public SmtcSnapshot Poll(string iniPath)
 	{
@@ -286,7 +354,7 @@ internal sealed class SmtcSession
 		}
 		catch (Exception error)
 		{
-			_error = error.GetType().Name;
+			_error = SmtcErrors.Describe(error);
 			snapshot.HasSession = false;
 			snapshot.State = "idle";
 			snapshot.LyricIndex = -1;
@@ -300,7 +368,11 @@ internal sealed class SmtcSession
 
 	public void Dispose()
 	{
+		// drop the reader, the cached ini and the last line together; the next follow session
+		// builds a new SmtcSession and parses smtc-lyrics.ini again
 		_manager = null;
+		_config = null;
+		_lastGood = null;
 	}
 
 	void PollCore(string iniPath, SmtcSnapshot snapshot)
@@ -325,7 +397,20 @@ internal sealed class SmtcSession
 					throw new TimeoutException("SMTC manager request");
 				}
 				_manager = request.Result;
+				if (_manager == null)
+				{
+					// documented: where the contract is missing RequestAsync answers null instead
+					// of throwing. Store the backoff before throwing, or Pick would dereference
+					// null and re-request the broker on every 200 ms loop tick.
+					_nextManagerTry = now.AddSeconds(10.0);
+					throw new SmtcUnsupportedException("SMTC manager request returned null");
+				}
 				_error = "";
+			}
+			catch (TimeoutException)
+			{
+				// already backed off; Poll keeps the last good line instead of blanking F7
+				throw;
 			}
 			catch (Exception error)
 			{
@@ -333,10 +418,13 @@ internal sealed class SmtcSession
 				throw new InvalidOperationException(error.GetType().Name, error);
 			}
 		}
-		SmtcConfig config = SmtcConfig.Parse(ReadText(iniPath));
+		SmtcConfig config = ConfigFor(iniPath);
 		GlobalSystemMediaTransportControlsSession session = Pick(_manager, config.Source);
 		if (session == null)
 		{
+			// no session is the normal idle state: the player merely closed, which must not
+			// leave an earlier read failure pinned in the settings hint
+			_error = "";
 			snapshot.HasSession = false;
 			snapshot.State = "idle";
 			snapshot.LyricIndex = -1;
@@ -352,6 +440,9 @@ internal sealed class SmtcSession
 			throw new TimeoutException("SMTC media properties");
 		}
 		GlobalSystemMediaTransportControlsSessionMediaProperties properties = propertiesTask.Result;
+		// a session read answered: whatever failed before (a player that was restarting, a
+		// broker hiccup) is over, so the hint must stop claiming it cannot read
+		_error = "";
 		string title = properties?.Title ?? "";
 		string artist = properties?.Artist ?? "";
 		string subtitle = properties?.Subtitle ?? "";
@@ -367,15 +458,8 @@ internal sealed class SmtcSession
 			if (timeline != null)
 			{
 				duration = Math.Max(0.0, timeline.EndTime.TotalSeconds);
-				position = Math.Max(0.0, timeline.Position.TotalSeconds);
-				if (state == "playing")
-				{
-					position += Math.Max(0.0, (now - timeline.LastUpdatedTime.UtcDateTime).TotalSeconds);
-				}
-				if (duration > 0.0)
-				{
-					position = Math.Min(duration, position);
-				}
+				position = TimelinePosition(
+					timeline.Position.TotalSeconds, timeline.LastUpdatedTime, now, state == "playing", duration);
 			}
 		}
 		catch
@@ -397,7 +481,6 @@ internal sealed class SmtcSession
 		snapshot.State = state;
 		snapshot.ListId = "smtc-" + _listSerial.ToString(CultureInfo.InvariantCulture);
 		snapshot.Position = position;
-		snapshot.Duration = duration;
 		snapshot.LyricIndex = lyric.LyricIndex;
 		snapshot.Lyric = lyric.Lyric;
 		snapshot.NextLyric = text.Next;
