@@ -200,6 +200,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("local index persistence threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckLocalIndexArtOnDemand(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local index art threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             try { CheckLocalMetadata(asm); }
             catch (Exception e)
             {
@@ -1844,8 +1850,9 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     object raceTrack = Activator.CreateInstance(raceTrackType);
                     raceTrackType.GetField("Id").SetValue(raceTrack, "local-race");
-                    raceTrackType.GetField("CoverBytes").SetValue(raceTrack, Convert.FromBase64String(
-                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
+                    byte[] raceBytes = Convert.FromBase64String(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+                    raceTrackType.GetField("CoverBytes").SetValue(raceTrack, raceBytes);
                     object art = Activator.CreateInstance(coverArtType);
                     coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(new string('t', 96)));
                     coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
@@ -1853,7 +1860,7 @@ namespace Hd2Qd.HD2Music.Verify
                     // seed the art cache: UpdateCovers only writes and stamps a finished cover
                     artCacheSet.Invoke(artCacheField.GetValue(racer), new object[]
                     {
-                        (string)localArtKey.Invoke(null, new object[] { raceTrack, 160, false }), art, false
+                        (string)localArtKey.Invoke(null, new object[] { raceTrack, raceBytes, 160, false }), art, false
                     });
                     ((System.Collections.IList)queueField.GetValue(racer)).Add(raceTrack);
                     indexField.SetValue(racer, 0);
@@ -4391,15 +4398,24 @@ namespace Hd2Qd.HD2Music.Verify
             File.WriteAllBytes(Path.Combine(charts, "startup.osz"), ManiaOsz("Startup Song"));
             engineType.GetField("Root").SetValue(engine, root);
             maniaField.SetValue(engine, Activator.CreateInstance(maniaType, root));
-            // 800 rows carrying a 16 KB cover each: these are the tens of megabytes the old
-            // open path parsed and decoded before the manager could paint.
+            // 800 rows carrying a 16 KB inline cover each: the shape an index saved by an older
+            // build has. It must keep loading (the field is ignored, never decoded), and the old
+            // open path parsed all of it before the manager could paint.
             const int count = 800;
             string cover = Convert.ToBase64String(Encoding.ASCII.GetBytes(new string('c', 16 * 1024)));
             var saved = new List<object>();
             for (int i = 0; i < count; i++)
             {
                 string path = Path.Combine(music, i.ToString(CultureInfo.InvariantCulture) + ".mp3");
-                File.WriteAllText(path, new string('x', 64));
+                // row 0 is the one the restored queue points at: it needs real embedded art.
+                if (i == 0)
+                {
+                    File.WriteAllBytes(path, Id3File(3, Id3Frame("APIC", Id3Apic(PngFixture(96)))));
+                }
+                else
+                {
+                    File.WriteAllText(path, new string('x', 64));
+                }
                 saved.Add(new Dictionary<string, object>
                 {
                     { "id", "id" + i }, { "path", path }, { "title", "Track " + i },
@@ -4413,7 +4429,8 @@ namespace Hd2Qd.HD2Music.Verify
                     { "version", 2 }, { "tracks", saved.ToArray() }
                 } }));
             // A queue restored before the index is ready carries only ids; StartupLoad has to
-            // attach the cover of every restored local row, or restarting loses the art.
+            // re-attach the stamp of every restored local row, and the cover itself is read from
+            // the file on demand, or restarting loses the art.
             object queuedLocal = Activator.CreateInstance(trackType);
             trackType.GetField("Id").SetValue(queuedLocal, "id0");
             trackType.GetField("LocalPath").SetValue(queuedLocal, Path.Combine(music, "0.mp3"));
@@ -4464,8 +4481,21 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 object restored = ((System.Collections.IList)queueTracksField.GetValue(engine))[0];
-                byte[] restoredCover = (byte[])trackType.GetField("CoverBytes").GetValue(restored);
-                if (restoredCover == null || restoredCover.Length == 0)
+                byte[] inlineArt = (byte[])trackType.GetField("CoverBytes").GetValue(restored);
+                if (inlineArt == null || inlineArt.Length != 0)
+                {
+                    Fail("startup load: the inline art of an old index row was decoded into the queue");
+                    return;
+                }
+                MethodInfo startupCover = engineType.GetMethod("LocalCoverBytes", BindingFlags.Instance | BindingFlags.NonPublic);
+                byte[] restoredCover = null;
+                for (int i = 0; i < 80 && restoredCover == null; i++)
+                {
+                    restoredCover = startupCover == null ? null
+                        : (byte[])startupCover.Invoke(engine, new object[] { restored });
+                    if (restoredCover == null) Thread.Sleep(25);
+                }
+                if (restoredCover == null || restoredCover.Length == 0 || restoredCover[0] != 0x89)
                 {
                     Fail("startup load: a queue restored before the index lost its local cover art");
                     return;
@@ -4873,8 +4903,8 @@ namespace Hd2Qd.HD2Music.Verify
         }
 
         /// <summary>The parsed values have to reach a Track, the cover pipeline and the saved
-        /// index. Old rows are upgraded on load without a scan, and saved cover bytes must be
-        /// decoded back or the next save silently drops them.</summary>
+        /// index. Old rows are upgraded on load without a scan, the index is saved back without
+        /// art bytes, and the cover still comes back through the on-demand file read.</summary>
         static void CheckLocalMetadataWiring(Assembly asm)
         {
             Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
@@ -4927,7 +4957,7 @@ namespace Hd2Qd.HD2Music.Verify
             if (!src("HD2QD.HD2Music.csproj").Contains("LocalMetadata.cs"))
             { Fail("local metadata wiring: LocalMetadata.cs is not compiled into the plugin"); return; }
             string engineSrc = src("Engine.cs");
-            foreach (string marker in new[] { "LocalMetadata.Read(", "GetLocalArt(", "CoverBytes =", "Convert.FromBase64String" })
+            foreach (string marker in new[] { "LocalMetadata.Read(", "GetLocalArt(", "LocalCoverBytes(", "art_stamp" })
             {
                 if (!engineSrc.Contains(marker))
                 { Fail("local metadata wiring: Engine.cs lacks " + marker); return; }
@@ -4937,12 +4967,13 @@ namespace Hd2Qd.HD2Music.Verify
             { Fail("local metadata wiring: UpdateCovers never calls GetLocalArt"); return; }
 
             MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo onDemand = engineType.GetMethod("LocalCoverBytes", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo rowsField = engineType.GetField("_localTracks", BindingFlags.Instance | BindingFlags.NonPublic);
             Type utilType = asm.GetType("Hd2Qd.HD2Music.Util", true);
             MethodInfo parse = utilType.GetMethods(BindingFlags.Public | BindingFlags.Static)
                 .FirstOrDefault(m => m.Name == "Parse" && !m.IsGenericMethodDefinition
                     && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string));
-            if (command == null || rowsField == null || parse == null)
+            if (command == null || onDemand == null || rowsField == null || parse == null)
             { Fail("local metadata wiring: engine/util persistence seam is missing"); return; }
 
             object engine = engineOf(asm);
@@ -4973,29 +5004,36 @@ namespace Hd2Qd.HD2Music.Verify
                 if (upgraded == null)
                 { Fail("local metadata wiring: old index row was pruned instead of upgraded"); return; }
                 double duration = (double)upgraded.GetType().GetField("Duration").GetValue(upgraded);
-                byte[] saved = (byte[])upgraded.GetType().GetField("Cover").GetValue(upgraded);
                 string title = (string)upgraded.GetType().GetField("Title").GetValue(upgraded);
-                if (duration <= 0 || saved.Length == 0 || title != "晴天")
+                if (duration <= 0 || title != "晴天")
                 {
                     Fail("local metadata wiring: load did not upgrade the old row ("
-                        + title + "/" + duration + "/" + saved.Length + ")");
+                        + title + "/" + duration + ")");
                     return;
                 }
                 var stored = (Dictionary<string, object>)parse.Invoke(null,
                     new object[] { File.ReadAllText(indexFile) });
                 object[] savedRows = (object[])stored["tracks"];
-                string base64 = (string)((Dictionary<string, object>)savedRows[0])["cover"];
-                if (Convert.ToInt32(stored["version"], CultureInfo.InvariantCulture) != 2
-                    || !base64.SequenceEqual(Convert.ToBase64String(saved)))
-                { Fail("local metadata wiring: upgraded index was not saved back with the cover"); return; }
+                if (Convert.ToInt32(stored["version"], CultureInfo.InvariantCulture) != 3
+                    || ((Dictionary<string, object>)savedRows[0]).ContainsKey("cover"))
+                { Fail("local metadata wiring: the upgraded index was not saved back without art bytes"); return; }
 
-                // A second load must decode the saved cover bytes; otherwise the next save drops them.
+                // A second load must still report the cover, from the file this time.
                 command.Invoke(engine, new object[] { "local_music load", 0.0 });
                 object reloaded = ((System.Collections.IEnumerable)rowsField.GetValue(engine)).Cast<object>().First();
-                byte[] reloadedCover = (byte[])reloaded.GetType().GetField("Cover").GetValue(reloaded);
-                if (!reloadedCover.SequenceEqual(saved))
-                { Fail("local metadata wiring: saved v2 cover bytes were not decoded on load"); return; }
-                Pass("local metadata wiring: parsed fields reach Track/CoverService/GetLocalArt and old index rows upgrade and keep their cover across reloads");
+                object reloadedTrack = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(reloadedTrack, (string)reloaded.GetType().GetField("Id").GetValue(reloaded));
+                trackType.GetField("LocalPath").SetValue(reloadedTrack, mp3);
+                trackType.GetField("CoverStamp").SetValue(reloadedTrack, (string)reloaded.GetType().GetField("CoverStamp").GetValue(reloaded));
+                byte[] reloadedCover = null;
+                for (int i = 0; i < 80 && reloadedCover == null; i++)
+                {
+                    reloadedCover = (byte[])onDemand.Invoke(engine, new object[] { reloadedTrack });
+                    if (reloadedCover == null) Thread.Sleep(25);
+                }
+                if (reloadedCover == null || reloadedCover.Length == 0 || reloadedCover[0] != 0x89)
+                { Fail("local metadata wiring: the reloaded row lost its cover through the on-demand read"); return; }
+                Pass("local metadata wiring: parsed fields reach Track/CoverService/GetLocalArt, the index keeps no art and the cover is read back on demand");
             }
             finally
             {
@@ -5038,9 +5076,8 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 object track = Activator.CreateInstance(trackType);
                 trackType.GetField("Id").SetValue(track, "sidecar-track");
-                trackType.GetField("CoverBytes").SetValue(track, bytes);
                 trackStamp.SetValue(track, stamp);
-                return (string)artKey.Invoke(null, new object[] { track, 160, false });
+                return (string)artKey.Invoke(null, new object[] { track, bytes, 160, false });
             };
 
             // Real, WIC-decodable images: a magic-byte blob would only test the file guard.
@@ -5141,7 +5178,6 @@ namespace Hd2Qd.HD2Music.Verify
                 object row = Activator.CreateInstance(localType, true);
                 localType.GetField("Id").SetValue(row, "sidecar-id");
                 localType.GetField("Path").SetValue(row, mp3);
-                localType.GetField("Cover").SetValue(row, byPng);
                 localType.GetField("CoverStamp").SetValue(row, stampB);
                 engineType.GetField("Root").SetValue(engine, temp);
                 var rows = (System.Collections.IList)rowsField.GetValue(engine);
@@ -5168,9 +5204,9 @@ namespace Hd2Qd.HD2Music.Verify
 
         /// <summary>The local index is a cache, not a work queue: folder add/remove only edits the
         /// folder list (and prunes rows belonging to a removed folder), while the explicit 扫描
-        /// command is the only path that rescans. Version 2 rows carry a base64 cover, but the
-        /// loader still accepts old rows that have none. Task 5 owns the metadata upgrade; this
-        /// check only pins the on-disk schema and the scan-only refresh rule.</summary>
+        /// command is the only path that rescans. Version 3 rows carry metadata and art_stamp but
+        /// no art bytes, and the loader still accepts old rows that carry them inline. This check
+        /// pins the on-disk schema and the scan-only refresh rule.</summary>
         static void CheckLocalIndexPersistence(Assembly asm)
         {
             string root = Directory.GetCurrentDirectory();
@@ -5200,10 +5236,10 @@ namespace Hd2Qd.HD2Music.Verify
             };
 
             string saveBody = methodBody("void SaveLocalIndex()");
-            if (!saveBody.Contains("\"version\", 2") || !saveBody.Contains("\"cover\"")
-                || !saveBody.Contains("Convert.ToBase64String"))
+            if (!saveBody.Contains("\"version\", 3") || !saveBody.Contains("\"art_stamp\"")
+                || saveBody.Contains("\"cover\"") || saveBody.Contains("Convert.ToBase64String"))
             {
-                Fail("local index persistence: SaveLocalIndex does not write version 2 with a base64 cover field");
+                Fail("local index persistence: SaveLocalIndex still writes inline base64 art instead of a version 3 row");
                 return;
             }
             string addBody = methodBody("void AddLocalFolder(string path)");
@@ -5296,14 +5332,159 @@ namespace Hd2Qd.HD2Music.Verify
                     new object[] { File.ReadAllText(indexFile) });
                 int version = Convert.ToInt32(saved["version"], CultureInfo.InvariantCulture);
                 object[] savedRows = (object[])saved["tracks"];
-                bool covered = version == 2 && savedRows.Length == 1
-                    && ((Dictionary<string, object>)savedRows[0]).ContainsKey("cover");
-                if (!covered)
+                bool lean = version == 3 && savedRows.Length == 1
+                    && !((Dictionary<string, object>)savedRows[0]).ContainsKey("cover");
+                if (!lean)
                 {
-                    Fail("local index persistence: remove_folder did not persist a version 2 index with a cover field");
+                    Fail("local index persistence: remove_folder did not persist a version 3 index without inline art");
                     return;
                 }
-                Pass("local index persistence: saved rows carry a base64 cover, old rows still load, folder removal prunes by path and no folder action rescans");
+                Pass("local index persistence: saved rows keep metadata and art_stamp only, old rows still load, folder removal prunes by path and no folder action rescans");
+            }
+            finally
+            {
+                try { Directory.Delete(temp, true); } catch { }
+            }
+        }
+
+        /// <summary>The index is a metadata cache, not an art store. Inline base64 art made
+        /// ncm_local_index.json 300-700 MB for a 3000-track library, and the ReadAllText+parse
+        /// could throw OutOfMemoryException at the 5000-track cap, which the catch swallowed
+        /// into a silently empty local page. Rows keep art_stamp only; the bytes are read from
+        /// the file when the art is shown. An old index that still carries the inline field has
+        /// to keep loading.</summary>
+        static void CheckLocalIndexArtOnDemand(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type utilType = asm.GetType("Hd2Qd.HD2Music.Util", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo onDemand = engineType.GetMethod("LocalCoverBytes", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo serialize = utilType.GetMethod("Serialize", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo parse = utilType.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(m => m.Name == "Parse" && !m.IsGenericMethodDefinition
+                    && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string));
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo rowsField = engineType.GetField("_localTracks", f);
+            FieldInfo busyField = engineType.GetField("_localBusy", f);
+            if (command == null || onDemand == null || serialize == null || parse == null
+                || rowsField == null || busyField == null)
+            {
+                Fail("local index art: Engine.LocalCoverBytes or the index seam is missing");
+                return;
+            }
+
+            byte[] cover = PngFixture(20000);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-idxart-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(temp, "music");
+            Directory.CreateDirectory(music);
+            string mp3 = Path.Combine(music, "track.mp3");
+            File.WriteAllBytes(mp3, Id3File(3, ConcatBytes(
+                Id3Frame("TIT2", Id3Text("封面歌", 3)), Id3Frame("TLEN", Id3Text("120000", 3)),
+                Id3Frame("APIC", Id3Apic(cover)))));
+            string indexFile = Path.Combine(temp, "ncm_local_index.json");
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, temp);
+            ((System.Collections.IList)engineType.GetField("_localFolders", f).GetValue(engine)).Add(music);
+            Func<object, byte[]> readCover = track =>
+            {
+                // The read runs off the publish thread: null means "still loading".
+                for (int i = 0; i < 80; i++)
+                {
+                    byte[] hit = (byte[])onDemand.Invoke(engine, new object[] { track });
+                    if (hit != null) return hit;
+                    Thread.Sleep(25);
+                }
+                return null;
+            };
+            Func<object> scanned = () =>
+            {
+                for (int i = 0; i < 100; i++)
+                {
+                    bool busy = (bool)busyField.GetValue(engine);
+                    if (!busy && ((System.Collections.ICollection)rowsField.GetValue(engine)).Count > 0) break;
+                    Thread.Sleep(50);
+                }
+                return ((System.Collections.IList)rowsField.GetValue(engine)).Cast<object>().FirstOrDefault();
+            };
+            try
+            {
+                command.Invoke(engine, new object[] { "local_music scan", 0.0 });
+                object row = scanned();
+                if (row == null) { Fail("local index art: the scan did not index the tagged file"); return; }
+
+                string json = File.ReadAllText(indexFile);
+                if (json.IndexOf("cover", StringComparison.OrdinalIgnoreCase) >= 0
+                    || json.IndexOf(Convert.ToBase64String(cover).Substring(0, 64), StringComparison.Ordinal) >= 0)
+                {
+                    Fail("local index art: ncm_local_index.json still carries the inline cover (" + json.Length + " bytes)");
+                    return;
+                }
+                if (json.Length > 4096)
+                {
+                    Fail("local index art: a one-track index is " + json.Length + " bytes");
+                    return;
+                }
+                var stored = (Dictionary<string, object>)parse.Invoke(null, new object[] { json });
+                if (Convert.ToInt32(stored["version"], CultureInfo.InvariantCulture) != 3)
+                {
+                    Fail("local index art: the saved index is not version 3 (no inline art)");
+                    return;
+                }
+
+                // The cover still has to come back, from the file, when it is actually needed.
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, (string)row.GetType().GetField("Id").GetValue(row));
+                trackType.GetField("LocalPath").SetValue(track, mp3);
+                trackType.GetField("CoverStamp").SetValue(track, (string)row.GetType().GetField("CoverStamp").GetValue(row));
+                byte[] fetched = readCover(track);
+                if (fetched == null || !fetched.SequenceEqual(cover))
+                {
+                    Fail("local index art: the on-demand read did not return the embedded cover ("
+                        + (fetched == null ? "still loading" : fetched.Length.ToString(CultureInfo.InvariantCulture)) + ")");
+                    return;
+                }
+
+                // A retag has no sidecar stamp to change, so the rescan itself has to drop the
+                // cached bytes or the old texture survives a re-encoded cover.
+                byte[] retagged = PngFixture(96);
+                File.WriteAllBytes(mp3, Id3File(3, ConcatBytes(
+                    Id3Frame("TIT2", Id3Text("封面歌", 3)), Id3Frame("TLEN", Id3Text("120000", 3)),
+                    Id3Frame("APIC", Id3Apic(retagged)))));
+                command.Invoke(engine, new object[] { "local_music scan", 0.0 });
+                if (scanned() == null) { Fail("local index art: the rescan lost the track"); return; }
+                byte[] refetched = readCover(track);
+                if (refetched == null || !refetched.SequenceEqual(retagged))
+                {
+                    Fail("local index art: a rescan kept serving the previous cover bytes");
+                    return;
+                }
+
+                // An index written before this change carries base64 art; it must still load.
+                File.WriteAllText(indexFile, (string)serialize.Invoke(null, new object[] {
+                    new Dictionary<string, object> {
+                        { "version", 2 },
+                        { "tracks", new[] { new Dictionary<string, object> {
+                            { "id", "old" }, { "path", mp3 }, { "title", "旧" }, { "artist", "" },
+                            { "album", "" }, { "duration", 120.0 },
+                            { "cover", Convert.ToBase64String(cover) }, { "art_stamp", "" }
+                        } } }
+                    } }));
+                object reopened = engineOf(asm);
+                engineType.GetField("Root").SetValue(reopened, temp);
+                command.Invoke(reopened, new object[] { "local_music load", 0.0 });
+                var loaded = (System.Collections.IList)rowsField.GetValue(reopened);
+                if (loaded.Count != 1 || (string)loaded[0].GetType().GetField("Path").GetValue(loaded[0]) != mp3)
+                {
+                    Fail("local index art: an old index with inline art no longer loads");
+                    return;
+                }
+                if ((string)loaded[0].GetType().GetField("Title").GetValue(loaded[0]) != "旧")
+                {
+                    Fail("local index art: the old row was not taken from the index");
+                    return;
+                }
+                Pass("local index art: rows keep only art_stamp, the cover is read on demand, a rescan drops stale bytes and old inline indexes still load");
             }
             finally
             {
@@ -8885,13 +9066,15 @@ namespace Hd2Qd.HD2Music.Verify
                 { Fail("final review: RefreshSearch signature lost " + part); return; }
             }
 
-            // One bounded cover constant drives both the index writer and its loader.
+            // One bounded cover constant drives the parser, and the on-demand read is the only
+            // producer of local art, so nothing can reach the index or the cache uncapped.
             if (!localMeta.Contains("internal const int MaxCoverBytes = 262144")
-                || !engine.Contains("bytes.Length <= LocalMetadata.MaxCoverBytes"))
-            { Fail("final review: the 262144 cover cap is not shared by the parser and DecodeCover"); return; }
+                || !engine.Contains("LocalMetadata.Read(path).Cover"))
+            { Fail("final review: the 262144 cover cap is not shared by the parser and the on-demand read"); return; }
 
             // A retag/rescan must invalidate the cached image, not reuse the old bytes.
-            if (!engine.Contains("CoverHash(track.CoverBytes)"))
+            if (!engine.Contains("internal static string LocalArtKey(Track track, byte[] bytes, int size, bool thumbnail)")
+                || !engine.Contains("CoverHash(bytes"))
             { Fail("final review: GetLocalArt cache key ignores cover bytes"); return; }
 
             // One queue-filter predicate for counts, browser rows and the visible rows.
@@ -9574,8 +9757,8 @@ namespace Hd2Qd.HD2Music.Verify
 
         /// <summary>A saved queue keeps ids, not art: a thousand local tracks with embedded covers
         /// would rewrite tens of megabytes through ncm_queue.json every ten seconds. Restore
-        /// re-attaches each local cover from the index the player already reads; NetEase rows,
-        /// which never had bytes, stay untouched.</summary>
+        /// keeps each local row's path and stamp so the cover is read from the file on demand;
+        /// NetEase rows, which never had a local file, stay untouched.</summary>
         static void CheckQueueCoverRestore(Assembly asm)
         {
             Type trackType = asm.GetType("Hd2Qd.HD2Music.Track");
@@ -9586,10 +9769,11 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo serialize = utilType == null ? null : utilType.GetMethod("Serialize", BindingFlags.Public | BindingFlags.Static);
             MethodInfo restoreFrom = engineType == null ? null : engineType.GetMethod("RestoreQueueFrom", f);
             MethodInfo loadIndex = engineType == null ? null : engineType.GetMethod("LoadLocalIndex", f);
+            MethodInfo onDemand = engineType == null ? null : engineType.GetMethod("LocalCoverBytes", f);
             FieldInfo coverField = trackType == null ? null : trackType.GetField("CoverBytes");
             FieldInfo queueField = engineType == null ? null : engineType.GetField("_queueTracks", f);
             if (trackType == null || snapshotType == null || serialize == null || restoreFrom == null
-                || loadIndex == null || coverField == null || queueField == null)
+                || loadIndex == null || onDemand == null || coverField == null || queueField == null)
             {
                 Fail("queue cover restore: Engine.RestoreQueueFrom or the local index seam is missing");
                 return;
@@ -9599,7 +9783,9 @@ namespace Hd2Qd.HD2Music.Verify
             try
             {
                 string music = Path.Combine(root, "song.mp3");
-                File.WriteAllText(music, new string('x', 256));
+                byte[] embedded = PngFixture(96);
+                File.WriteAllBytes(music, Id3File(3, ConcatBytes(
+                    Id3Frame("TIT2", Id3Text("本地甲", 3)), Id3Frame("APIC", Id3Apic(embedded)))));
                 byte[] cover = Enumerable.Repeat((byte)0x5A, 40960).ToArray();
                 var serializer = new JavaScriptSerializer();
                 File.WriteAllText(Path.Combine(root, "ncm_local_index.json"), serializer.Serialize(new Dictionary<string, object>
@@ -9611,7 +9797,7 @@ namespace Hd2Qd.HD2Music.Verify
                             {
                                 { "id", "localA" }, { "path", music }, { "title", "本地甲" },
                                 { "artist", "甲" }, { "album", "专辑" }, { "duration", 12.0 },
-                                { "cover", Convert.ToBase64String(cover) }
+                                { "cover", Convert.ToBase64String(cover) }, { "art_stamp", "" }
                             }
                         }
                     }
@@ -9668,9 +9854,21 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 byte[] reattached = (byte[])coverField.GetValue(queued[0]) ?? new byte[0];
                 byte[] untouched = (byte[])coverField.GetValue(queued[1]) ?? new byte[0];
-                if (reattached.Length != cover.Length || !reattached.SequenceEqual(cover))
+                string restoredPath = (string)trackType.GetField("LocalPath").GetValue(queued[0]);
+                if (reattached.Length != 0 || restoredPath != music)
                 {
-                    Fail("restore did not re-attach the local cover from the index (" + reattached.Length + " bytes)");
+                    Fail("restore lost the local row's path or invented cover bytes");
+                    return;
+                }
+                byte[] fetched = null;
+                for (int i = 0; i < 80 && fetched == null; i++)
+                {
+                    fetched = (byte[])onDemand.Invoke(engine, new object[] { queued[0] });
+                    if (fetched == null) Thread.Sleep(25);
+                }
+                if (fetched == null || !fetched.SequenceEqual(embedded))
+                {
+                    Fail("the restored local row did not report its cover through the on-demand read");
                     return;
                 }
                 if (untouched.Length != 0)
@@ -9678,7 +9876,7 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("restore invented cover bytes for a NetEase track");
                     return;
                 }
-                Pass("the queue file keeps no cover art and restore re-attaches local covers from the index");
+                Pass("the queue file keeps no cover art and a restored local row reads its cover from the file on demand");
             }
             finally
             {

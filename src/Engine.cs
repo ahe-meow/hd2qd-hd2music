@@ -31,9 +31,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		public string Artist = "";
 		public string Album = "";
 		public double Duration;
-		// Written to the version 2 index as base64. Task 5 fills it from LocalMetadata;
-		// until then it stays empty and old rows without a cover still load.
-		public byte[] Cover = new byte[0];
+		// The index stores art_stamp only. The cover bytes are read from the file when the art
+		// is actually shown (Engine.LocalCoverBytes): inline base64 art made the index hundreds
+		// of megabytes at library size and could throw OutOfMemoryException at the 5000-track cap.
 		// art_stamp of the chosen sidecar (size + mtime), empty for an embedded cover. Kept in the
 		// index and in the art cache key so replacing a cover invalidates the decoded texture.
 		public string CoverStamp = "";
@@ -321,6 +321,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	// (scan, folder pick, folder removal); a startup LoadLocalIndex that sees it move must
 	// not commit, or the saved index would resurrect rows the user just replaced
 	private int _localGeneration;
+	// Raw cover bytes of local rows, keyed by track id + art_stamp. The index no longer stores
+	// them; they are read from the file on demand and kept here so a 3000-track library does not
+	// hold 300-700 MB of art. Bounded, and dropped when a scan replaces the library generation.
+	private const int LocalCoverCacheLimit = 8;
+	private readonly Dictionary<string, byte[]> _localCoverCache = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+	private readonly LinkedList<string> _localCoverOrder = new LinkedList<string>();
+	private readonly HashSet<string> _localCoverLoading = new HashSet<string>(StringComparer.Ordinal);
 	private readonly List<RecentEntry> _recent = new List<RecentEntry>();
 	private readonly List<string> _recentMissing = new List<string>();
 	private string _resumeTitle = "";
@@ -570,21 +577,106 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>Local covers get their own cache key so they can never collide with a URL, and
 	/// reuse the same decode/cache pipeline as a downloaded image. A sidecar's size+mtime is
 	/// part of the key (upstream's art_stamp): replacing the file invalidates a cached texture
-	/// even when the track id is unchanged.</summary>
-	internal static string LocalArtKey(Track track, int size, bool thumbnail)
+	/// even when the track id is unchanged. The bytes are passed in because the index no longer
+	/// stores them; their hash still tells a retagged embedded cover from the old texture.</summary>
+	internal static string LocalArtKey(Track track, byte[] bytes, int size, bool thumbnail)
 	{
 		return "local|" + track.Id + "|" + track.CoverStamp + "|"
-			+ CoverHash(track.CoverBytes) + "|" + size + "|" + (thumbnail ? "t" : "f");
+			+ CoverHash(bytes ?? new byte[0]) + "|" + size + "|" + (thumbnail ? "t" : "f");
 	}
 
 	private CoverArt GetLocalArt(Track track, int size, bool thumbnail)
 	{
-		if (track == null || track.CoverBytes == null || track.CoverBytes.Length == 0)
+		byte[] bytes = LocalCoverBytes(track);
+		if (bytes == null || bytes.Length == 0)
 		{
 			return null;
 		}
-		return GetArtCore(LocalArtKey(track, size, thumbnail),
-			delegate { return CoverService.LoadBytes(track.CoverBytes, size, thumbnail); }, thumbnail ? 2 : 7, thumbnail);
+		return GetArtCore(LocalArtKey(track, bytes, size, thumbnail),
+			delegate { return CoverService.LoadBytes(bytes, size, thumbnail); }, thumbnail ? 2 : 7, thumbnail);
+	}
+
+	/// <summary>The local index keeps an art_stamp, not art: the bytes come from the file, read by
+	/// the same LocalMetadata reader the scan uses (sidecar first, then the embedded picture).
+	/// The read runs off the publish thread; null means "still loading, ask again next tick" and
+	/// an empty array means "this file has no cover", cached so a coverless library is not
+	/// re-read every tick.</summary>
+	internal byte[] LocalCoverBytes(Track track)
+	{
+		if (track == null)
+		{
+			return null;
+		}
+		if (track.CoverBytes != null && track.CoverBytes.Length > 0)
+		{
+			return track.CoverBytes;
+		}
+		if (string.IsNullOrEmpty(track.LocalPath))
+		{
+			return null;
+		}
+		string key = (track.Id ?? "") + "|" + (track.CoverStamp ?? "");
+		lock (_lock)
+		{
+			if (_localCoverCache.TryGetValue(key, out byte[] cached))
+			{
+				return cached;
+			}
+			if (!_localCoverLoading.Add(key))
+			{
+				return null;
+			}
+		}
+		string path = track.LocalPath;
+		int generation;
+		lock (_localGate)
+		{
+			generation = _localGeneration;
+		}
+		Task.Run(delegate
+		{
+			byte[] bytes;
+			try
+			{
+				bytes = LocalMetadata.Read(path).Cover ?? new byte[0];
+			}
+			catch
+			{
+				bytes = new byte[0];
+			}
+			lock (_lock)
+			{
+				_localCoverLoading.Remove(key);
+				// A scan that landed while this read was in flight has already cleared the cache
+				// (and bumped the generation under its gate): its bytes may describe the file
+				// before a retag, so they must not be stored again.
+				if (generation != _localGeneration)
+				{
+					return;
+				}
+				_localCoverCache[key] = bytes;
+				_localCoverOrder.Remove(key);
+				_localCoverOrder.AddLast(key);
+				while (_localCoverOrder.Count > LocalCoverCacheLimit)
+				{
+					string oldest = _localCoverOrder.First.Value;
+					_localCoverOrder.RemoveFirst();
+					_localCoverCache.Remove(oldest);
+				}
+			}
+		});
+		return null;
+	}
+
+	/// <summary>A rescan can retag a file without changing its id or its sidecar stamp, so the
+	/// raw bytes cache is dropped whenever a newer library replaces the indexed one.</summary>
+	private void ClearLocalCoverCache()
+	{
+		lock (_lock)
+		{
+			_localCoverCache.Clear();
+			_localCoverOrder.Clear();
+		}
 	}
 
 	private CoverArt GetArtCore(string key, Func<CoverArt> load, int maxParallel, bool thumbnail)
@@ -679,10 +771,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list = new List<Playlist>(_recommended);
 			list2 = new List<Playlist>(_lists);
 			hashSet = new HashSet<string>(_visibleLists);
-			// An embedded cover has no URL: key the cache reset on the track id instead so
+			// A local file has no cover URL: key the cache reset on the track id instead so
 			// moving between two local files cannot leave the previous cover's keys in place.
 			string identity = string.IsNullOrEmpty(text)
-				? ((current != null && current.CoverBytes != null && current.CoverBytes.Length > 0)
+				? ((current != null && !string.IsNullOrEmpty(current.LocalPath))
 					? "local|" + current.Id : "")
 				: text;
 			if (_coverUrl != (identity ?? ""))
@@ -746,7 +838,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		if (!string.IsNullOrEmpty(roomRole)
 			&& (!string.IsNullOrEmpty(text)
-				|| (current != null && current.CoverBytes != null && current.CoverBytes.Length > 0)))
+				|| (current != null && !string.IsNullOrEmpty(current.LocalPath))))
 		{
 			CoverArt roomArt = GetLocalArt(current, 160, thumbnail: true);
 			if (roomArt == null)
@@ -1350,6 +1442,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_localFirst = 1;
 			_localRescan = _localBusy;
 		}
+		ClearLocalCoverCache();
 		AddLocalFolder(dialog.FileName);
 		return true;
 	}
@@ -1461,8 +1554,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			Id = LocalKey(path), Path = path, Title = RoomHex.Text(title, 96),
 			Artist = RoomHex.Text(artist, 64), Album = RoomHex.Text(album, 64),
-			Duration = meta.Duration, Cover = meta.Cover ?? new byte[0],
-			CoverStamp = meta.CoverStamp ?? ""
+			Duration = meta.Duration, CoverStamp = meta.CoverStamp ?? ""
 		});
 	}
 
@@ -1576,6 +1668,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_localIndexing = false;
 					_localNotice = I18n.Text("本地音乐索引就绪");
 				}
+				// The new library may hold retagged files whose id and stamp did not change.
+				ClearLocalCoverCache();
 				SaveLocalIndex();
 			}
 			catch (Exception error)
@@ -1640,14 +1734,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				rows = _localTracks.ToArray();
 			}
+			// Version 3 keeps the row metadata and art_stamp but no cover bytes: inline base64
+			// art made this file hundreds of megabytes at library size and its parse could throw
+			// OutOfMemoryException at the 5000-track cap, which the catch swallowed into an empty
+			// local page. The bytes are read from the file when the art is shown.
 			var body = new Dictionary<string, object>
 			{
-				{ "version", 2 },
+				{ "version", 3 },
 				{ "tracks", rows.Select(x => new Dictionary<string, object>
 				{
 					{ "id", x.Id }, { "path", x.Path }, { "title", x.Title },
 					{ "artist", x.Artist }, { "album", x.Album }, { "duration", x.Duration },
-					{ "cover", Convert.ToBase64String(x.Cover ?? new byte[0]) },
 					{ "art_stamp", x.CoverStamp ?? "" }
 				}).ToArray() }
 			};
@@ -1689,25 +1786,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					continue;
 				}
-				// Saved v2 cover bytes must be decoded back; otherwise the next save would
-				// silently drop the cover of every already-indexed local file.
+				// A version 2 row may still carry the inline "cover" field; it is ignored rather
+				// than decoded, so an old index loads without holding its art in memory again.
 				LocalTrack track = new LocalTrack
 				{
 					Id = Util.Str(item, "id"), Path = path, Title = Util.Str(item, "title"),
 					Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
-					Duration = Util.Double(item, "duration"), Cover = DecodeCover(Util.Str(item, "cover")),
+					Duration = Util.Double(item, "duration"),
 					CoverStamp = Util.Str(item, "art_stamp") ?? ""
 				};
-				// Old rows carry a filename title, a zero duration and no cover. Re-parse them
+				// Old rows carry a filename title, a zero duration and no stamp. Re-parse them
 				// on load so users see tags without having to click 扫描, then persist the upgrade.
-				if (track.Duration <= 0 || track.Cover.Length == 0)
+				if (track.Duration <= 0)
 				{
 					LocalMetadata meta = LocalMetadata.Read(path);
 					if (!string.IsNullOrEmpty(meta.Title)) track.Title = RoomHex.Text(meta.Title, 96);
 					if (!string.IsNullOrEmpty(meta.Artist)) track.Artist = RoomHex.Text(meta.Artist, 64);
 					if (!string.IsNullOrEmpty(meta.Album)) track.Album = RoomHex.Text(meta.Album, 64);
 					if (meta.Duration > 0) track.Duration = meta.Duration;
-					if (track.Cover.Length == 0 && meta.Cover.Length > 0) track.Cover = meta.Cover;
 					if (string.IsNullOrEmpty(track.CoverStamp) && !string.IsNullOrEmpty(meta.CoverStamp))
 						track.CoverStamp = meta.CoverStamp;
 					upgraded = true;
@@ -1925,23 +2021,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	static byte[] DecodeCover(string value)
-	{
-		if (string.IsNullOrEmpty(value))
-		{
-			return new byte[0];
-		}
-		try
-		{
-			byte[] bytes = Convert.FromBase64String(value);
-			return bytes.Length <= LocalMetadata.MaxCoverBytes ? bytes : new byte[0];
-		}
-		catch
-		{
-			return new byte[0];
-		}
-	}
-
 	List<LocalTrack> LocalVisible()
 	{
 		LocalTrack[] all;
@@ -2006,7 +2085,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_queueTracks.Add(new Track
 				{
 					Id = item.Id, Title = item.Title, Artist = item.Artist, Album = item.Album,
-					Duration = item.Duration, LocalPath = item.Path, CoverBytes = item.Cover ?? new byte[0],
+					Duration = item.Duration, LocalPath = item.Path,
 					CoverStamp = item.CoverStamp ?? ""
 				});
 			}
@@ -2147,7 +2226,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						PlayNextTrack(new Track
 						{
 							Id = track.Id, Title = track.Title, Artist = track.Artist, Album = track.Album,
-							Duration = track.Duration, LocalPath = track.Path, CoverBytes = track.Cover ?? new byte[0],
+							Duration = track.Duration, LocalPath = track.Path,
 							CoverStamp = track.CoverStamp ?? ""
 						});
 					}
@@ -2192,6 +2271,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					}
 					_localReady = _localTracks.Count > 0;
 				}
+				ClearLocalCoverCache();
 				SaveLocalFolders();
 				SaveLocalIndex();
 			}
@@ -3819,8 +3899,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	}
 
 	/// <summary>The queue file stores ids, not art ([ScriptIgnore] on Track.CoverBytes). A
-	/// restored local row gets its cover back from the index row local playback reads; a NetEase
-	/// row never had bytes and stays untouched.</summary>
+	/// restored local row keeps its path and gets its cover back from the file on demand; the
+	/// index row is only consulted for the art_stamp, so replacing a sidecar still invalidates
+	/// the cached texture. A NetEase row never had a local path and stays untouched.</summary>
 	private static void AttachLocalCovers(List<Track> tracks, List<LocalTrack> local)
 	{
 		if (tracks == null || local == null || local.Count == 0)
@@ -3841,16 +3922,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				continue;
 			}
-			if (track.CoverBytes != null && track.CoverBytes.Length > 0)
-			{
-				continue;
-			}
-			if (!byId.TryGetValue(track.Id ?? "", out LocalTrack hit) || hit.Cover == null || hit.Cover.Length == 0)
-			{
-				continue;
-			}
-			track.CoverBytes = hit.Cover;
-			if (string.IsNullOrEmpty(track.CoverStamp))
+			if (string.IsNullOrEmpty(track.CoverStamp)
+				&& byId.TryGetValue(track.Id ?? "", out LocalTrack hit))
 			{
 				track.CoverStamp = hit.CoverStamp ?? "";
 			}

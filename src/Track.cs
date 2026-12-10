@@ -19,10 +19,11 @@ public sealed class Track
 	/// <summary>Non-empty for local-library tracks: the file path handed to the decoder.</summary>
 	public string LocalPath = "";
 
-	/// <summary>Embedded cover bytes of a local track, decoded by CoverService.LoadBytes. A sidecar
-	/// image is read into this same field at index time so the decode path stays shared. Never
+	/// <summary>Cover bytes already in hand for a local track. The engine leaves this empty and
+	/// reads the art from the file on demand (Engine.LocalCoverBytes), keyed by LocalPath and
+	/// CoverStamp; a caller that already has the bytes may set it to skip that read. Never
 	/// written to ncm_queue.json: a whole local library's art would rewrite tens of megabytes
-	/// every ten seconds. Engine.RestoreQueueFrom re-attaches it from the local index by id.</summary>
+	/// every ten seconds.</summary>
 	[ScriptIgnore]
 	public byte[] CoverBytes = new byte[0];
 
