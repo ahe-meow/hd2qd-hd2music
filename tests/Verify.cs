@@ -243,6 +243,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("local favorites threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckStateLocalRowPage(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("state local rows threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckUpstreamProtocolGaps(asm); }
             catch (Exception e)
             {
@@ -2724,6 +2730,112 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>The mod re-parses ncm_state.txt five times a second and its own reader stops at
+        /// ten local_row rows, so writing the whole visible library there (up to 5000 rows) bought
+        /// nothing and cost 0.1-0.4 MB per write. Prove the state file carries the first page the
+        /// old protocol reads, and that ncm_browser.txt still pages ten rows at a time.</summary>
+        static void CheckStateLocalRowPage(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            if (command == null || publish == null || publishBrowser == null || browserAt == null || playerType == null)
+            {
+                Fail("state local rows: engine seam is missing");
+                return;
+            }
+            string Id(int index)
+            {
+                return (0x100000 + index).ToString("x", CultureInfo.InvariantCulture).PadLeft(24, '0');
+            }
+            int CountRows(string body, string prefix)
+            {
+                return body.Split('\n').Count(line => line.StartsWith(prefix, StringComparison.Ordinal));
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-statepage-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(root, "music");
+            Directory.CreateDirectory(music);
+            string stateFile = Path.Combine(root, "ncm_state.txt");
+            string browserFile = Path.Combine(root, "ncm_browser.txt");
+            var tracks = new List<Dictionary<string, object>>();
+            for (int i = 0; i < 500; i++)
+            {
+                string path = Path.Combine(music, "t" + i.ToString("000", CultureInfo.InvariantCulture) + ".mp3");
+                File.WriteAllText(path, new string('x', 256));
+                tracks.Add(new Dictionary<string, object>
+                {
+                    { "id", Id(i) },
+                    { "path", path },
+                    { "title", "曲" + (i + 1).ToString("000", CultureInfo.InvariantCulture) },
+                    { "artist", "歌手" },
+                    { "album", "专辑" },
+                    { "duration", 1.0 },
+                    // a present cover keeps the load from re-reading every file's tags
+                    { "cover", "AQID" }
+                });
+            }
+            File.WriteAllText(Path.Combine(root, "ncm_local_index.json"), new JavaScriptSerializer().Serialize(
+                new Dictionary<string, object> { { "version", 2 }, { "tracks", tracks } }));
+            engineType.GetField("Root").SetValue(engine, root);
+            object player = Activator.CreateInstance(playerType,
+                Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+            engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+            try
+            {
+                command.Invoke(engine, new object[] { "local_music load", 0.0 });
+                publish.Invoke(engine, null);
+                string state = File.Exists(stateFile) ? File.ReadAllText(stateFile) : "";
+                int stateRows = CountRows(state, "local_row=");
+                if (stateRows != 10)
+                {
+                    Fail("state local rows: ncm_state.txt carries " + stateRows
+                        + " local_row rows for a 500-track index, not the first page of 10");
+                    return;
+                }
+                if (!state.Contains("local_row=" + Id(0) + "\t曲001\t歌手")
+                    || !state.Contains("local_row=" + Id(9) + "\t曲010\t歌手")
+                    || state.Contains("local_row=" + Id(10) + "\t"))
+                {
+                    Fail("state local rows: ncm_state.txt does not hold exactly the first page:\n" + state);
+                    return;
+                }
+                browserAt.SetValue(engine, DateTime.MinValue);   // PublishBrowser has a 250 ms debounce
+                publishBrowser.Invoke(engine, null);
+                string browser = File.Exists(browserFile) ? File.ReadAllText(browserFile) : "";
+                if (CountRows(browser, "local_row=") != 10 || !browser.Contains("local_row=" + Id(0) + "\t曲001\t"))
+                {
+                    Fail("state local rows: ncm_browser.txt no longer carries the first page of 10:\n" + browser);
+                    return;
+                }
+                command.Invoke(engine, new object[] { "local_music next", 0.0 });
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                string secondPage = File.Exists(browserFile) ? File.ReadAllText(browserFile) : "";
+                if (CountRows(secondPage, "local_row=") != 10 || !secondPage.Contains("local_row=" + Id(10) + "\t曲011\t"))
+                {
+                    Fail("state local rows: ncm_browser.txt no longer pages ten local rows:\n" + secondPage);
+                    return;
+                }
+                publish.Invoke(engine, null);
+                string afterPage = File.Exists(stateFile) ? File.ReadAllText(stateFile) : "";
+                if (CountRows(afterPage, "local_row=") != 10 || !afterPage.Contains("local_row=" + Id(0) + "\t"))
+                {
+                    Fail("state local rows: the state file followed the browser page instead of keeping the first page the old protocol reads:\n" + afterPage);
+                    return;
+                }
+                Pass("ncm_state.txt carries only the first 10 local rows of a 500-track index; ncm_browser.txt still pages ten");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         /// <summary>The three 1.3.9 commands the helper still implements but the plugin dropped.</summary>
         static void CheckUpstreamProtocolGaps(Assembly asm)
         {
@@ -3909,11 +4021,16 @@ namespace Hd2Qd.HD2Music.Verify
                 command.Invoke(engine, new object[] { "local_music browse favorites", 0.0 });
                 string[] files = publishBoth(engine);
                 string statePage = files[0], browserPage = files[1];
-                if (Regex.Matches(statePage, "local_favorite_row=").Count != 12
+                // The state file ships the same first page ncm_browser.txt pages, so twelve
+                // favorites no longer put twelve flags there; neither file may flag one that
+                // sits outside the page.
+                if (Regex.Matches(statePage, "local_favorite_row=").Count != 10
                     || Regex.Matches(browserPage, "local_favorite_row=").Count != 10
                     || Regex.Matches(browserPage, "local_row=").Count != 10
                     || Regex.IsMatch(statePage, @"local_favorite_row=[0-9a-f]{24}\t1")
                     || Regex.IsMatch(browserPage, @"local_favorite_row=[0-9a-f]{24}\t1")
+                    || statePage.Contains("local_favorite_row=" + ids[10])
+                    || statePage.Contains("local_favorite_row=" + ids[11])
                     || browserPage.Contains("local_favorite_row=" + ids[10])
                     || browserPage.Contains("local_favorite_row=" + ids[11]))
                 {
@@ -3943,7 +4060,7 @@ namespace Hd2Qd.HD2Music.Verify
                         return;
                     }
                 }
-                if (Regex.Matches(files[0], "local_favorite_row=").Count != 12
+                if (Regex.Matches(files[0], "local_favorite_row=").Count != 10
                     || Regex.Matches(files[1], "local_favorite_row=").Count != 10
                     || Regex.Matches(files[1], @"local_favorite_row=[0-9a-f]{24}\t1").Count != 1
                     || files[1].Contains("local_favorite_row=" + ids[10])

@@ -1272,6 +1272,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	// The PC workbench scrolls the full local list instead of paging it; the cap still
 	// keeps a pathological index from allocating an unbounded snapshot.
 	const int LocalPageSize = LocalMaxTracks;
+	// The mod's own reader stops at ten local_row rows and pages ncm_browser.txt ten at a time;
+	// the state file ships that same first page instead of the whole visible library.
+	const int LocalUiPageSize = 10;
 	const long LocalMaxBytes = 1024L * 1024 * 1024;
 
 	public string LocalSelectedRoot
@@ -2084,7 +2087,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					lock (_localGate)
 					{
-						_localUiFirst = Math.Max(0, (page - 1) * 10);
+						_localUiFirst = Math.Max(0, (page - 1) * LocalUiPageSize);
 					}
 					NotebookBump();
 				}
@@ -2094,7 +2097,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		case "prev":
 			lock (_localGate)
 			{
-				_localUiFirst = Math.Max(0, _localUiFirst + (action == "next" ? 10 : -10));
+				_localUiFirst = Math.Max(0, _localUiFirst + (action == "next" ? LocalUiPageSize : -LocalUiPageSize));
 			}
 			NotebookBump();
 			break;
@@ -2121,7 +2124,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						lock (_localGate)
 						{
 							_localQuery = ""; _localGroup = "";
-							_localUiFirst = found / 10 * 10;
+							_localUiFirst = found / LocalUiPageSize * LocalUiPageSize;
 						}
 						NotebookBump();
 					}
@@ -2652,7 +2655,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				visible = visible.Where(x => string.Equals(mode == "artist" ? x.Artist : x.Album, group, StringComparison.OrdinalIgnoreCase));
 			}
 		}
-		List<LocalTrack> page = visible.Skip(first).Take(10).ToList();
+		List<LocalTrack> page = visible.Skip(first).Take(LocalUiPageSize).ToList();
 		rows.Add("local_notice=" + Util.Clean(_localNotice));
 		rows.Add("local_busy=" + (_localBusy ? 1 : 0));
 		rows.Add("local_ready=" + (_localReady ? 1 : 0));
@@ -7485,11 +7488,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list8.Add("recent_missing=" + Util.Clean(id));
 		}
 		List<LocalTrack> visibleLocal = localMode == "favorites" ? FavoriteBrowseRows(localQuery) : LocalVisible();
-		foreach (LocalTrack local in visibleLocal)
+		// The mod's reader stops at ten local_row rows and re-parses this file five times a
+		// second, so only the first page goes out: the whole library (up to 5000 rows) bought
+		// nothing but a 0.1-0.4 MB write on every tick. A mod without ui_rev still finds its
+		// first ten rows here; ncm_browser.txt keeps paging the F7 view.
+		foreach (LocalTrack local in visibleLocal.Take(LocalUiPageSize))
 		{
 			list8.Add("local_row=" + local.Id + "\t" + Util.Clean(local.Title) + "\t" + Util.Clean(local.Artist) + "\t" + Util.Clean(local.Album));
 		}
-		AppendLocalFavoriteRows(list8, visibleLocal);
+		AppendLocalFavoriteRows(list8, visibleLocal.Take(LocalUiPageSize));
 		list8.Add("audio_preference=" + (string.IsNullOrEmpty(_audioDeviceKey) ? "default" : Util.Clean(_audioDeviceKey)));
 		list8.Add("audio_output=" + Util.Clean(_audioOutput));
 		list8.Add("audio_fallback=" + (_audioFallback ? 1 : 0));
