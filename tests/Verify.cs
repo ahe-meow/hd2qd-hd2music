@@ -1421,7 +1421,7 @@ namespace Hd2Qd.HD2Music.Verify
             bool hadSetting = File.Exists(settingFile);
             string savedSetting = hadSetting ? File.ReadAllText(settingFile) : null;
             // the mode deletes the plugin's own published rows; a real session must not lose them
-            string[] published = { "ncm_spectrum.txt", "ncm_browser.txt" };
+            string[] published = { "ncm_spectrum.txt", "ncm_browser.txt", "ncm_mini_cover.dat" };
             var savedPublished = new Dictionary<string, byte[]>();
             foreach (string name in published)
             {
@@ -1430,6 +1430,12 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     savedPublished[name] = File.ReadAllBytes(path);
                 }
+            }
+            var savedCovers = new Dictionary<string, byte[]>();
+            foreach (string path in Directory.Exists(settingsRoot)
+                ? Directory.GetFiles(settingsRoot, "ncm_cover_*.dat") : new string[0])
+            {
+                savedCovers[Path.GetFileName(path)] = File.ReadAllBytes(path);
             }
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
             object engine = Activator.CreateInstance(engineType, Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
@@ -1516,6 +1522,16 @@ namespace Hd2Qd.HD2Music.Verify
                         {
                             File.Delete(path);
                         }
+                    }
+                    catch
+                    {
+                    }
+                }
+                foreach (var cover in savedCovers)
+                {
+                    try
+                    {
+                        File.WriteAllBytes(Path.Combine(settingsRoot, cover.Key), cover.Value);
                     }
                     catch
                     {
