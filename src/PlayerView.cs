@@ -208,6 +208,8 @@ namespace Hd2Qd.HD2Music
         readonly List<Segment> _orderSegments = new List<Segment>();
         CheckBox _lyricsTick;
         CheckBox _automixTick;
+        CheckBox _smtcTick;
+        TextBlock _smtcNotice;
         TextBlock _lyricOffsetText;
         TextBlock _diagnosticsText;
         CheckBox _translationTick;
@@ -2464,6 +2466,36 @@ namespace Hd2Qd.HD2Music
             _automixTick.Checked += delegate { _engine.SetAutomix(enabled: true); };
             _automixTick.Unchecked += delegate { _engine.SetAutomix(enabled: false); };
             body.Children.Add(SettingRow("顺播", _automixTick));
+            body.Children.Add(SheetSection("SMTC"));
+            _smtcTick = new CheckBox
+            {
+                Content = "跟随外部播放器（SMTC）",
+                Style = Theme.S("Tick"),
+                Foreground = Theme.Ink,
+                IsChecked = initial.SmtcFollow
+            };
+            _smtcTick.Checked += delegate
+            {
+                if (!_engine.SetSmtcFollow(true))
+                {
+                    _smtcTick.IsChecked = false;
+                }
+                Refresh();
+            };
+            _smtcTick.Unchecked += delegate
+            {
+                _engine.SetSmtcFollow(false);
+                Refresh();
+            };
+            body.Children.Add(SettingRow("外部播放器", _smtcTick));
+            _smtcNotice = new TextBlock
+            {
+                FontSize = 10.0,
+                Foreground = Theme.Muted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(92.0, 0.0, 0.0, 6.0)
+            };
+            body.Children.Add(_smtcNotice);
             _lyricOffsetText = new TextBlock
             {
                 FontFamily = Theme.Font("Mono"),
@@ -2967,9 +2999,18 @@ namespace Hd2Qd.HD2Music
 
         void RefreshDock(UiState state)
         {
-            _dockTitle.Text = string.IsNullOrEmpty(state.Title) ? I18n.Text("未选歌曲") : state.Title;
-            _dockArtist.Text = state.Artist ?? "";
-            _dockSource.Text = string.IsNullOrEmpty(state.PlaylistName) ? "—" : state.PlaylistName;
+            if (state.SmtcFollow)
+            {
+                _dockTitle.Text = string.IsNullOrEmpty(state.SmtcTitle) ? I18n.Text("未检测到正在播放的外部播放器") : state.SmtcTitle;
+                _dockArtist.Text = state.SmtcArtist ?? "";
+                _dockSource.Text = I18n.Text("SMTC 跟随中");
+            }
+            else
+            {
+                _dockTitle.Text = string.IsNullOrEmpty(state.Title) ? I18n.Text("未选歌曲") : state.Title;
+                _dockArtist.Text = state.Artist ?? "";
+                _dockSource.Text = string.IsNullOrEmpty(state.PlaylistName) ? "—" : state.PlaylistName;
+            }
             if (!_draggingProgress)
             {
                 _progress.Maximum = Math.Max(1.0, state.Duration);
@@ -3044,6 +3085,14 @@ namespace Hd2Qd.HD2Music
             // The dock owns the transport and the quality label. Paint it before any page
             // specific work: one bad row or cover must not leave yesterday's quality visible.
             RefreshDock(state);
+            if (_smtcTick != null)
+            {
+                _smtcTick.IsEnabled = !_engine.IsLockedOut;
+                if (_smtcNotice != null)
+                {
+                    _smtcNotice.Text = state.SmtcFollow ? I18n.Text(state.SmtcNotice) : "";
+                }
+            }
             string stateName = (state.State ?? "idle").ToUpperInvariant();
             _stateText.Text = stateName;
             _stateText.Foreground = state.State == "playing" ? Theme.Yellow : (state.State == "paused" || state.State == "buffering" ? Theme.Blue : Theme.Muted);

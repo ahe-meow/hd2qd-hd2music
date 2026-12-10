@@ -1438,6 +1438,39 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("Engine exposes an opt-in SMTC follow switch that defaults off and publishes SMTC lines");
+
+            string playerSource = File.ReadAllText(Path.Combine(repoRoot, "src", "PlayerView.cs"));
+            if (!playerSource.Contains("SetSmtcFollow"))
+            {
+                Fail("PlayerView has no SMTC follow switch");
+                return;
+            }
+            Type wordsType = asm.GetType("Hd2Qd.HD2Music.Words");
+            MethodInfo wordGet = wordsType?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            if (wordGet == null)
+            {
+                Fail("Words.Get is missing");
+                return;
+            }
+            foreach (string key in new[] { "跟随外部播放器（SMTC）", "SMTC 跟随中", "未检测到正在播放的外部播放器", "在线助手已在运行，SMTC 由助手接管", "系统不支持 SMTC", "跟随外部播放器（只读）" })
+            {
+                // Words.Get falls back to the key itself, so absence must be checked in the
+                // embedded dictionaries rather than through Get
+                foreach (string tag in new[] { "zh-CN", "en" })
+                {
+                    using (Stream stream = asm.GetManifestResourceStream("Lang." + tag + ".json"))
+                    using (var reader = new StreamReader(stream))
+                    {
+                        var words = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
+                        if (!words.ContainsKey(key))
+                        {
+                            Fail("Lang." + tag + ".json lacks " + key);
+                            return;
+                        }
+                    }
+                }
+            }
+            Pass("SMTC follow switch and its bilingual labels exist");
         }
 
         static object engineOf(Assembly asm)
