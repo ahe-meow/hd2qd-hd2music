@@ -181,6 +181,18 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLocalFolderBar(asm);
             CheckLocalMusicUi(asm);
             CheckLocalMusicEngine(asm);
+            try { CheckStartupLoadIsAsync(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("startup load threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckLocalScanSkipsUnreadable(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local scan walk threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             try { CheckLocalIndexPersistence(asm); }
             catch (Exception e)
             {
@@ -4171,6 +4183,257 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>src/Engine.cs from the checkout, whether Verify runs from tests\bin or the root.</summary>
+        static string SourceOf(params string[] parts)
+        {
+            string root = Directory.GetCurrentDirectory();
+            Func<string, string> combine = baseDir => Path.Combine(new[] { baseDir }.Concat(parts).ToArray());
+            if (!File.Exists(combine(root)))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(combine(root)) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            return combine(root);
+        }
+
+        /// <summary>Opening the player must not parse the saved index or open every .osz on the
+        /// thread that paints the manager: Start hands both to the command worker, so the first
+        /// frame is painted with LocalReady false and no chart rows. The worker action is then
+        /// driven here with a large synthetic index and a real .osz.</summary>
+        static void CheckStartupLoadIsAsync(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type maniaType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type utilType = asm.GetType("Hd2Qd.HD2Music.Util", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo start = engineType.GetMethod("Start", Type.EmptyTypes);
+            MethodInfo startup = engineType.GetMethod("StartupLoad",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            MethodInfo workerRun = engineType.GetMethod("WorkerRun", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo post = engineType.GetMethod("Post", new[] { typeof(Action) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot");
+            MethodInfo serialize = utilType.GetMethod("Serialize", BindingFlags.Public | BindingFlags.Static);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo queueField = engineType.GetField("_queue", f);
+            FieldInfo stoppedField = engineType.GetField("_stopped", f);
+            FieldInfo workerField = engineType.GetField("_worker", f);
+            FieldInfo rowsField = engineType.GetField("_localTracks", f);
+            FieldInfo readyField = engineType.GetField("_localReady", f);
+            FieldInfo maniaField = engineType.GetField("_mania", f);
+            FieldInfo queueTracksField = engineType.GetField("_queueTracks", f);
+            if (start == null || startup == null || workerRun == null || post == null || snapshot == null
+                || serialize == null || trackType == null || queueField == null || stoppedField == null
+                || workerField == null || rowsField == null || readyField == null || maniaField == null
+                || queueTracksField == null)
+            {
+                Fail("startup load: Engine.Start/StartupLoad or the command worker seam is missing");
+                return;
+            }
+
+            string sourcePath = SourceOf("src", "Engine.cs");
+            if (!File.Exists(sourcePath))
+            {
+                Fail("startup load: src/Engine.cs not found");
+                return;
+            }
+            string source = File.ReadAllText(sourcePath);
+            string startBody = MethodBody(source, "public void Start()");
+            if (string.IsNullOrEmpty(startBody))
+            {
+                Fail("startup load: Engine.Start body not found in src/Engine.cs");
+                return;
+            }
+            if (startBody.Contains("LoadLocalIndex()") || startBody.Contains("_mania.Scan()"))
+            {
+                Fail("startup load: Start still decodes the saved index and scans every .osz on the opening thread");
+                return;
+            }
+            if (!startBody.Contains("Post(StartupLoad)"))
+            {
+                Fail("startup load: Start does not hand the saved index and the chart scan to the command worker");
+                return;
+            }
+            string startupBody = MethodBody(source, "internal void StartupLoad()");
+            if (string.IsNullOrEmpty(startupBody) || !startupBody.Contains("LoadLocalIndex()") || !startupBody.Contains(".Scan()"))
+            {
+                Fail("startup load: StartupLoad does not load the index and scan the charts");
+                return;
+            }
+
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-startup-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(root, "music");
+            string charts = Path.Combine(root, "mania_beatmaps");
+            Directory.CreateDirectory(music);
+            Directory.CreateDirectory(charts);
+            File.WriteAllBytes(Path.Combine(charts, "startup.osz"), ManiaOsz("Startup Song"));
+            engineType.GetField("Root").SetValue(engine, root);
+            maniaField.SetValue(engine, Activator.CreateInstance(maniaType, root));
+            // 800 rows carrying a 16 KB cover each: these are the tens of megabytes the old
+            // open path parsed and decoded before the manager could paint.
+            const int count = 800;
+            string cover = Convert.ToBase64String(Encoding.ASCII.GetBytes(new string('c', 16 * 1024)));
+            var saved = new List<object>();
+            for (int i = 0; i < count; i++)
+            {
+                string path = Path.Combine(music, i.ToString(CultureInfo.InvariantCulture) + ".mp3");
+                File.WriteAllText(path, new string('x', 64));
+                saved.Add(new Dictionary<string, object>
+                {
+                    { "id", "id" + i }, { "path", path }, { "title", "Track " + i },
+                    { "artist", "Artist" }, { "album", "Album" }, { "duration", 120.0 },
+                    { "cover", cover }, { "art_stamp", "" }
+                });
+            }
+            File.WriteAllText(Path.Combine(root, "ncm_local_index.json"),
+                (string)serialize.Invoke(null, new object[] { new Dictionary<string, object>
+                {
+                    { "version", 2 }, { "tracks", saved.ToArray() }
+                } }));
+            // A queue restored before the index is ready carries only ids; StartupLoad has to
+            // attach the cover of every restored local row, or restarting loses the art.
+            object queuedLocal = Activator.CreateInstance(trackType);
+            trackType.GetField("Id").SetValue(queuedLocal, "id0");
+            trackType.GetField("LocalPath").SetValue(queuedLocal, Path.Combine(music, "0.mp3"));
+            ((System.Collections.IList)queueTracksField.GetValue(engine)).Add(queuedLocal);
+            var queue = (BlockingCollection<Action>)queueField.GetValue(engine);
+            var worker = new Thread(new ThreadStart(delegate { workerRun.Invoke(engine, null); }))
+            {
+                IsBackground = true, Name = "verify startup worker"
+            };
+            workerField.SetValue(engine, worker);
+            worker.Start();
+            try
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                post.Invoke(engine, new object[] { (Action)delegate { startup.Invoke(engine, null); } });
+                long queued = watch.ElapsedMilliseconds;
+                bool loadedEarly = ((System.Collections.ICollection)rowsField.GetValue(engine)).Count > 0;
+                if (queued > 100)
+                {
+                    Fail("startup load: handing the index to the worker blocked the caller for " + queued + " ms");
+                    return;
+                }
+                if (loadedEarly || (bool)readyField.GetValue(engine))
+                {
+                    Fail("startup load: the index was already loaded when the open path returned");
+                    return;
+                }
+                for (int i = 0; i < 2000 && ((System.Collections.ICollection)rowsField.GetValue(engine)).Count < count; i++)
+                {
+                    Thread.Sleep(25);
+                }
+                if (((System.Collections.ICollection)rowsField.GetValue(engine)).Count != count)
+                {
+                    Fail("startup load: the worker never published the saved index ("
+                        + ((System.Collections.ICollection)rowsField.GetValue(engine)).Count + "/" + count + ")");
+                    return;
+                }
+                // StartupLoad scans the charts right after the index; give the same worker
+                // action time to finish before reading the catalog.
+                var entries = (System.Collections.ICollection)maniaType.GetField("Entries").GetValue(maniaField.GetValue(engine));
+                for (int i = 0; i < 800 && entries.Count == 0; i++)
+                {
+                    Thread.Sleep(25);
+                }
+                if (entries.Count != 1)
+                {
+                    Fail("startup load: StartupLoad did not scan the chart catalog (" + entries.Count + " entries)");
+                    return;
+                }
+                object restored = ((System.Collections.IList)queueTracksField.GetValue(engine))[0];
+                byte[] restoredCover = (byte[])trackType.GetField("CoverBytes").GetValue(restored);
+                if (restoredCover == null || restoredCover.Length == 0)
+                {
+                    Fail("startup load: a queue restored before the index lost its local cover art");
+                    return;
+                }
+                object state = snapshot.Invoke(engine, null);
+                bool ready = (bool)state.GetType().GetField("LocalReady").GetValue(state);
+                var localRows = (System.Collections.ICollection)state.GetType().GetField("LocalRows").GetValue(state);
+                int maniaRows = ((System.Collections.ICollection)state.GetType().GetField("ManiaRows").GetValue(state)).Count;
+                if (!ready || localRows.Count != count || maniaRows != 1)
+                {
+                    Fail("startup load: the published state does not show the loaded library (ready=" + ready
+                        + " local=" + localRows.Count + " mania=" + maniaRows + ")");
+                    return;
+                }
+                Pass("startup load: the saved index and the chart scan run on the command worker, not on Engine.Start");
+            }
+            finally
+            {
+                stoppedField.SetValue(engine, true);
+                try { queue.CompleteAdding(); } catch { }
+                try { worker.Join(3000); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>One protected folder must not abort the whole scan: the walker keeps an
+        /// explicit stack and drops only the directory it cannot read, keeping the extension
+        /// filter, the 5000-track cap and the sorted result that ScanLocal already had.</summary>
+        static void CheckLocalScanSkipsUnreadable(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo walk = engineType.GetMethod("WalkLocalFiles",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
+                new[] { typeof(string), typeof(Func<string, string[]>), typeof(Func<string, string[]>) }, null);
+            if (walk == null)
+            {
+                Fail("local scan: Engine.WalkLocalFiles(folder, files, folders) is missing");
+                return;
+            }
+            string sourcePath = SourceOf("src", "Engine.cs");
+            if (File.Exists(sourcePath))
+            {
+                string scanBody = MethodBody(File.ReadAllText(sourcePath), "void ScanLocal()");
+                if (string.IsNullOrEmpty(scanBody) || !scanBody.Contains("WalkLocalFiles(") || scanBody.Contains("SearchOption.AllDirectories"))
+                {
+                    Fail("local scan: ScanLocal still calls EnumerateFiles(AllDirectories) instead of the guarded walk");
+                    return;
+                }
+            }
+
+            Func<string, string[]> files = delegate (string dir)
+            {
+                if (dir == "root") return new[] { "root\\a.mp3" };
+                if (dir == "root\\good") return new[] { "root\\good\\b.mp3" };
+                if (dir == "root\\locked") throw new UnauthorizedAccessException("denied");
+                if (dir == "root\\gone") throw new IOException("unavailable");
+                if (dir == "root\\last") return new[] { "root\\last\\c.mp3" };
+                return new string[0];
+            };
+            Func<string, string[]> folders = delegate (string dir)
+            {
+                if (dir == "root") return new[] { "root\\good", "root\\locked", "root\\gone", "root\\denied", "root\\last" };
+                if (dir == "root\\denied") throw new UnauthorizedAccessException("children denied");
+                return new string[0];
+            };
+            var listed = new List<string>();
+            try
+            {
+                foreach (object row in (System.Collections.IEnumerable)walk.Invoke(null, new object[] { "root", files, folders }))
+                {
+                    listed.Add((string)row);
+                }
+            }
+            catch (Exception error)
+            {
+                Fail("local scan: one unreadable folder still aborts the whole walk ("
+                    + (error is TargetInvocationException tie ? tie.InnerException : error).GetType().Name + ")");
+                return;
+            }
+            string joined = string.Join("|", listed);
+            const string expected = "root\\a.mp3|root\\good\\b.mp3|root\\last\\c.mp3";
+            if (joined != expected)
+            {
+                Fail("local scan: the walk skipped too much or too little: " + joined);
+                return;
+            }
+            Pass("local scan: an unreadable folder (denied or I/O error) is skipped instead of failing the scan");
         }
 
         // --- Task 5: managed local metadata --------------------------------------------------

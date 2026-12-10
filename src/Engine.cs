@@ -317,6 +317,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private bool _localIndexing;
 	private bool _localPlaying;
 	private bool _localRescan;
+	// bumped by every action that publishes a newer local library than the saved index
+	// (scan, folder pick, folder removal); a startup LoadLocalIndex that sees it move must
+	// not commit, or the saved index would resurrect rows the user just replaced
+	private int _localGeneration;
 	private readonly List<RecentEntry> _recent = new List<RecentEntry>();
 	private readonly List<string> _recentMissing = new List<string>();
 	private string _resumeTitle = "";
@@ -975,12 +979,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		Directory.CreateDirectory(Root);
 		LoadLocalFolders();
-		LoadLocalIndex();
 		LoadLocalFavorites();
 		LoadHistory();
 		LoadAudioDevice();
 		_mania = new ManiaCatalog(Root);
-		_mania.Scan();
 		// one shot was the bug: a helper that was merely shutting down, or a second manager
 		// window, left this instance with the lock refusal it could never retry, and it spent
 		// the rest of the session doing nothing at all while its notice stayed stale
@@ -1032,6 +1034,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_worker.Start();
 		_loop.Start();
 		_spectrumLoop.Start();
+		// the saved index decodes a cover per row and re-reads old rows' tags, and the chart
+		// catalog opens every .osz: both are disk work and belong to the worker, so a big
+		// library cannot freeze the manager before its first frame
+		Post(StartupLoad);
 		if (Api.Session.LoggedIn)
 		{
 			_notice = "正在读取已保存的登录状态…";
@@ -1045,6 +1051,32 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_notice = "请扫码登录";
 		}
 		Publish();
+	}
+
+	/// <summary>The two disk-heavy loads the open path used to run inline: the saved local
+	/// index (every cover decoded, old rows' tags re-read) and the chart catalog (every .osz
+	/// opened). Start posts them here so the manager paints first; until this finishes
+	/// local_ready stays 0 and the mania rows stay empty, which is what the UI already shows
+	/// for an unscanned library.</summary>
+	internal void StartupLoad()
+	{
+		LoadLocalIndex();
+		// RestoreQueue ran before this index existed, and the queue file stores ids instead of
+		// art: re-attach the covers of a restored local queue now, as the old inline load did.
+		List<LocalTrack> local;
+		lock (_localGate)
+		{
+			local = new List<LocalTrack>(_localTracks);
+		}
+		lock (_lock)
+		{
+			AttachLocalCovers(_queueTracks, local);
+		}
+		if (_mania != null)
+		{
+			_mania.Scan();
+		}
+		NotebookBump();
 	}
 
 	public void Dispose()
@@ -1305,6 +1337,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		lock (_localGate)
 		{
+			_localGeneration++;
 			_localFolders.Clear();
 			_localTracks.Clear();
 			_localFolder = "";
@@ -1430,6 +1463,61 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
+	/// <summary>Every file under a folder, walked with an explicit stack: one protected
+	/// directory or junction that cannot be listed is dropped instead of aborting the scan,
+	/// which Directory.EnumerateFiles(AllDirectories) does on the first such folder and left
+	/// the user with 扫描失败 and an empty library. The enumerators are parameters so Verify
+	/// can inject a tree that throws.</summary>
+	internal static IEnumerable<string> WalkLocalFiles(string folder, Func<string, string[]> files, Func<string, string[]> folders)
+	{
+		var stack = new Stack<string>();
+		stack.Push(folder);
+		while (stack.Count > 0)
+		{
+			string current = stack.Pop();
+			string[] found;
+			try
+			{
+				found = files(current);
+			}
+			catch (UnauthorizedAccessException)
+			{
+				continue;
+			}
+			catch (IOException)
+			{
+				continue;
+			}
+			foreach (string path in found)
+			{
+				yield return path;
+			}
+			string[] children;
+			try
+			{
+				children = folders(current);
+			}
+			catch (UnauthorizedAccessException)
+			{
+				continue;
+			}
+			catch (IOException)
+			{
+				continue;
+			}
+			// reversed, so the stack pops the directories in the order they were listed
+			for (int i = children.Length - 1; i >= 0; i--)
+			{
+				stack.Push(children[i]);
+			}
+		}
+	}
+
+	static IEnumerable<string> WalkLocalFiles(string folder)
+	{
+		return WalkLocalFiles(folder, path => Directory.GetFiles(path), path => Directory.GetDirectories(path));
+	}
+
 	void ScanLocal()
 	{
 		if (_lockedOut)
@@ -1463,7 +1551,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						AddFound(folder, found);
 						continue;
 					}
-					foreach (string path in Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories))
+					foreach (string path in WalkLocalFiles(folder))
 					{
 						AddFound(path, found);
 						if (found.Count >= LocalMaxTracks)
@@ -1478,6 +1566,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				lock (_localGate)
 				{
+					_localGeneration++;
 					_localTracks.Clear();
 					_localTracks.AddRange(found.OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase));
 					_localReady = true;
@@ -1569,6 +1658,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	void LoadLocalIndex()
 	{
 		bool upgraded = false;
+		bool parsed = false;
+		int generation;
+		lock (_localGate)
+		{
+			generation = _localGeneration;
+		}
+		var loaded = new List<LocalTrack>();
 		try
 		{
 			Dictionary<string, object> saved = Util.Parse<Dictionary<string, object>>(Util.ReadText(LocalIndexFile));
@@ -1578,52 +1674,62 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				return;
 			}
-			lock (_localGate)
+			parsed = true;
+			foreach (object row in list)
 			{
-				_localTracks.Clear();
-				foreach (object row in list)
+				if (!(row is Dictionary<string, object> item))
 				{
-					if (!(row is Dictionary<string, object> item))
-					{
-						continue;
-					}
-					string path = Util.Str(item, "path");
-					if (string.IsNullOrEmpty(path) || !File.Exists(path))
-					{
-						continue;
-					}
-					// Saved v2 cover bytes must be decoded back; otherwise the next save would
-					// silently drop the cover of every already-indexed local file.
-					LocalTrack track = new LocalTrack
-					{
-						Id = Util.Str(item, "id"), Path = path, Title = Util.Str(item, "title"),
-						Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
-						Duration = Util.Double(item, "duration"), Cover = DecodeCover(Util.Str(item, "cover")),
-						CoverStamp = Util.Str(item, "art_stamp") ?? ""
-					};
-					// Old rows carry a filename title, a zero duration and no cover. Re-parse them
-					// on load so users see tags without having to click 扫描, then persist the upgrade.
-					if (track.Duration <= 0 || track.Cover.Length == 0)
-					{
-						LocalMetadata meta = LocalMetadata.Read(path);
-						if (!string.IsNullOrEmpty(meta.Title)) track.Title = RoomHex.Text(meta.Title, 96);
-						if (!string.IsNullOrEmpty(meta.Artist)) track.Artist = RoomHex.Text(meta.Artist, 64);
-						if (!string.IsNullOrEmpty(meta.Album)) track.Album = RoomHex.Text(meta.Album, 64);
-						if (meta.Duration > 0) track.Duration = meta.Duration;
-						if (track.Cover.Length == 0 && meta.Cover.Length > 0) track.Cover = meta.Cover;
-						if (string.IsNullOrEmpty(track.CoverStamp) && !string.IsNullOrEmpty(meta.CoverStamp))
-							track.CoverStamp = meta.CoverStamp;
-						upgraded = true;
-					}
-					_localTracks.Add(track);
+					continue;
 				}
-				_localReady = _localTracks.Count > 0;
+				string path = Util.Str(item, "path");
+				if (string.IsNullOrEmpty(path) || !File.Exists(path))
+				{
+					continue;
+				}
+				// Saved v2 cover bytes must be decoded back; otherwise the next save would
+				// silently drop the cover of every already-indexed local file.
+				LocalTrack track = new LocalTrack
+				{
+					Id = Util.Str(item, "id"), Path = path, Title = Util.Str(item, "title"),
+					Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
+					Duration = Util.Double(item, "duration"), Cover = DecodeCover(Util.Str(item, "cover")),
+					CoverStamp = Util.Str(item, "art_stamp") ?? ""
+				};
+				// Old rows carry a filename title, a zero duration and no cover. Re-parse them
+				// on load so users see tags without having to click 扫描, then persist the upgrade.
+				if (track.Duration <= 0 || track.Cover.Length == 0)
+				{
+					LocalMetadata meta = LocalMetadata.Read(path);
+					if (!string.IsNullOrEmpty(meta.Title)) track.Title = RoomHex.Text(meta.Title, 96);
+					if (!string.IsNullOrEmpty(meta.Artist)) track.Artist = RoomHex.Text(meta.Artist, 64);
+					if (!string.IsNullOrEmpty(meta.Album)) track.Album = RoomHex.Text(meta.Album, 64);
+					if (meta.Duration > 0) track.Duration = meta.Duration;
+					if (track.Cover.Length == 0 && meta.Cover.Length > 0) track.Cover = meta.Cover;
+					if (string.IsNullOrEmpty(track.CoverStamp) && !string.IsNullOrEmpty(meta.CoverStamp))
+						track.CoverStamp = meta.CoverStamp;
+					upgraded = true;
+				}
+				loaded.Add(track);
 			}
 		}
 		catch
 		{
 		}
-		if (upgraded)
+		bool committed = false;
+		lock (_localGate)
+		{
+			// The rows are decoded outside the gate: Snapshot locks it, so holding it across a
+			// big library would freeze the window that has just opened. A scan, folder change
+			// or removal that lands meanwhile is newer than this file and must win.
+			if (parsed && generation == _localGeneration)
+			{
+				_localTracks.Clear();
+				_localTracks.AddRange(loaded);
+				_localReady = loaded.Count > 0;
+				committed = true;
+			}
+		}
+		if (committed && upgraded)
 		{
 			SaveLocalIndex();
 		}
@@ -2061,6 +2167,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				string path = LocalPathFromArg(arg);
 				lock (_localGate)
 				{
+					_localGeneration++;
 					_localFolders.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
 					if (string.Equals(_localFolder, path, StringComparison.OrdinalIgnoreCase))
 					{
