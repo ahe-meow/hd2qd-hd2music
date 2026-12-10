@@ -1096,6 +1096,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		Api = new NeteaseClient(new Session(Path.Combine(Root, "ncm_session.json")));
 		Player = new StreamPlayer(FfmpegPath, Path.Combine(Root, "ncm_game_alive.txt"));
 		Player.Spatial = _spatial;
+		ApplyAudioDevice();
 		_spatialEnabled = Util.ReadText(Path.Combine(Root, "ncm_spatial.txt"))?.Trim() == "1";
 		_spatial.Enabled = _spatialEnabled;
 		Player.GameWatch.Start();
@@ -3014,6 +3015,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	void ApplyAudioDevice()
+	{
+		if (Player != null)
+		{
+			Player.DeviceIndex = WaveOut.IndexFor(_audioDeviceKey);
+		}
+	}
+
 	void AudioCommand(string text)
 	{
 		if (_lockedOut)
@@ -3312,6 +3321,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					try
 					{
+						ApplyAudioDevice();
 						Player.Stop();
 						started = Player.Start(media, token, 0.0, false, duration);
 					}
@@ -6095,6 +6105,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			AnnounceUnplayable(index);
 			return;
 		}
+		ApplyAudioDevice();
 		if (!Player.Start(text, token, position, paused: false, track.Duration))
 		{
 			lock (_lock)

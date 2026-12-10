@@ -73,6 +73,10 @@ public sealed class StreamPlayer
 
 	public int Volume = 65;
 
+	/// <summary>Output device chosen in settings. -1 keeps the WaveMapper default; a device index
+	/// is applied to the WaveOut opened for the next stream.</summary>
+	public int DeviceIndex = -1;
+
 	public bool Active;
 
 	public bool AwaitingPlay;
@@ -588,7 +592,7 @@ public sealed class StreamPlayer
 		}
 		if (_output == null)
 		{
-			_output = new WaveOut();
+			_output = new WaveOut(DeviceIndex);
 			OutputAttempts = _output.OpenAttempts;
 			_output.SetVolume(Volume);
 			if (paused)

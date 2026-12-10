@@ -265,6 +265,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLyricSyncAndDiagnosticsUi(asm);
             CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
+            CheckPlaybackHonoursSelectedDevice(asm);
             CheckSpatial(asm);
             CheckSpatialMix(asm);
             CheckSpatialReflectionDelay(asm);
@@ -3313,6 +3314,112 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>The chosen WaveOut device only moved the test tone: StreamPlayer kept creating
+        /// new WaveOut() (the mapper) for every buffer, so playback ignored the setting. Prove the
+        /// Engine pushes its selected key to StreamPlayer.DeviceIndex before a stream starts, and
+        /// that "default" still maps to -1 (WaveMapper).</summary>
+        static void CheckPlaybackHonoursSelectedDevice(Assembly asm)
+        {
+            Type wave = asm.GetType("Hd2Qd.HD2Music.WaveOut", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            FieldInfo deviceIndex = playerType?.GetField("DeviceIndex", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo devices = wave?.GetMethod("Devices", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo indexFor = wave?.GetMethod("IndexFor", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo deviceKey = wave?.GetMethod("DeviceKey", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo command = engineType?.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo apply = engineType?.GetMethod("ApplyAudioDevice", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            FieldInfo playerField = engineType?.GetField("Player", BindingFlags.Public | BindingFlags.Instance);
+            if (deviceIndex == null || devices == null || indexFor == null || deviceKey == null
+                || command == null || apply == null || playerField == null)
+            {
+                Fail("playback device: StreamPlayer.DeviceIndex, WaveOut.IndexFor or Engine.ApplyAudioDevice is missing");
+                return;
+            }
+            if ((int)indexFor.Invoke(null, new object[] { "" }) != -1
+                || (int)indexFor.Invoke(null, new object[] { "default" }) != -1
+                || (int)indexFor.Invoke(null, new object[] { "000000000000000000000000" }) != -1)
+            {
+                Fail("playback device: default/unknown key must map to -1 (WaveMapper)");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-playback-device-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                object player = Activator.CreateInstance(playerType, Path.Combine(root, "ffmpeg.exe"), Path.Combine(root, "heartbeat.txt"));
+                playerField.SetValue(engine, player);
+                var list = (List<KeyValuePair<string, string>>)devices.Invoke(null, null);
+                string key = list.Count > 0 ? list[0].Key : (string)deviceKey.Invoke(null, new object[] { 0 });
+                int expected = (int)indexFor.Invoke(null, new object[] { key });
+                command.Invoke(engine, new object[] { "audio_device " + key, 0.0 });
+                apply.Invoke(engine, null);
+                if ((int)deviceIndex.GetValue(player) != expected)
+                {
+                    Fail("playback device: selected key " + key + " gave Player.DeviceIndex "
+                        + deviceIndex.GetValue(player) + " instead of " + expected);
+                    return;
+                }
+                command.Invoke(engine, new object[] { "audio_device default", 0.0 });
+                apply.Invoke(engine, null);
+                if ((int)deviceIndex.GetValue(player) != -1)
+                {
+                    Fail("playback device: default key must reset Player.DeviceIndex to -1");
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException tie ? tie.InnerException ?? tie : e;
+                Fail("playback device check threw " + inner.GetType().Name + ": " + inner.Message);
+                return;
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            // A full stream cannot start offline (no game token, decoder or audio device), so assert
+            // the two source seams as well: the buffer creator honours DeviceIndex, and the helper
+            // is invoked on every path that calls Player.Start.
+            string repoRoot = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(repoRoot, "src", "StreamPlayer.cs")))
+            {
+                repoRoot = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(repoRoot, "src", "StreamPlayer.cs")) && Directory.GetParent(repoRoot) != null)
+                {
+                    repoRoot = Directory.GetParent(repoRoot).FullName;
+                }
+            }
+            string playerPath = Path.Combine(repoRoot, "src", "StreamPlayer.cs");
+            string enginePath = Path.Combine(repoRoot, "src", "Engine.cs");
+            if (!File.Exists(playerPath) || !File.Exists(enginePath))
+            {
+                Fail("playback device: cannot locate src/StreamPlayer.cs and src/Engine.cs for the source assertion");
+                return;
+            }
+            if (!File.ReadAllText(playerPath).Contains("new WaveOut(DeviceIndex)"))
+            {
+                Fail("playback device: StreamPlayer must open WaveOut(DeviceIndex), not the default mapper");
+                return;
+            }
+            string engineSource = File.ReadAllText(enginePath);
+            if (!engineSource.Contains("Player.DeviceIndex = WaveOut.IndexFor(_audioDeviceKey)"))
+            {
+                Fail("playback device: Engine must map the selected key into Player.DeviceIndex");
+                return;
+            }
+            int starts = Regex.Matches(engineSource, @"Player\.Start\(").Count;
+            int applies = Regex.Matches(engineSource, @"ApplyAudioDevice\(\);").Count;
+            if (starts == 0 || applies < starts)
+            {
+                Fail("playback device: Engine must apply the device on every Player.Start path (" + applies + " applies, " + starts + " starts)");
+                return;
+            }
+            Pass("playback honours the selected output device; default stays on the WaveMapper");
         }
 
         static void CheckSpatial(Assembly asm)
