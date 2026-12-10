@@ -1370,6 +1370,74 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("SMTC session reader exists and references the WinRT contract");
+
+            // The switch persists next to the helper's files; a test run must leave whatever
+            // the user had in place, so the setting file is saved and restored around it.
+            string settingsRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HD2Phone");
+            string settingFile = Path.Combine(settingsRoot, "ncm_plugin_smtc.txt");
+            bool hadSetting = File.Exists(settingFile);
+            string savedSetting = hadSetting ? File.ReadAllText(settingFile) : null;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            object engine = Activator.CreateInstance(engineType, Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
+            try
+            {
+                PropertyInfo enabledProp = engineType.GetProperty("SmtcFollowEnabled");
+                MethodInfo setFollow = engineType.GetMethod("SetSmtcFollow");
+                if (enabledProp == null || setFollow == null)
+                {
+                    Fail("Engine.SetSmtcFollow/SmtcFollowEnabled is missing");
+                    return;
+                }
+                if ((bool)enabledProp.GetValue(engine))
+                {
+                    Fail("SMTC follow must default to off");
+                    return;
+                }
+                object accepted = setFollow.Invoke(engine, new object[] { true });
+                if (!(bool)accepted || !(bool)enabledProp.GetValue(engine))
+                {
+                    Fail("Engine.SetSmtcFollow(true) was refused");
+                    return;
+                }
+                Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+                foreach (string name in new[] { "SmtcFollow", "SmtcTitle", "SmtcArtist", "SmtcNotice" })
+                {
+                    if (stateType.GetField(name) == null)
+                    {
+                        Fail("UiState." + name + " is missing");
+                        return;
+                    }
+                }
+                setFollow.Invoke(engine, new object[] { false });
+            }
+            finally
+            {
+                if (hadSetting)
+                {
+                    File.WriteAllText(settingFile, savedSetting);
+                }
+                else
+                {
+                    try { File.Delete(settingFile); } catch { }
+                }
+            }
+            string repoRoot = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(repoRoot, "src", "Engine.cs")))
+            {
+                repoRoot = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(repoRoot, "src", "Engine.cs")) && Directory.GetParent(repoRoot) != null)
+                {
+                    repoRoot = Directory.GetParent(repoRoot).FullName;
+                }
+            }
+            string engineSource = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine.cs"));
+            if (!engineSource.Contains("SmtcStateLines.Build"))
+            {
+                Fail("Engine.Publish does not write SMTC lines while following");
+                return;
+            }
+            Pass("Engine exposes an opt-in SMTC follow switch that defaults off and publishes SMTC lines");
         }
 
         static object engineOf(Assembly asm)

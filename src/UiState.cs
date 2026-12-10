@@ -165,6 +165,12 @@ public sealed class UiState
 
 	/// <summary>本地音乐页：只保存快照，扫描与索引由 Engine 拥有。</summary>
 	public string Source = "";
+
+	/// <summary>跟随外部播放器（SMTC）：只读。标题歌手来自 SMTC 会话，不参与队列。</summary>
+	public bool SmtcFollow;
+	public string SmtcTitle = "";
+	public string SmtcArtist = "";
+	public string SmtcNotice = "";
 	public string LocalNotice = "";
 	public bool LocalBusy;
 	public bool LocalReady;

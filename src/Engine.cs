@@ -147,6 +147,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private bool _lockedOut;
 
+	// read-only follow of an external player through Windows SMTC; never owns playback
+	private bool _smtcFollow;
+
+	private readonly SmtcSession _smtc = new SmtcSession();
+
+	private SmtcSnapshot _smtcSnapshot;
+
 	// pid that owned ncm_helper.lock when we last failed to take it, 0 when unknown
 	private int _lockHolder;
 
@@ -2678,7 +2685,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	void PublishBrowser()
 	{
-		if (_lockedOut || DateTime.UtcNow - _browserAt < TimeSpan.FromMilliseconds(250.0))
+		if (_lockedOut || SmtcFollowEnabled || DateTime.UtcNow - _browserAt < TimeSpan.FromMilliseconds(250.0))
 		{
 			return;
 		}
@@ -3345,6 +3352,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_notice = Friendly(error);
 				}
 			}
+			if (SmtcFollowEnabled)
+			{
+				try
+				{
+					_smtcSnapshot = _smtc.Poll(Path.Combine(Root, "smtc-lyrics.ini"));
+				}
+				catch
+				{
+					_smtcSnapshot = null;
+				}
+			}
 			try
 			{
 				Publish();
@@ -3720,6 +3738,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		_automix = ReadSetting("ncm_automix.txt", "1") != "0";
 		_lyricsEnabled = ReadSetting("ncm_lyrics_enabled.txt", "1") != "0";
+		// the helper owns the state file when it holds the lock; never follow from here
+		_smtcFollow = !_lockedOut && ReadSetting("ncm_plugin_smtc.txt", "0") == "1";
 		lock (_lock)
 		{
 			Player.Volume = 65;
@@ -3907,6 +3927,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			obj.Translation = translation;
 			obj.LyricPrefix = prefix ?? "";
 			obj.LyricIndex = index;
+			obj.SmtcFollow = _smtcFollow;
+			if (_smtcFollow)
+			{
+				SmtcSnapshot follow = _smtcSnapshot;
+				obj.SmtcTitle = follow != null && follow.HasSession ? follow.Title : "";
+				obj.SmtcArtist = follow != null && follow.HasSession ? follow.Artist : "";
+				obj.SmtcNotice = follow != null && follow.HasSession
+					? "跟随外部播放器（只读）"
+					: (follow != null && !string.IsNullOrEmpty(follow.Error) ? "系统不支持 SMTC" : "未检测到正在播放的外部播放器");
+			}
 			if (_lockedOut)
 			{
 				MirrorHelper(obj);
@@ -5619,6 +5649,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void StartPlayAt(int index, double position, bool keepResumeAttempts = false)
 	{
+		// pressing play means the listener wants the plugin's own audio, not the external player
+		if (SmtcFollowEnabled)
+		{
+			SetSmtcFollow(false);
+		}
 		if (_lockedOut)
 		{
 			return;
@@ -6545,6 +6580,69 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		WriteSetting("ncm_order.txt", order);
 	}
 
+	/// <summary>Opt-in, read-only follow of an external player. The plugin stops its own
+	/// playback and publishes only the SMTC rows; the mod treats source=smtc as display-only.</summary>
+	public bool SmtcFollowEnabled
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _smtcFollow;
+			}
+		}
+	}
+
+	/// <summary>Returns false when the official helper holds the lock: it owns the state file
+	/// and has its own SMTC mode, so the plugin must not fight it for the same rows.</summary>
+	public bool SetSmtcFollow(bool enabled)
+	{
+		if (_lockedOut)
+		{
+			lock (_lock)
+			{
+				_notice = "在线助手已在运行，SMTC 由助手接管";
+			}
+			return false;
+		}
+		if (enabled == SmtcFollowEnabled)
+		{
+			return true;
+		}
+		if (enabled)
+		{
+			StopPlayback();
+			lock (_lock)
+			{
+				_smtcFollow = true;
+				_notice = "跟随外部播放器（只读）";
+			}
+			WriteSetting("ncm_plugin_smtc.txt", "1");
+			// the mod would otherwise keep drawing the plugin's last spectrum/browse rows
+			foreach (string name in new[] { "ncm_spectrum.txt", "ncm_browser.txt" })
+			{
+				try
+				{
+					File.Delete(Path.Combine(Root, name));
+				}
+				catch
+				{
+				}
+			}
+		}
+		else
+		{
+			lock (_lock)
+			{
+				_smtcFollow = false;
+				_notice = "";
+			}
+			WriteSetting("ncm_plugin_smtc.txt", "0");
+			_smtcSnapshot = null;
+		}
+		return true;
+	}
+
 	public void SetAutomix(bool enabled)
 	{
 		if (_lockedOut)
@@ -6836,6 +6934,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		if (_lockedOut)
 		{
+			return;
+		}
+		if (SmtcFollowEnabled)
+		{
+			// read-only follow: the external player is the only source, so only its rows go out
+			SmtcSnapshot snapshot = _smtcSnapshot ?? new SmtcSnapshot();
+			try
+			{
+				Util.AtomicWrite(Path.Combine(Root, "ncm_state.txt"),
+					string.Join("\n", SmtcStateLines.Build(snapshot, Epoch())) + "\n");
+			}
+			catch
+			{
+			}
 			return;
 		}
 		RefreshLyricOffset();
@@ -7588,7 +7700,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void PublishSpectrum()
 	{
-		if (_lockedOut || Player == null)
+		if (_lockedOut || SmtcFollowEnabled || Player == null)
 		{
 			return;
 		}
