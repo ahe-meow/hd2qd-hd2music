@@ -3139,7 +3139,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		switch (action)
 		{
 		case "scan":
-			_mania.Scan();
+			// Opening every .osz belongs on the command worker like search/download: doing it
+			// here stopped ncm_state.txt, Player.Tick and the F7 run file for seconds.
+			ManiaWork(() => _mania.Scan());
 			break;
 		case "search":
 			{
@@ -3162,7 +3164,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			break;
 		case "art":
-			_mania.RequestArt(arg);
+			{
+				// Up to eight covers are decoded and written per request; keep that off the
+				// state loop for the same reason as scan.
+				string coverIds = arg;
+				ManiaWork(() => _mania.RequestArt(coverIds));
+			}
 			break;
 		case "paste":
 			try

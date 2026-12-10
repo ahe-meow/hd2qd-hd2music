@@ -266,7 +266,20 @@ namespace Hd2Qd.HD2Music.Verify
             CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
             CheckSpatial(asm);
+            CheckSpatialMix(asm);
             CheckMania(asm);
+            try { CheckManiaScanOffThread(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania scan off-thread check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckLocalListBatching(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local list batching check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckManiaPlayChain(asm); }
             catch (Exception e)
             {
@@ -3283,6 +3296,271 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("spatial pose parsing and managed processor present (no embedded native DLL)");
+        }
+
+        /// <summary>Apply mixes interleaved 16-bit stereo. The old loop walked pcm.Length/2
+        /// samples (a mono count) and wrote four bytes per iteration, so the last write ran past
+        /// the array: PlayPcm caught it, set 读取音频失败 and ended every song once spatial was on.
+        /// It also panned interleaved L/R as if it were mono.</summary>
+        static void CheckSpatialMix(Assembly asm)
+        {
+            Type poseType = asm.GetType("Hd2Qd.HD2Music.SpatialPose", true);
+            Type processorType = asm.GetType("Hd2Qd.HD2Music.SpatialProcessor", true);
+            MethodInfo apply = processorType.GetMethod("Apply");
+            if (apply == null)
+            {
+                Fail("spatial mix: SpatialProcessor.Apply is missing");
+                return;
+            }
+            object processor = Activator.CreateInstance(processorType);
+            object pose = Activator.CreateInstance(poseType);
+            poseType.GetField("Valid").SetValue(pose, true);
+            poseType.GetField("Reflection").SetValue(pose, false);
+            poseType.GetField("X").SetValue(pose, -5f);
+            poseType.GetField("Y").SetValue(pose, 0f);
+            poseType.GetField("Z").SetValue(pose, 0f);
+            processorType.GetField("Pose").SetValue(processor, pose);
+            processorType.GetField("Enabled").SetValue(processor, true);
+
+            const int frames = 480;
+            var pcm = new byte[frames * 4];
+            for (int i = 0; i < frames; i++)
+            {
+                pcm[i * 4] = 0x40; pcm[i * 4 + 1] = 0x1f;       // L = 8000
+                pcm[i * 4 + 2] = 0x40; pcm[i * 4 + 3] = 0x1f;   // R = 8000
+            }
+            byte[] mixed;
+            try
+            {
+                mixed = (byte[])apply.Invoke(processor, new object[] { pcm });
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("spatial mix threw on the first buffer: "
+                    + (cause == null ? "null" : cause.GetType().Name + ": " + cause.Message));
+                return;
+            }
+            Func<byte[], int, int> read = (buffer, at) => (short)(buffer[at] | (buffer[at + 1] << 8));
+            if (mixed.Length != pcm.Length)
+            {
+                Fail("spatial mix changed the buffer length: " + mixed.Length + " != " + pcm.Length);
+                return;
+            }
+            int left = read(mixed, 0);
+            int right = read(mixed, 2);
+            if (right >= left || left - right < 500)
+            {
+                Fail("spatial mix: a full-left pan did not attenuate the right channel (L=" + left + " R=" + right + ")");
+                return;
+            }
+            int lastLeft = read(mixed, (frames - 1) * 4);
+            int lastRight = read(mixed, (frames - 1) * 4 + 2);
+            if (lastLeft == 0 || lastRight >= lastLeft)
+            {
+                Fail("spatial mix left the last frame unprocessed (L=" + lastLeft + " R=" + lastRight + ")");
+                return;
+            }
+            try
+            {
+                byte[] empty = (byte[])apply.Invoke(processor, new object[] { new byte[0] });
+                var odd = new byte[] { 0x40, 0x1f, 0x40, 0x1f, 0x11, 0x22, 0x33 };
+                byte[] oddOut = (byte[])apply.Invoke(processor, new object[] { odd });
+                if (empty == null || empty.Length != 0 || oddOut == null || oddOut.Length != odd.Length
+                    || oddOut[4] != 0x11 || oddOut[5] != 0x22 || oddOut[6] != 0x33)
+                {
+                    Fail("spatial mix must pass a zero-length buffer through and leave an odd tail unchanged");
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("spatial mix threw on a short buffer: "
+                    + (cause == null ? "null" : cause.GetType().Name + ": " + cause.Message));
+                return;
+            }
+            Pass("spatial mix walks stereo frames, pans L/R and leaves a short tail intact");
+        }
+
+        /// <summary>scan opens every .osz and art decodes up to eight covers. Both used to run
+        /// inside ProcessCommands on the 200 ms state loop, so ncm_state.txt, Player.Tick and the
+        /// F7 run file stopped for as long as a few hundred charts take to read.</summary>
+        static void CheckManiaScanOffThread(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags statics = BindingFlags.Static | BindingFlags.NonPublic;
+            FieldInfo post = engineType.GetField("ManiaPost", statics);
+            if (command == null || snapshot == null || post == null)
+            {
+                Fail("mania scan: Engine command, Snapshot or ManiaPost seam is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-scan-" + Guid.NewGuid().ToString("N"));
+            string charts = Path.Combine(root, "mania_beatmaps");
+            Directory.CreateDirectory(charts);
+            const int count = 240;
+            byte[] osz = ManiaOsz("Scan Song");
+            for (int i = 0; i < count; i++)
+            {
+                File.WriteAllBytes(Path.Combine(charts, "scan" + i.ToString("000", CultureInfo.InvariantCulture) + ".osz"), osz);
+            }
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("_mania", instance).SetValue(engine, Activator.CreateInstance(catalogType, root));
+            Action<Action> previous = (Action<Action>)post.GetValue(null);
+            var posted = new List<Action>();
+            post.SetValue(null, (Action<Action>)(a => posted.Add(a)));
+            try
+            {
+                DateTime started = DateTime.UtcNow;
+                command.Invoke(engine, new object[] { "mania scan", 0.0 });
+                double elapsed = (DateTime.UtcNow - started).TotalMilliseconds;
+                if (posted.Count != 1)
+                {
+                    Fail("mania scan still runs on the state loop: posted=" + posted.Count);
+                    return;
+                }
+                if (elapsed > 500.0)
+                {
+                    Fail("mania scan blocked the state loop for " + elapsed.ToString("0", CultureInfo.InvariantCulture) + " ms");
+                    return;
+                }
+                object idle = snapshot.Invoke(engine, null);
+                var rows = (System.Collections.IList)idle.GetType().GetField("ManiaRows").GetValue(idle);
+                if (rows.Count != 0)
+                {
+                    Fail("mania scan read " + rows.Count + " charts before the worker ran");
+                    return;
+                }
+                posted[0].Invoke();
+                for (int i = 0; i < 40 && rows.Count == 0; i++)
+                {
+                    object state = snapshot.Invoke(engine, null);
+                    rows = (System.Collections.IList)state.GetType().GetField("ManiaRows").GetValue(state);
+                    if (rows.Count > 0) break;
+                    Thread.Sleep(25);
+                }
+                if (rows.Count != 20 || !((string)rows[0]).Contains("Scan Song"))
+                {
+                    Fail("mania scan did not publish the chart rows after the worker ran: rows=" + rows.Count);
+                    return;
+                }
+                object done = snapshot.Invoke(engine, null);
+                string notice = (string)done.GetType().GetField("ManiaNotice").GetValue(done);
+                if (notice != "本地谱面 " + count + " 个")
+                {
+                    Fail("mania scan published \"" + notice + "\" instead of 本地谱面 " + count + " 个");
+                    return;
+                }
+            }
+            finally
+            {
+                post.SetValue(null, previous);
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania scan returns at once, runs through ManiaWork and publishes the rows afterwards");
+        }
+
+        /// <summary>Pump the current dispatcher once at Background priority: the next queued
+        /// callback (one batch of local rows) runs and the call returns.</summary>
+        static void PumpDispatcher()
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background,
+                new Action(delegate { frame.Continue = false; }));
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+
+        /// <summary>RefreshLocal used to clear and re-add one pre-built container per row in a
+        /// single pass, so a 5000-file folder built thousands of visual trees on the UI thread and
+        /// the window hung. Rows must now arrive in bounded dispatcher batches, in order.</summary>
+        static void CheckLocalListBatching(Assembly asm)
+        {
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type rowType = asm.GetType("Hd2Qd.HD2Music.LocalTrackView", true);
+            MethodInfo refresh = playerType.GetMethod("RefreshLocal", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo show = playerType.GetMethod("ShowPage", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo stop = playerType.GetMethod("Stop", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo tracksField = playerType.GetField("_localTracks", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (refresh == null || show == null || tracksField == null)
+            {
+                Fail("local list batching: PlayerView.RefreshLocal/_localTracks is missing");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(playerType, engineOf(asm));
+            show.Invoke(view, new object[] { "library" });
+            // Stop the view's own 300 ms tick: its empty engine snapshot would otherwise cancel
+            // the batch this check pumps by hand.
+            if (stop != null) stop.Invoke(view, null);
+            object state = Activator.CreateInstance(stateType);
+            var rows = (System.Collections.IList)stateType.GetField("LocalRows").GetValue(state);
+            const int count = 900;
+            for (int i = 0; i < count; i++)
+            {
+                object row = Activator.CreateInstance(rowType);
+                rowType.GetField("Id").SetValue(row, i.ToString("x24", CultureInfo.InvariantCulture));
+                rowType.GetField("Path").SetValue(row, Path.Combine("C:\\music", "track" + i + ".mp3"));
+                rowType.GetField("Title").SetValue(row, "曲" + i);
+                rowType.GetField("Artist").SetValue(row, "艺" + i);
+                rowType.GetField("Album").SetValue(row, "专" + i);
+                rowType.GetField("Duration").SetValue(row, 60.0 + i);
+                rows.Add(row);
+            }
+            var list = (ItemsControl)tracksField.GetValue(view);
+            DateTime started = DateTime.UtcNow;
+            refresh.Invoke(view, new object[] { state });
+            double firstPass = (DateTime.UtcNow - started).TotalMilliseconds;
+            if (list.Items.Count == 0 || list.Items.Count >= count)
+            {
+                Fail("local list batching: RefreshLocal built " + list.Items.Count + " of " + count
+                    + " rows in one pass (" + firstPass.ToString("0", CultureInfo.InvariantCulture)
+                    + " ms) instead of a bounded batch");
+                return;
+            }
+            for (int i = 0; i < 4 * count && list.Items.Count < count; i++)
+            {
+                PumpDispatcher();
+            }
+            if (list.Items.Count != count)
+            {
+                Fail("local list batching: only " + list.Items.Count + " of " + count
+                    + " rows arrived after pumping the dispatcher");
+                return;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                var item = list.Items[i] as ListBoxItem;
+                if (item == null || !(item.Tag is int) || (int)item.Tag != i)
+                {
+                    Fail("local list batching: row " + i + " is out of order after batched insertion");
+                    return;
+                }
+            }
+            Pass("local list rows arrive in bounded dispatcher batches, in the original order");
+            // The batched rows must still land in a virtualized panel: the 300 ms I18n.Apply walk
+            // then visits the visible containers instead of every row in the snapshot.
+            var localView = (FrameworkElement)playerType.GetField("_localView", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            localView.Visibility = Visibility.Visible;
+            Layout(view);
+            int realized = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (VisualTreeHelper.GetParent((DependencyObject)list.Items[i]) != null) realized++;
+            }
+            if (realized == 0 || realized > count / 2)
+            {
+                Fail("local list batching: the local list realized " + realized + " of " + count
+                    + " containers instead of only the visible rows");
+                return;
+            }
+            Pass("the local list realizes " + realized + " of " + count + " containers (virtualized)");
         }
 
         static void CheckMania(Assembly asm)

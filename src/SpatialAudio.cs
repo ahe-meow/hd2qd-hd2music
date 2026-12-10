@@ -83,26 +83,39 @@ public sealed class SpatialProcessor
 		double left = gain * (1.0 - Math.Max(0.0, pan) * 0.7);
 		double right = gain * (1.0 - Math.Max(0.0, -pan) * 0.7);
 		byte[] result = new byte[pcm.Length];
-		int samples = pcm.Length / 2;
-		for (int i = 0; i < samples; i++)
+		// The decoder hands over interleaved 16-bit stereo: L at i*4, R at i*4+2. Iterate whole
+		// frames, not pcm.Length/2 mono samples, or the last write runs past the array; a buffer
+		// that is not a whole number of frames keeps its tail bytes untouched.
+		int frames = pcm.Length / 4;
+		for (int i = 0; i < frames; i++)
 		{
-			short value = (short)(pcm[i * 2] | (pcm[i * 2 + 1] << 8));
-			short l = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, value * left));
-			short r = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, value * right));
+			int at = i * 4;
+			short sampleLeft = (short)(pcm[at] | (pcm[at + 1] << 8));
+			short sampleRight = (short)(pcm[at + 2] | (pcm[at + 3] << 8));
+			short l = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, sampleLeft * left));
+			short r = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, sampleRight * right));
 			if (pose.Reflection && _delay.Length >= 4)
 			{
-				int at = _delayAt & ~3;
-				short old = (short)(_delay[at] | (_delay[at + 1] << 8));
-				_delay[at] = (byte)(value & 0xff);
-				_delay[at + 1] = (byte)((value >> 8) & 0xff);
-				_delayAt = (at + 4) % _delay.Length;
-				l = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, l + old * pose.ReflectionLevel));
-				r = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, r + old * pose.ReflectionLevel));
+				int delayAt = _delayAt & ~3;
+				short oldLeft = (short)(_delay[delayAt] | (_delay[delayAt + 1] << 8));
+				short oldRight = (short)(_delay[delayAt + 2] | (_delay[delayAt + 3] << 8));
+				_delay[delayAt] = (byte)(sampleLeft & 0xff);
+				_delay[delayAt + 1] = (byte)((sampleLeft >> 8) & 0xff);
+				_delay[delayAt + 2] = (byte)(sampleRight & 0xff);
+				_delay[delayAt + 3] = (byte)((sampleRight >> 8) & 0xff);
+				_delayAt = (delayAt + 4) % _delay.Length;
+				l = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, l + oldLeft * pose.ReflectionLevel));
+				r = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, r + oldRight * pose.ReflectionLevel));
 			}
-			result[i * 2] = (byte)(l & 0xff);
-			result[i * 2 + 1] = (byte)((l >> 8) & 0xff);
-			result[i * 2 + 2] = (byte)(r & 0xff);
-			result[i * 2 + 3] = (byte)((r >> 8) & 0xff);
+			result[at] = (byte)(l & 0xff);
+			result[at + 1] = (byte)((l >> 8) & 0xff);
+			result[at + 2] = (byte)(r & 0xff);
+			result[at + 3] = (byte)((r >> 8) & 0xff);
+		}
+		int tail = frames * 4;
+		if (pcm.Length > tail)
+		{
+			Buffer.BlockCopy(pcm, tail, result, tail, pcm.Length - tail);
 		}
 		return result;
 	}

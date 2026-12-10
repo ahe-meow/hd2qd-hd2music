@@ -163,6 +163,12 @@ namespace Hd2Qd.HD2Music
         Button[] _localModeButtons;
         string _localSignature = "";
         string _localFolderSignature = "";
+        // A 5000-file folder built thousands of visual trees in one pass and froze the window.
+        // RefreshLocal keeps the snapshot here and AddLocalRows adds it in bounded batches.
+        const int LocalRowBatch = 200;
+        List<LocalTrackView> _localPending;
+        int _localPendingAt;
+        int _localBatchSerial;
 
         string _detailSignature = "";
 
@@ -3417,19 +3423,48 @@ namespace Hd2Qd.HD2Music
                 return;
             }
             _localSignature = signature;
+            // Bump the serial first: any batch still queued for the previous snapshot stops on
+            // its next tick instead of appending stale rows to the new list.
+            _localBatchSerial++;
             _localTracks.Items.Clear();
-            for (int i = 0; i < state.LocalRows.Count; i++)
+            _localPending = state.LocalRows;
+            _localPendingAt = 0;
+            _localEmpty.Visibility = state.LocalRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            AddLocalRows(_localBatchSerial);
+        }
+
+        /// <summary>Add one bounded batch of the pending local rows, then post itself again at
+        /// Background priority until the snapshot is fully shown. Order and row visuals are the
+        /// same as the old single-pass loop; only the work is split so the window keeps painting.</summary>
+        void AddLocalRows(int serial)
+        {
+            List<LocalTrackView> rows = _localPending;
+            if (serial != _localBatchSerial || rows == null)
             {
-                LocalTrackView item = state.LocalRows[i];
+                return;
+            }
+            int end = Math.Min(rows.Count, _localPendingAt + LocalRowBatch);
+            for (; _localPendingAt < end; _localPendingAt++)
+            {
+                LocalTrackView item = rows[_localPendingAt];
                 string id = item.Id;
                 Track track = new Track
                 {
                     Id = item.Id, Title = item.Title, Artist = item.Artist,
                     Album = item.Album, Duration = item.Duration, LocalPath = item.Path
                 };
-                _localTracks.Items.Add(TrackRow(i, track, false, delegate { LocalCmd("local_music play " + id); }));
+                _localTracks.Items.Add(TrackRow(_localPendingAt, track, false,
+                    delegate { LocalCmd("local_music play " + id); }));
             }
-            _localEmpty.Visibility = state.LocalRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_localPendingAt < rows.Count)
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Background,
+                    new Action(delegate { AddLocalRows(serial); }));
+            }
+            else
+            {
+                _localPending = null;
+            }
         }
 
         void RefreshDetail(UiState state)

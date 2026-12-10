@@ -115,6 +115,11 @@ public sealed class ManiaCatalog
 	public bool Busy;
 	readonly Dictionary<string, string> _covers = new Dictionary<string, string>(StringComparer.Ordinal);
 
+	/// <summary>scan and art run on the command worker now, so the state loop can read the
+	/// catalog while it is replaced. Scans fill a private list and swap it in under this gate;
+	/// readers copy under the same gate and never enumerate a half-rebuilt list.</summary>
+	readonly object _gate = new object();
+
 	public ManiaCatalog(string root)
 	{
 		_root = Path.Combine(root, "mania_beatmaps");
@@ -124,7 +129,10 @@ public sealed class ManiaCatalog
 
 	public void Scan()
 	{
-		Entries.Clear();
+		// Read every .osz into a private list first: the previous rows stay readable for the
+		// whole scan and a failed scan keeps the last good catalog instead of blanking it.
+		var rows = new List<ManiaEntry>();
+		string notice;
 		try
 		{
 			Directory.CreateDirectory(_root);
@@ -134,14 +142,22 @@ public sealed class ManiaCatalog
 				ManiaEntry entry = Read(path);
 				if (entry != null)
 				{
-					Entries.Add(entry);
+					rows.Add(entry);
 				}
 			}
-			Notice = Entries.Count == 0 ? "本地谱面为空" : "本地谱面 " + Entries.Count + " 个";		}
+			notice = rows.Count == 0 ? "本地谱面为空" : "本地谱面 " + rows.Count + " 个";
+		}
 		catch (Exception error)
 		{
 			Notice = "谱面扫描失败：" + error.Message;
+			return;
 		}
+		lock (_gate)
+		{
+			Entries.Clear();
+			Entries.AddRange(rows);
+		}
+		Notice = notice;
 	}
 
 	static ManiaEntry Read(string path)
@@ -390,7 +406,12 @@ public sealed class ManiaCatalog
 
 	public IEnumerable<ManiaEntry> Visible()
 	{
-		IEnumerable<ManiaEntry> rows = Entries;
+		ManiaEntry[] snapshot;
+		lock (_gate)
+		{
+			snapshot = Entries.ToArray();
+		}
+		IEnumerable<ManiaEntry> rows = snapshot;
 		if (!string.IsNullOrEmpty(Query))
 		{
 			rows = rows.Where(x => (x.Title ?? "").IndexOf(Query, StringComparison.OrdinalIgnoreCase) >= 0
@@ -401,20 +422,23 @@ public sealed class ManiaCatalog
 
 	public ManiaEntry Find(string id)
 	{
-		ManiaEntry exact = Entries.FirstOrDefault(x => x.Id == id);
-		if (exact != null)
+		lock (_gate)
 		{
-			return exact;
+			ManiaEntry exact = Entries.FirstOrDefault(x => x.Id == id);
+			if (exact != null)
+			{
+				return exact;
+			}
+			// F7 sends a 1-based index into the mania_local rows in the same order as Entries,
+			// not the 24-hex id the PC workbench uses. A 24-digit id overflows int, so an exact
+			// match above always wins and the index can never hide a real chart.
+			if (int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out int index)
+				&& index >= 1 && index <= Entries.Count)
+			{
+				return Entries[index - 1];
+			}
+			return null;
 		}
-		// F7 sends a 1-based index into the mania_local rows in the same order as Entries,
-		// not the 24-hex id the PC workbench uses. A 24-digit id overflows int, so an exact
-		// match above always wins and the index can never hide a real chart.
-		if (int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out int index)
-			&& index >= 1 && index <= Entries.Count)
-		{
-			return Entries[index - 1];
-		}
-		return null;
 	}
 
 	public void Search(string query)
@@ -703,9 +727,14 @@ public sealed class ManiaCatalog
 	{
 		foreach (string id in (ids ?? "").Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries).Take(MaxCoverKeys))
 		{
-			if (_covers.ContainsKey(id))
+			// Already answered: the state rows publish _covers, so the check and the write go
+			// through the gate; the decode itself stays outside it.
+			lock (_gate)
 			{
-				continue;
+				if (_covers.ContainsKey(id))
+				{
+					continue;
+				}
 			}
 			ManiaEntry entry = Find(id);
 			if (entry == null)
@@ -729,7 +758,10 @@ public sealed class ManiaCatalog
 				{
 					continue;
 				}
-				_covers[id] = key;
+				lock (_gate)
+				{
+					_covers[id] = key;
+				}
 				Util.AtomicWrite(Path.Combine(Path.GetDirectoryName(_root), "ncm_mania_art_" + id + ".dat"), art.Texture);
 			}
 			catch
@@ -778,13 +810,22 @@ public sealed class ManiaCatalog
 	/// the paged online results. Engine appends these to both ncm_state.txt and ncm_browser.txt.</summary>
 	public IEnumerable<string> StateRows()
 	{
+		// scan/art write these on the command worker; copy them once under the gate so this
+		// iterator never enumerates a list that is being rebuilt underneath it.
+		ManiaEntry[] local;
+		KeyValuePair<string, string>[] covers;
+		lock (_gate)
+		{
+			local = Entries.Take(40).ToArray();
+			covers = _covers.ToArray();
+		}
 		yield return "mania_notice=" + Util.Clean(Notice);
 		yield return "mania_busy=" + (Busy ? "1" : "0");
 		yield return "mania_more=" + (Cursor > 0 ? "1" : "0");
 		yield return "mania_serial=" + Serial.ToString(CultureInfo.InvariantCulture);
 		yield return "mania_pasted_text=" + Util.Clean(PastedText);
 		yield return "mania_paste_serial=" + PasteSerial.ToString(CultureInfo.InvariantCulture);
-		foreach (ManiaEntry entry in Entries.Take(40))
+		foreach (ManiaEntry entry in local)
 		{
 			// module3.lua: mania_local=<title>\t<artist>\t<difficulty>\t<keys>\t<notes>\t<longnotes>\t<audio 0/1>\t<24hex id>
 			yield return "mania_local=" + Util.Clean(entry.Title) + "\t" + Util.Clean(entry.Artist)
@@ -792,7 +833,7 @@ public sealed class ManiaCatalog
 				+ "\t" + entry.Notes.ToString(CultureInfo.InvariantCulture) + "\t" + entry.LongNotes.ToString(CultureInfo.InvariantCulture)
 				+ "\t" + entry.Audio.ToString(CultureInfo.InvariantCulture) + "\t" + entry.Id;
 		}
-		foreach (KeyValuePair<string, string> cover in _covers)
+		foreach (KeyValuePair<string, string> cover in covers)
 		{
 			yield return "mania_art=" + cover.Key + "\t" + cover.Value;
 		}
