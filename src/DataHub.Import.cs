@@ -393,6 +393,9 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				throw new InvalidDataException("delivered digest did not verify");
 			}
 			SetProgress("正在校验解锁头…", 95);
+			// Cancel is still observable while the header is validated: a late click must not
+			// register the session or rewrite the cached raw stream.
+			token.ThrowIfCancellationRequested();
 			RegisterImported(row);
 			Util.AtomicWrite(Path.Combine(Util.Root, "hd2_music_stream.bin"), raw);
 			Report("新版解锁头导入成功，握手已更新");

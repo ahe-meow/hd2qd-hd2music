@@ -76,7 +76,16 @@ internal sealed class SeenNonces
 	const int Limit = 4096;
 
 	readonly object _gate = new object();
-	readonly HashSet<string> _seen = new HashSet<string>(StringComparer.Ordinal);
+	readonly Dictionary<string, long> _seen = new Dictionary<string, long>(StringComparer.Ordinal);
+
+	/// <summary>Offline seam: stamp nonces with a controlled wall clock. Null uses the same
+	/// UtcNow millisecond clock the room tick's Prune argument comes from.</summary>
+	internal static Func<long> NonceClock;
+
+	static long Stamp()
+	{
+		return NonceClock != null ? NonceClock() : RoomPacket.Now();
+	}
 
 	public int Count
 	{
@@ -93,7 +102,7 @@ internal sealed class SeenNonces
 	{
 		lock (_gate)
 		{
-			return _seen.Contains(nonce);
+			return _seen.ContainsKey(nonce);
 		}
 	}
 
@@ -103,17 +112,40 @@ internal sealed class SeenNonces
 	{
 		lock (_gate)
 		{
-			return _seen.Add(nonce);
+			if (_seen.ContainsKey(nonce))
+			{
+				return false;
+			}
+			_seen[nonce] = Stamp();
+			return true;
 		}
 	}
 
-	/// <summary>Drop every nonce once the set outgrows the presence window. Called by the room
-	/// tick, not by every packet.</summary>
+	/// <summary>Drop only nonces outside the presence window. A captured packet stays
+	/// replay-blocked until it actually ages out, even when a busy room sees thousands more
+	/// packets inside that window. The hard cap still bounds memory if the tick is delayed.</summary>
 	public void Prune(long now)
 	{
 		lock (_gate)
 		{
-			if (_seen.Count > Limit)
+			long oldest = now - RoomPacket.PresenceMs;
+			long newest = now + RoomPacket.PresenceMs;
+			List<string> stale = null;
+			foreach (KeyValuePair<string, long> pair in _seen)
+			{
+				if (pair.Value < oldest || pair.Value > newest)
+				{
+					(stale ?? (stale = new List<string>())).Add(pair.Key);
+				}
+			}
+			if (stale != null)
+			{
+				foreach (string nonce in stale)
+				{
+					_seen.Remove(nonce);
+				}
+			}
+			if (_seen.Count > Limit * 2)
 			{
 				_seen.Clear();
 			}
@@ -520,8 +552,8 @@ internal sealed class RoomPacket
 	/// de-duplication set without bound. Called by the room tick, not by every packet.</summary>
 	public void Prune(long now)
 	{
-		// The set holds nonces only; their timestamps live on the packets the state machine
-		// already keeps, so a rolling two-window clear is sufficient and cheap.
+		// Nonces carry their own arrival stamps, so the room tick drops only the ones that
+		// really aged out instead of clearing a busy room's whole replay history.
 		_seen.Prune(now);
 	}
 }

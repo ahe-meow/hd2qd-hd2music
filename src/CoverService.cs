@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -277,6 +278,51 @@ internal static class CoverService
 		}
 	}
 
+	/// <summary>Offline seams for Verify: a fake decoder process and a blocking read let the
+	/// wall-clock deadline be exercised without shipping or spawning a real ffmpeg. Null keeps
+	/// the production process and the normal pipe read.</summary>
+	internal static Func<ProcessStartInfo, Process> ArtProcessFactory;
+	internal static Func<Stream, byte[], int, int, int> ArtRead;
+	internal static int ArtReadTimeoutMs = 5000;
+
+	private static int DeadlineLeft(DateTime deadline)
+	{
+		double ms = (deadline - DateTime.UtcNow).TotalMilliseconds;
+		return ms <= 0.0 ? 0 : (int)Math.Min(int.MaxValue, ms);
+	}
+
+	private static void KillAndReap(Process process)
+	{
+		if (process == null)
+		{
+			return;
+		}
+		try
+		{
+			if (!process.HasExited)
+			{
+				process.Kill();
+			}
+		}
+		catch
+		{
+		}
+		try
+		{
+			process.WaitForExit(500);
+		}
+		catch
+		{
+		}
+		try
+		{
+			process.Dispose();
+		}
+		catch
+		{
+		}
+	}
+
 	private static byte[] DecodeFfmpeg(string ffmpeg, byte[] image, int side)
 	{
 		ProcessStartInfo processStartInfo = new ProcessStartInfo(ffmpeg)
@@ -291,10 +337,11 @@ internal static class CoverService
 		Process process = null;
 		try
 		{
-			process = new Process
-			{
-				StartInfo = processStartInfo
-			};
+			// One budget covers spawn, read and reap. Waiting for exit only after the read
+			// loop is useless when a corrupt image makes the decoder never return a byte.
+			DateTime deadline = DateTime.UtcNow.AddMilliseconds(ArtReadTimeoutMs);
+			process = ArtProcessFactory != null ? ArtProcessFactory(processStartInfo)
+				: new Process { StartInfo = processStartInfo };
 			process.ErrorDataReceived += delegate
 			{
 			};
@@ -305,18 +352,28 @@ internal static class CoverService
 			int num = side * side * 3;
 			byte[] array = new byte[num];
 			Stream baseStream = process.StandardOutput.BaseStream;
-			int num2;
-			int num3;
-			for (num2 = 0; num2 < num; num2 += num3)
+			Task<int> read = Task.Run(delegate
 			{
-				num3 = baseStream.Read(array, num2, num - num2);
-				if (num3 <= 0)
+				int total = 0;
+				while (total < num)
 				{
-					break;
+					int count = ArtRead != null
+						? ArtRead(baseStream, array, total, num - total)
+						: baseStream.Read(array, total, num - total);
+					if (count <= 0)
+					{
+						break;
+					}
+					total += count;
 				}
+				return total;
+			});
+			if (!read.Wait(DeadlineLeft(deadline)) || !process.WaitForExit(DeadlineLeft(deadline)))
+			{
+				KillAndReap(process);
+				return null;
 			}
-			process.WaitForExit(5000);
-			if (num2 != num)
+			if (read.Result != num)
 			{
 				return null;
 			}
@@ -328,26 +385,7 @@ internal static class CoverService
 		}
 		finally
 		{
-			if (process != null)
-			{
-				try
-				{
-					if (!process.HasExited)
-					{
-						process.Kill();
-					}
-				}
-				catch
-				{
-				}
-				try
-				{
-					process.Dispose();
-				}
-				catch
-				{
-				}
-			}
+			KillAndReap(process);
 		}
 	}
 

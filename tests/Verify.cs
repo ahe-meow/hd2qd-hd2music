@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -431,6 +432,37 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("login window i18n check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+
+            try { CheckLoginGenerationGuard(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("login generation guard check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckCoverDecodeDeadline(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("cover decode deadline check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckReplayWindowPrune(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("replay window prune check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckMalformedLyricLine(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("malformed lyric line check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckImportCancelBeforeRegister(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("import cancel check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
@@ -13506,6 +13538,428 @@ namespace Hd2Qd.HD2Music.Verify
 
         static bool Has(Type type, string name, Type returns) =>
             type.GetMethod(name, BindingFlags.Public | BindingFlags.Static)?.ReturnType == returns;
+
+        /// <summary>A QR scan or SMS send that belongs to a superseded request must not write its
+        /// success/verification or "code" stage over the newer request. The queued callbacks are
+        /// driven by hand so the older one can be completed last, which is the race a refresh
+        /// while a poll is in flight produces.</summary>
+        static void CheckLoginGenerationGuard(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            FieldInfo scanSeam = engineType.GetField("QrScanSource", stat);
+            FieldInfo smsSeam = engineType.GetField("SmsSendSource", stat);
+            FieldInfo queueField = engineType.GetField("_queue", priv);
+            FieldInfo keyField = engineType.GetField("_key", priv);
+            FieldInfo nextField = engineType.GetField("_nextScan", priv);
+            FieldInfo expiresField = engineType.GetField("_qrExpires", priv);
+            FieldInfo resultField = engineType.GetField("_qrResult", priv);
+            FieldInfo noticeField = engineType.GetField("_notice", priv);
+            FieldInfo stageField = engineType.GetField("_smsStage", priv);
+            FieldInfo smsNoticeField = engineType.GetField("_smsNotice", priv);
+            MethodInfo poll = engineType.GetMethod("PollLogin", priv);
+            MethodInfo beginQr = engineType.GetMethod("BeginQrLogin", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo sendSms = engineType.GetMethod("SendSms", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo apiField = engineType.GetField("Api", BindingFlags.Instance | BindingFlags.Public);
+            if (scanSeam == null || smsSeam == null || queueField == null || keyField == null || nextField == null
+                || expiresField == null || resultField == null || noticeField == null || stageField == null
+                || smsNoticeField == null || poll == null || beginQr == null || sendSms == null || apiField == null)
+            {
+                Fail("login generation: a seam (_queue/PollLogin/QrScanSource/SmsSendSource) is missing");
+                return;
+            }
+
+            var gate = new ManualResetEventSlim(false);
+            var entered = new ManualResetEventSlim(false);
+            try
+            {
+                // QR: an 803 scan for the old key arrives after a fresh QR request. Without a
+                // generation check it sets _qrResult="success", which makes LoginWindow start
+                // its close timer over the freshly shown QR.
+                object engine = engineOf(asm);
+                Type sessionType = asm.GetType("Hd2Qd.HD2Music.Session", true);
+                object session = Activator.CreateInstance(sessionType,
+                    new object[] { Path.Combine(Path.GetTempPath(), "ncm_login_generation_probe.json"), null });
+                apiField.SetValue(engine, Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true), session));
+                scanSeam.SetValue(engine, (Func<string, object>)(key =>
+                {
+                    if (key == "old")
+                    {
+                        entered.Set();
+                        gate.Wait(15000);
+                        return 803;
+                    }
+                    return 801;
+                }));
+                keyField.SetValue(engine, "old");
+                nextField.SetValue(engine, -1.0);
+                expiresField.SetValue(engine, double.MaxValue);
+                poll.Invoke(engine, null);
+                var queue = (BlockingCollection<Action>)queueField.GetValue(engine);
+                Action staleScan;
+                if (!queue.TryTake(out staleScan))
+                {
+                    Fail("login generation: PollLogin did not queue a scan");
+                    return;
+                }
+                var scanThread = new Thread(() => { try { staleScan(); } catch { } }) { IsBackground = true };
+                scanThread.Start();
+                if (!entered.Wait(15000))
+                {
+                    Fail("login generation: the stale QR scan never reached the seam");
+                    return;
+                }
+                beginQr.Invoke(engine, null); // generation++ and clears the old QR
+                gate.Set();
+                if (!scanThread.Join(20000))
+                {
+                    Fail("login generation: the stale QR scan did not finish");
+                    return;
+                }
+                string result = resultField.GetValue(engine) as string;
+                string note = noticeField.GetValue(engine) as string;
+                if (result == "success" || result == "verification")
+                {
+                    Fail("a stale QR scan wrote " + result + " over the fresh QR and would close the login window");
+                    return;
+                }
+
+                // SMS: send to A then B; A's late callback must not move B out of the code stage.
+                object smsEngine = engineOf(asm);
+                var smsGate = new ManualResetEventSlim(false);
+                var smsEntered = new ManualResetEventSlim(false);
+                smsSeam.SetValue(smsEngine, (Action<string, string>)((country, phone) =>
+                {
+                    if (phone == "13800000000")
+                    {
+                        smsEntered.Set();
+                        smsGate.Wait(15000);
+                        throw new Exception("stale send");
+                    }
+                }));
+                try
+                {
+                    sendSms.Invoke(smsEngine, new object[] { "13800000000" });
+                    var smsQueue = (BlockingCollection<Action>)queueField.GetValue(smsEngine);
+                    Action staleSend;
+                    if (!smsQueue.TryTake(out staleSend))
+                    {
+                        Fail("login generation: SendSms did not queue the send");
+                        return;
+                    }
+                    var sendThread = new Thread(() => { try { staleSend(); } catch { } }) { IsBackground = true };
+                    sendThread.Start();
+                    if (!smsEntered.Wait(15000))
+                    {
+                        Fail("login generation: the stale SMS send never reached the seam");
+                        return;
+                    }
+                    sendSms.Invoke(smsEngine, new object[] { "13900000000" });
+                    Action freshSend;
+                    if (!smsQueue.TryTake(out freshSend))
+                    {
+                        Fail("login generation: the second SendSms did not queue the send");
+                        return;
+                    }
+                    freshSend();
+                    smsGate.Set();
+                    if (!sendThread.Join(20000))
+                    {
+                        Fail("login generation: the stale SMS send did not finish");
+                        return;
+                    }
+                    string stage = stageField.GetValue(smsEngine) as string;
+                    string smsNote = smsNoticeField.GetValue(smsEngine) as string;
+                    if (stage != "code" || smsNote == "stale send")
+                    {
+                        Fail("a stale SMS callback left stage=" + stage + " notice=" + smsNote + " for the newer phone");
+                        return;
+                    }
+                }
+                finally
+                {
+                    smsGate.Set();
+                }
+            }
+            finally
+            {
+                gate.Set();
+                scanSeam.SetValue(null, null);
+                smsSeam.SetValue(null, null);
+            }
+            Pass("login callbacks from a superseded QR/SMS request cannot overwrite the newer request");
+        }
+
+        /// <summary>The ffmpeg fallback reads raw pixels synchronously. A corrupt image that
+        /// makes ffmpeg hang kept the task unfinished, _artRunning stuck at its cap and every
+        /// later cover returned null. A fake process plus a blocking read exercises the whole
+        /// deadline, including the Engine slot that the decode task owns.</summary>
+        static void CheckCoverDecodeDeadline(Assembly asm)
+        {
+            Type coverType = asm.GetType("Hd2Qd.HD2Music.CoverService", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type artType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo factoryField = coverType.GetField("ArtProcessFactory", stat);
+            FieldInfo readField = coverType.GetField("ArtRead", stat);
+            FieldInfo timeoutField = coverType.GetField("ArtReadTimeoutMs", stat);
+            MethodInfo decode = coverType.GetMethod("DecodeFfmpeg", stat);
+            FieldInfo runningField = engineType.GetField("_artRunning", priv);
+            MethodInfo getArt = engineType.GetMethod("GetArtCore", priv);
+            if (factoryField == null || readField == null || timeoutField == null || decode == null
+                || runningField == null || getArt == null || artType == null)
+            {
+                Fail("cover deadline: ArtProcessFactory/ArtRead/ArtReadTimeoutMs/DecodeFfmpeg seam is missing");
+                return;
+            }
+            string shell = Environment.GetEnvironmentVariable("ComSpec");
+            if (string.IsNullOrEmpty(shell) || !File.Exists(shell))
+            {
+                Fail("cover deadline: no cmd.exe to host the fake stalled decoder");
+                return;
+            }
+
+            var gate = new ManualResetEventSlim(false);
+            var entered = new ManualResetEventSlim(false);
+            object previousFactory = factoryField.GetValue(null);
+            object previousRead = readField.GetValue(null);
+            object previousTimeout = timeoutField.GetValue(null);
+            try
+            {
+                factoryField.SetValue(null, (Func<ProcessStartInfo, Process>)(psi =>
+                {
+                    var start = new ProcessStartInfo(shell)
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardInput = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        Arguments = "/c ping -n 60 127.0.0.1 >nul 2>nul"
+                    };
+                    return new Process { StartInfo = start };
+                }));
+                readField.SetValue(null, (Func<Stream, byte[], int, int, int>)((stream, buffer, offset, count) =>
+                {
+                    entered.Set();
+                    gate.Wait(20000);
+                    return 0;
+                }));
+                timeoutField.SetValue(null, 250);
+
+                // Exercise the deadline through the Engine slot as well as the decoder itself.
+                object engine = engineOf(asm);
+                Type funcType = typeof(Func<>).MakeGenericType(artType);
+                object empty = artType.GetProperty("Empty").GetValue(null);
+                var body = System.Linq.Expressions.Expression.Block(
+                    System.Linq.Expressions.Expression.Call(decode, System.Linq.Expressions.Expression.Constant(shell),
+                        System.Linq.Expressions.Expression.Constant(new byte[] { 1, 2, 3, 4 }), System.Linq.Expressions.Expression.Constant(4)),
+                    System.Linq.Expressions.Expression.Constant(empty, artType));
+                Delegate load = System.Linq.Expressions.Expression.Lambda(funcType, body).Compile();
+                var watch = Stopwatch.StartNew();
+                getArt.Invoke(engine, new object[] { "stalled-cover-probe", load, 1, false });
+                bool enteredRead = entered.Wait(15000);
+                gate.Set();
+                bool released = false;
+                for (int i = 0; i < 200 && !released; i++)
+                {
+                    if ((int)runningField.GetValue(engine) == 0) released = true;
+                    else Thread.Sleep(25);
+                }
+                watch.Stop();
+                if (!enteredRead)
+                {
+                    Fail("cover deadline: the stalled decoder never reached its read seam");
+                    return;
+                }
+                if (!released || watch.ElapsedMilliseconds > 5000)
+                {
+                    Fail("cover deadline: a stalled decoder still held the Engine cover slot after " + watch.ElapsedMilliseconds + " ms");
+                    return;
+                }
+            }
+            finally
+            {
+                gate.Set();
+                factoryField.SetValue(null, previousFactory);
+                readField.SetValue(null, previousRead);
+                timeoutField.SetValue(null, previousTimeout);
+            }
+            Pass("cover deadline: a stalled ffmpeg is killed and reaped and its Engine slot is released");
+        }
+
+        /// <summary>A room that sees more than 4096 packets inside the presence window used to
+        /// clear every nonce, making a captured valid play/settings packet replayable. The guard
+        /// must keep recent nonces blocked while pruning only the old ones.</summary>
+        static void CheckReplayWindowPrune(Assembly asm)
+        {
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            FieldInfo seenField = packetType.GetField("_seen", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo now = packetType.GetMethod("Now", BindingFlags.Static | BindingFlags.Public);
+            FieldInfo presenceField = packetType.GetField("PresenceMs", BindingFlags.Static | BindingFlags.Public);
+            if (seenField == null || now == null || presenceField == null)
+            {
+                Fail("replay window: RoomPacket._seen/Now/PresenceMs is missing");
+                return;
+            }
+            Type seenType = seenField.FieldType;
+            MethodInfo tryAdd = seenType.GetMethod("TryAdd", new[] { typeof(string) }, null);
+            MethodInfo contains = seenType.GetMethod("Contains", new[] { typeof(string) }, null);
+            MethodInfo prune = seenType.GetMethod("Prune", new[] { typeof(long) }, null);
+            PropertyInfo count = seenType.GetProperty("Count");
+            FieldInfo clockField = seenType.GetField("NonceClock",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (tryAdd == null || contains == null || prune == null || count == null)
+            {
+                Fail("replay window: the replay set has no TryAdd/Contains/Prune/Count seam");
+                return;
+            }
+            long presence = (long)presenceField.GetRawConstantValue();
+            object seen = Activator.CreateInstance(seenType);
+            // Phase one uses the real clock: more than the old 4096 limit must survive a prune
+            // that happens now, because every one of those nonces is still inside the window.
+            for (int i = 0; i < 4200; i++)
+            {
+                tryAdd.Invoke(seen, new object[] { "window" + i.ToString("x8", CultureInfo.InvariantCulture) });
+            }
+            prune.Invoke(seen, new object[] { (long)now.Invoke(null, null) });
+            if (!(bool)contains.Invoke(seen, new object[] { "window00000001" }))
+            {
+                Fail("a nonce accepted inside the presence window was cleared just because the set exceeded 4096");
+                return;
+            }
+            if ((int)count.GetValue(seen) <= 4096)
+            {
+                Fail("the replay set dropped every nonce at the old 4096 threshold");
+                return;
+            }
+            // Phase two ages half the set with the clock seam and proves only those go away.
+            if (clockField == null)
+            {
+                Fail("replay window: SeenNonces.NonceClock seam is missing, old nonces cannot be aged for the check");
+                return;
+            }
+            Func<long> clock = () => 1000000L;
+            try
+            {
+                object aged = Activator.CreateInstance(seenType);
+                clockField.SetValue(null, clock);
+                for (int i = 0; i < 4200; i++)
+                {
+                    tryAdd.Invoke(aged, new object[] { "old" + i.ToString("x8", CultureInfo.InvariantCulture) });
+                }
+                clock = () => 1000000L + presence + 1000L;
+                clockField.SetValue(null, clock);
+                for (int i = 0; i < 5; i++)
+                {
+                    tryAdd.Invoke(aged, new object[] { "recent" + i });
+                }
+                prune.Invoke(aged, new object[] { 1000000L + presence + 1000L });
+                if (!(bool)contains.Invoke(aged, new object[] { "recent0" })
+                    || (bool)tryAdd.Invoke(aged, new object[] { "recent0" }))
+                {
+                    Fail("a recent nonce was pruned or became replayable");
+                    return;
+                }
+                if ((bool)contains.Invoke(aged, new object[] { "old00000000" }))
+                {
+                    Fail("a nonce older than the presence window survived the prune");
+                    return;
+                }
+                if ((int)count.GetValue(aged) != 5 || (int)count.GetValue(aged) > 9000)
+                {
+                    Fail("the replay set held " + count.GetValue(aged) + " nonces after pruning the old window");
+                    return;
+                }
+            }
+            finally
+            {
+                clockField.SetValue(null, null);
+            }
+            Pass("replay guard prunes only nonces older than the presence window and stays bounded");
+        }
+
+        /// <summary>One over-large yrc header made int.Parse throw, LoadLyrics swallowed it and
+        /// the song had no rows at all. A single bad timestamp must cost only its own line.</summary>
+        static void CheckMalformedLyricLine(Assembly asm)
+        {
+            Type lyricsType = asm.GetType("Hd2Qd.HD2Music.Lyrics", true);
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Public;
+            MethodInfo words = lyricsType.GetMethod("WordLyrics", stat);
+            MethodInfo timed = lyricsType.GetMethod("Timed", stat);
+            FieldInfo atField = lineType.GetField("At", BindingFlags.Instance | BindingFlags.Public);
+            if (words == null || timed == null || atField == null)
+            {
+                Fail("lyric resilience: Lyrics.WordLyrics/Timed or LyricLine.At is missing");
+                return;
+            }
+            string yrc = "[99999999999999999999,100](100,0,0)bad word\n"
+                + "[1000,500](100,0,0)good(1200,0,0)one\n"
+                + "[2000,500](100,0,0)also(1200,0,0)good\n";
+            System.Collections.IList rows;
+            try
+            {
+                rows = (System.Collections.IList)words.Invoke(null, new object[] { yrc });
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("one malformed yrc header threw " + cause.GetType().Name + " and removed every lyric row");
+                return;
+            }
+            if (rows.Count != 2)
+            {
+                Fail("one malformed yrc header left " + rows.Count + " rows instead of the two good ones");
+                return;
+            }
+            string offsetYrc = "[offset:-500]\n[1000,500](100,0,0)word\n";
+            System.Collections.IList offsetRows = (System.Collections.IList)words.Invoke(null, new object[] { offsetYrc });
+            if (offsetRows.Count != 1)
+            {
+                Fail("a word lyric with an [offset:] tag lost its only line");
+                return;
+            }
+            double at = (double)atField.GetValue(offsetRows[0]);
+            if (Math.Abs(at - 0.5) > 0.001)
+            {
+                Fail("word lyrics ignored [offset:-500]: At=" + at.ToString(CultureInfo.InvariantCulture));
+                return;
+            }
+            Pass("a malformed lyric timestamp costs only its own line and [offset:] shifts word lyrics");
+        }
+
+        /// <summary>No release ZIP fixture exists offline, so the ordering of the cancellation
+        /// check is asserted against the source: it must follow the pyd probe and precede both
+        /// RegisterImported and the cache write.</summary>
+        static void CheckImportCancelBeforeRegister(Assembly asm)
+        {
+            string path = SourceOf("src", "DataHub.Import.cs");
+            if (!File.Exists(path))
+            {
+                Fail("import cancel: src/DataHub.Import.cs not found");
+                return;
+            }
+            string body = MethodBody(File.ReadAllText(path), "void DoImport(string zipPath, CancellationToken token)");
+            if (body == null)
+            {
+                Fail("import cancel: DataHub.DoImport body not found");
+                return;
+            }
+            int probe = body.IndexOf("RunProbe(", StringComparison.Ordinal);
+            int guard = body.IndexOf("ThrowIfCancellationRequested()", StringComparison.Ordinal);
+            int register = body.IndexOf("RegisterImported(", StringComparison.Ordinal);
+            int cache = body.IndexOf("AtomicWrite(", StringComparison.Ordinal);
+            if (probe < 0 || guard < 0 || register < 0 || cache < 0
+                || !(probe < guard && guard < register && guard < cache))
+            {
+                Fail("import cancel: cancellation is not re-checked between the pyd probe and RegisterImported/cache write");
+                return;
+            }
+            Pass("import cancellation is re-checked after the pyd probe and before registration or any cache write");
+        }
 
         static bool Same(string left, string right) =>
             string.Equals(left, right, StringComparison.OrdinalIgnoreCase);

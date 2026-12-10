@@ -128,6 +128,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>Test seam for clipboard-backed commands; null reads the real clipboard.</summary>
 	internal static Func<string> ClipboardText = null;
 
+	/// <summary>Offline seams for login callbacks; null uses the live NetEase API. Verify drives
+	/// two superseded requests out of order to prove their callbacks cannot apply stale state.</summary>
+	internal static Func<string, object> QrScanSource;
+	internal static Action<string, string> SmsSendSource;
+
 	private readonly object _lock = new object();
 
 	private readonly BlockingCollection<Action> _queue = new BlockingCollection<Action>();
@@ -178,6 +183,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private double _qrExpires;
 
 	private double _nextScan;
+
+	// Bumped by every new QR request (and by CancelLogin). A poll posted before the bump must
+	// not write its success/verification over the freshly shown QR or close the login window.
+	private long _qrGeneration;
 
 	private string _key = "";
 
@@ -458,6 +467,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private readonly List<int> _shuffleHistory = new List<int>();
 
 	private PasswordCredentials _sms;
+
+	// Bumped by every SendSms. The send posted for phone A must not move phone B to "code".
+	private long _smsGeneration;
 
 	private DateTime _nextSms = DateTime.MinValue;
 
@@ -4466,8 +4478,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void BeginQrLogin()
 	{
+		long generation;
 		lock (_lock)
 		{
+			generation = ++_qrGeneration;
 			_key = "";
 			_matrix = "";
 			_qrResult = "";
@@ -4482,6 +4496,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				string matrix = QrCode.MakeMatrix("https://music.163.com/login" + HttpJson.Query(values));
 				lock (_lock)
 				{
+					if (generation != _qrGeneration)
+					{
+						return;
+					}
 					_key = text;
 					_matrix = matrix;
 					_qrResult = "";
@@ -4494,6 +4512,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _qrGeneration)
+					{
+						return;
+					}
 					_key = "";
 					_matrix = "";
 					_qrResult = "verification";
@@ -4504,6 +4526,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _qrGeneration)
+					{
+						return;
+					}
 					_key = "";
 					_matrix = "";
 					_notice = "暂时无法获取网易云二维码，请稍后重试（" + ex.Message + "）";
@@ -4516,6 +4542,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		lock (_lock)
 		{
+			_qrGeneration++;
 			_key = "";
 			_matrix = "";
 			_qrResult = "";
@@ -4526,9 +4553,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private void PollLogin()
 	{
 		string key;
+		long generation;
 		lock (_lock)
 		{
 			key = _key;
+			generation = _qrGeneration;
 			double nextScan = _nextScan;
 			double qrExpires = _qrExpires;
 			if (string.IsNullOrEmpty(key) || Now() < nextScan)
@@ -4537,6 +4566,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			if (Now() >= qrExpires)
 			{
+				_qrGeneration++;
 				_key = "";
 				_matrix = "";
 				_notice = "二维码已过期，请重新登录";
@@ -4546,20 +4576,33 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		Post(delegate
 		{
-			ScanLogin(key);
+			ScanLogin(key, generation);
 		});
 	}
 
-	private void ScanLogin(string key)
+	private void ScanLogin(string key, long generation)
 	{
 		try
 		{
-			object obj = Api.Scan(key);
+			object obj = QrScanSource != null ? QrScanSource(key) : Api.Scan(key);
+			// The request may have been refreshed or cancelled while the network call was in
+			// flight. Nothing from this callback may then touch the newer QR's state.
+			lock (_lock)
+			{
+				if (generation != _qrGeneration)
+				{
+					return;
+				}
+			}
 			if (obj is int && (int)obj == 803)
 			{
 				RefreshAccount(initial: false);
 				lock (_lock)
 				{
+					if (generation != _qrGeneration)
+					{
+						return;
+					}
 					_key = "";
 					_matrix = "";
 					_qrResult = "success";
@@ -4571,6 +4614,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _qrGeneration)
+					{
+						return;
+					}
 					_notice = "请用网易云音乐 App 扫码";
 					return;
 				}
@@ -4579,6 +4626,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _qrGeneration)
+					{
+						return;
+					}
 					_notice = "已扫码，请在手机上确认";
 					return;
 				}
@@ -4587,6 +4638,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _qrGeneration)
+					{
+						return;
+					}
 					_key = "";
 					_matrix = "";
 					_notice = "二维码已过期，请重新登录";
@@ -4597,6 +4652,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _qrGeneration)
+					{
+						return;
+					}
 					_key = "";
 					_matrix = "";
 					_notice = "扫码已确认，但网易云未返回登录凭证";
@@ -4605,6 +4664,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			lock (_lock)
 			{
+				if (generation != _qrGeneration)
+				{
+					return;
+				}
 				_key = "";
 				_matrix = "";
 				_notice = "网易云登录未通过（状态 " + obj?.ToString() + "）";
@@ -4614,6 +4677,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
+				if (generation != _qrGeneration)
+				{
+					return;
+				}
 				_key = "";
 				_matrix = "";
 				_qrResult = "verification";
@@ -4624,6 +4691,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
+				if (generation != _qrGeneration)
+				{
+					return;
+				}
 				_notice = "暂时无法查询扫码状态：" + ex.Message;
 			}
 		}
@@ -7262,8 +7333,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			Phone = phone,
 			Session = candidate
 		};
+		long generation;
 		lock (_lock)
 		{
+			generation = ++_smsGeneration;
 			_sms = sms;
 			_smsStage = "sending";
 			_smsNotice = "正在发送验证码…";
@@ -7272,9 +7345,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				Api.SendSms(candidate, country, phone);
+				if (SmsSendSource != null)
+				{
+					SmsSendSource(country, phone);
+				}
+				else
+				{
+					Api.SendSms(candidate, country, phone);
+				}
 				lock (_lock)
 				{
+					if (generation != _smsGeneration)
+					{
+						return;
+					}
 					_smsStage = "code";
 					_smsNotice = "验证码已发送，请输入手机收到的验证码";
 				}
@@ -7283,6 +7367,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _smsGeneration)
+					{
+						return;
+					}
 					_smsStage = "";
 					_smsNotice = ex.Message;
 				}
@@ -7293,9 +7381,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	public void SubmitSms(string code)
 	{
 		PasswordCredentials sms;
+		long generation;
 		lock (_lock)
 		{
 			sms = _sms;
+			generation = _smsGeneration;
 			if (sms == null || _smsStage != "code")
 			{
 				_smsNotice = "请先发送短信验证码";
@@ -7312,6 +7402,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string value = code.Trim();
 		Post(delegate
 		{
+			lock (_lock)
+			{
+				if (generation != _smsGeneration)
+				{
+					return;
+				}
+			}
 			try
 			{
 				NeteaseClient neteaseClient = new NeteaseClient(sms.Session);
@@ -7333,6 +7430,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				AcceptSession(sms.Session, accountInfo, lists);
 				lock (_lock)
 				{
+					if (generation != _smsGeneration)
+					{
+						return;
+					}
 					_sms = null;
 					_smsStage = "";
 					_smsNotice = "短信登录成功";
@@ -7342,6 +7443,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _smsGeneration)
+					{
+						return;
+					}
 					_smsStage = "code";
 					_smsNotice = ex.Message;
 				}

@@ -60,10 +60,21 @@ internal static class Lyrics
 			return list;
 		}
 		string[] array = text.Replace("\r\n", "\n").Split('\n');
+		double wordOffset = 0.0;
+		Match offsetMatch = Offset.Match(text);
+		if (offsetMatch.Success && long.TryParse(offsetMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long offsetMs))
+		{
+			wordOffset = offsetMs / 1000.0;
+		}
 		foreach (string text2 in array)
 		{
 			Match match = Header.Match(text2);
 			if (!match.Success)
+			{
+				continue;
+			}
+			// An over-large yrc header is one bad line, not a reason to drop the whole song.
+			if (!long.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long headerMs))
 			{
 				continue;
 			}
@@ -74,7 +85,7 @@ internal static class Lyrics
 				{
 					list2.Add(new LyricWord
 					{
-						At = result / 1000.0,
+						At = Math.Max(0.0, result / 1000.0 + wordOffset),
 						Text = Util.Clean(item.Groups[2].Value)
 					});
 				}
@@ -90,7 +101,7 @@ internal static class Lyrics
 			}
 			list.Add(new LyricLine
 			{
-				At = (double)int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) / 1000.0,
+				At = Math.Max(0.0, (double)headerMs / 1000.0 + wordOffset),
 				Text = Util.Clean(stringBuilder.ToString()),
 				Words = list2
 			});
