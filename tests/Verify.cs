@@ -3316,6 +3316,46 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>Source assertion: every decoder (re)start must refresh Player.DeviceIndex from
+        /// the selected key. A bare count (applies >= starts) still passes when one start loses its
+        /// apply, so check each call site actually has an ApplyAudioDevice() just before it.
+        /// Used for both Player.Start (new track) and Player.Seek (decoder restart mid-track).</summary>
+        static bool ApplyBeforeEach(string source, string call, int window, out string problem)
+        {
+            problem = "";
+            string[] lines = source.Replace("\r\n", "\n").Split('\n');
+            int found = 0;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (!lines[i].Contains(call))
+                {
+                    continue;
+                }
+                found++;
+                bool applied = false;
+                for (int j = Math.Max(0, i - window); j < i; j++)
+                {
+                    if (lines[j].Contains("ApplyAudioDevice();"))
+                    {
+                        applied = true;
+                        break;
+                    }
+                }
+                if (!applied)
+                {
+                    problem = call.TrimEnd('(') + " at Engine.cs line " + (i + 1)
+                        + " has no ApplyAudioDevice() in the " + window + " preceding lines";
+                    return false;
+                }
+            }
+            if (found == 0)
+            {
+                problem = "no " + call.TrimEnd('(') + " call found in Engine.cs";
+                return false;
+            }
+            return true;
+        }
+
         /// <summary>The chosen WaveOut device only moved the test tone: StreamPlayer kept creating
         /// new WaveOut() (the mapper) for every buffer, so playback ignored the setting. Prove the
         /// Engine pushes its selected key to StreamPlayer.DeviceIndex before a stream starts, and
@@ -3412,11 +3452,17 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("playback device: Engine must map the selected key into Player.DeviceIndex");
                 return;
             }
-            int starts = Regex.Matches(engineSource, @"Player\.Start\(").Count;
-            int applies = Regex.Matches(engineSource, @"ApplyAudioDevice\(\);").Count;
-            if (starts == 0 || applies < starts)
+            string problem;
+            if (!ApplyBeforeEach(engineSource, "Player.Start(", 6, out problem))
             {
-                Fail("playback device: Engine must apply the device on every Player.Start path (" + applies + " applies, " + starts + " starts)");
+                Fail("playback device: " + problem);
+                return;
+            }
+            // Player.Seek restarts the decoder on the same stream. Without an apply just before
+            // it, a device chosen mid-playback stays on the old output until the next track.
+            if (!ApplyBeforeEach(engineSource, "Player.Seek(", 6, out problem))
+            {
+                Fail("seek device: " + problem);
                 return;
             }
             Pass("playback honours the selected output device; default stays on the WaveMapper");

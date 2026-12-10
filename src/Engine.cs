@@ -6729,6 +6729,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (!(num <= 0.0))
 			{
 				position = Math.Max(0.0, Math.Min(position, num - 0.15));
+				// Seek restarts the decoder and StreamPlayer builds a new WaveOut from DeviceIndex:
+				// refresh it, or a device picked mid-playback stays on the old output.
+				ApplyAudioDevice();
 				if (Player.Seek(position))
 				{
 					_seekSerial++;
@@ -6772,6 +6775,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				// a fragment shorter than a syllable is not worth a decoder restart
 				return;
 			}
+			ApplyAudioDevice();
 			if (!Player.Seek(start))
 			{
 				return;
@@ -6834,6 +6838,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		ApplyAudioDevice();
 		if (Player.Seek(_auditionStart))
 		{
 			_seekSerial++;
