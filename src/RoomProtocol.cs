@@ -67,6 +67,60 @@ internal sealed class RoomIdentity : IDisposable
 	}
 }
 
+/// <summary>The replay guard of one room. The ntfy feed thread and the room worker's fallback
+/// poll both validate packets through the same instance; a HashSet written from two threads
+/// corrupts its buckets, and an Add can then spin forever while the worker holds the room gate,
+/// so ncm_state.txt stops. One lock covers every read and write, and the set stays bounded.</summary>
+internal sealed class SeenNonces
+{
+	const int Limit = 4096;
+
+	readonly object _gate = new object();
+	readonly HashSet<string> _seen = new HashSet<string>(StringComparer.Ordinal);
+
+	public int Count
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return _seen.Count;
+			}
+		}
+	}
+
+	public bool Contains(string nonce)
+	{
+		lock (_gate)
+		{
+			return _seen.Contains(nonce);
+		}
+	}
+
+	/// <summary>True when the nonce was new and is now recorded; false for a replay, including
+	/// one that lost the race to the other thread after the cheap check before the crypto.</summary>
+	public bool TryAdd(string nonce)
+	{
+		lock (_gate)
+		{
+			return _seen.Add(nonce);
+		}
+	}
+
+	/// <summary>Drop every nonce once the set outgrows the presence window. Called by the room
+	/// tick, not by every packet.</summary>
+	public void Prune(long now)
+	{
+		lock (_gate)
+		{
+			if (_seen.Count > Limit)
+			{
+				_seen.Clear();
+			}
+		}
+	}
+}
+
 /// <summary>The v=2 packet validator. Every field is checked before the HMAC and the ECDSA
 /// signature are computed, and the sets of keys must match exactly: an extra field is a
 /// forgery, not a forward-compatible extension. Ported from <c>accept_message</c>.</summary>
@@ -97,7 +151,7 @@ internal sealed class RoomPacket
 	};
 
 	readonly Dictionary<string, object> _body;
-	readonly HashSet<string> _seen = new HashSet<string>(StringComparer.Ordinal);
+	readonly SeenNonces _seen = new SeenNonces();
 
 	public Dictionary<string, object> Body => _body;
 	public string Kind => RoomJson.Str(Get("kind"));
@@ -430,6 +484,8 @@ internal sealed class RoomPacket
 		{
 			return null;
 		}
+		// A cheap early-out before the crypto; SeenNonces locks every access, so the atomic add
+		// below is what decides a replay the other thread recorded while this one verified.
 		if (_seen.Contains(nonce))
 		{
 			return null;
@@ -452,7 +508,10 @@ internal sealed class RoomPacket
 		{
 			return null;
 		}
-		_seen.Add(nonce);
+		if (!_seen.TryAdd(nonce))
+		{
+			return null;
+		}
 		var packet = new RoomPacket(body) { Identity = identity };
 		return packet;
 	}
@@ -463,10 +522,7 @@ internal sealed class RoomPacket
 	{
 		// The set holds nonces only; their timestamps live on the packets the state machine
 		// already keeps, so a rolling two-window clear is sufficient and cheap.
-		if (_seen.Count > 4096)
-		{
-			_seen.Clear();
-		}
+		_seen.Prune(now);
 	}
 }
 

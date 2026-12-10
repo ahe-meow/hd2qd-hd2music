@@ -72,7 +72,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private readonly Dictionary<string, Task<CoverArt>> _artTasks = new Dictionary<string, Task<CoverArt>>(StringComparer.Ordinal);
 
-	private readonly Dictionary<string, CoverArt> _artResults = new Dictionary<string, CoverArt>(StringComparer.Ordinal);
+	// Bounded: a full-size texture is ~900 KB, so a long session must not keep every cover it
+	// has shown. ArtCache evicts least-recently-used entries; _lock still guards all of it.
+	private readonly ArtCache _artCache = new ArtCache();
 
 	private readonly Dictionary<string, string> _recommendTiles = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -543,7 +545,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		string key = url + "|" + size + "|" + (thumbnail ? "t" : "f");
 		string ffmpeg = FfmpegPath;
-		return GetArtCore(key, delegate { return CoverService.Load(url, ffmpeg, size, thumbnail); }, thumbnail ? 2 : 7);
+		return GetArtCore(key, delegate { return CoverService.Load(url, ffmpeg, size, thumbnail); }, thumbnail ? 2 : 7, thumbnail);
 	}
 
 	/// <summary>Content hash of the embedded bytes so a retag/rescan invalidates the cached image
@@ -578,14 +580,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return null;
 		}
 		return GetArtCore(LocalArtKey(track, size, thumbnail),
-			delegate { return CoverService.LoadBytes(track.CoverBytes, size, thumbnail); }, thumbnail ? 2 : 7);
+			delegate { return CoverService.LoadBytes(track.CoverBytes, size, thumbnail); }, thumbnail ? 2 : 7, thumbnail);
 	}
 
-	private CoverArt GetArtCore(string key, Func<CoverArt> load, int maxParallel)
+	private CoverArt GetArtCore(string key, Func<CoverArt> load, int maxParallel, bool thumbnail)
 	{
 		lock (_lock)
 		{
-			if (_artResults.TryGetValue(key, out var value))
+			if (_artCache.TryGet(key, thumbnail, out var value))
 			{
 				return value;
 			}
@@ -603,7 +605,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					value = CoverArt.Empty;
 				}
-				_artResults[key] = value;
+				_artCache.Set(key, value, thumbnail);
 				_artTasks.Remove(key);
 				return value;
 			}
@@ -626,7 +628,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				lock (_lock)
 				{
 					_artRunning--;
-					_artResults[key] = coverArt;
+					_artCache.Set(key, coverArt, thumbnail);
 					_artTasks.Remove(key);
 					return coverArt;
 				}

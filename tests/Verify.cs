@@ -199,6 +199,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("sidecar cover threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            CheckCoverCache(asm);
             try { CheckPlaybackHistory(asm); }
             catch (Exception e) { Fail("history check threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
             CheckUiProtocolAndQueue(asm);
@@ -260,6 +261,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("final review check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             CheckRoomProtocol(asm);
+            CheckRoomAcceptConcurrency(asm);
             CheckHandoffProtocol(asm);
             CheckRoomStateMachine(asm);
             CheckRoomNickname(asm);
@@ -1790,12 +1792,13 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 raceKeyFields[i] = engineType.GetField(raceKeys[i], BindingFlags.Instance | BindingFlags.NonPublic);
             }
-            FieldInfo artResultsField = engineType.GetField("_artResults", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo artCacheField = engineType.GetField("_artCache", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo artCacheSet = artCacheField?.FieldType.GetMethod("Set", BindingFlags.Public | BindingFlags.Instance);
             FieldInfo queueField = engineType.GetField("_queueTracks", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo indexField = engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic);
             if (coverArtType == null || raceTrackType == null || updateCovers == null || localArtKey == null
-                || raceFollow == null || raceRootField == null || artResultsField == null || queueField == null
-                || indexField == null || raceKeyFields.Any(f => f == null))
+                || raceFollow == null || raceRootField == null || artCacheField == null || artCacheSet == null
+                || queueField == null || indexField == null || raceKeyFields.Any(f => f == null))
             {
                 Fail("Engine.UpdateCovers/LocalArtKey or its cover seams are missing");
             }
@@ -1816,8 +1819,10 @@ namespace Hd2Qd.HD2Music.Verify
                     coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
                     coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
                     // seed the art cache: UpdateCovers only writes and stamps a finished cover
-                    ((System.Collections.IDictionary)artResultsField.GetValue(racer))[
-                        (string)localArtKey.Invoke(null, new object[] { raceTrack, 160, false })] = art;
+                    artCacheSet.Invoke(artCacheField.GetValue(racer), new object[]
+                    {
+                        (string)localArtKey.Invoke(null, new object[] { raceTrack, 160, false }), art, false
+                    });
                     ((System.Collections.IList)queueField.GetValue(racer)).Add(raceTrack);
                     indexField.SetValue(racer, 0);
                     foreach (FieldInfo keyField in raceKeyFields)
@@ -10447,6 +10452,233 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("a window does not build: " + inner.GetType().Name + ": " + inner.Message);
             }
+        }
+
+        /// <summary>One validator instance serves two threads: the ntfy feed thread accepts
+        /// payloads on its own thread, and the room worker's fallback poll accepts them while
+        /// holding the room gate. A bare HashSet written from both corrupts its buckets (Add can
+        /// then spin forever, freezing the state file), and two threads can accept one nonce
+        /// twice. The replay set must be one locked object with a bounded size.</summary>
+        static void CheckRoomAcceptConcurrency(Assembly asm)
+        {
+            try { CheckRoomAcceptConcurrencyBody(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room accept concurrency threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+        }
+
+        static void CheckRoomAcceptConcurrencyBody(Assembly asm)
+        {
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            Type identityType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            MethodInfo make = packetType.GetMethod("Packet", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo accept = packetType.GetMethod("Accept", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo now = packetType.GetMethod("Now", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo seenField = packetType.GetField("_seen", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (make == null || accept == null || now == null || seenField == null)
+            {
+                Fail("the room validator surface (_seen, Accept, Packet, Now) is missing");
+                return;
+            }
+            Type seenType = seenField.FieldType;
+            if (seenType.IsGenericType && seenType.GetGenericTypeDefinition() == typeof(HashSet<>))
+            {
+                Fail("RoomPacket._seen is still a bare HashSet shared by the feed thread and the poll thread: concurrent writes corrupt it and can spin Add forever");
+                return;
+            }
+            MethodInfo tryAdd = seenType.GetMethod("TryAdd", BindingFlags.Public | BindingFlags.Instance,
+                null, new[] { typeof(string) }, null);
+            MethodInfo prune = seenType.GetMethod("Prune", BindingFlags.Public | BindingFlags.Instance,
+                null, new[] { typeof(long) }, null);
+            PropertyInfo seenCount = seenType.GetProperty("Count");
+            if (tryAdd == null || prune == null || seenCount == null)
+            {
+                Fail("the replay set has no TryAdd/Prune/Count seam, so it cannot be checked or bounded");
+                return;
+            }
+            // Sequential invariants first: one nonce is recorded once, and the set is bounded.
+            object seen = Activator.CreateInstance(seenType);
+            if (!(bool)tryAdd.Invoke(seen, new object[] { "0123456789abcdef01234567" })
+                || (bool)tryAdd.Invoke(seen, new object[] { "0123456789abcdef01234567" })
+                || (int)seenCount.GetValue(seen) != 1)
+            {
+                Fail("the replay set did not record a nonce exactly once");
+                return;
+            }
+            for (int i = 0; i < 5000; i++)
+            {
+                tryAdd.Invoke(seen, new object[] { i.ToString("x8", CultureInfo.InvariantCulture) });
+            }
+            prune.Invoke(seen, new object[] { 0L });
+            if ((int)seenCount.GetValue(seen) != 0)
+            {
+                Fail("Prune left " + seenCount.GetValue(seen) + " nonces: the replay set is not bounded");
+                return;
+            }
+
+            // Then the real shape of the bug: two threads, one validator, the same packets.
+            object host = Activator.CreateInstance(identityType, new object[] { true, null, null, null });
+            string invitation = (string)identityType.GetField("Invitation").GetValue(host);
+            object guest = Activator.CreateInstance(identityType, new object[] { false, invitation, null, null });
+            object validator = Activator.CreateInstance(packetType, new object[] { null });
+            const int perThread = 200;
+            var payloads = new string[perThread];
+            for (int i = 0; i < perThread; i++)
+            {
+                payloads[i] = (string)make.Invoke(null, new object[] { guest, "presence", "peer" + i, "guest", null });
+            }
+            long stamp = (long)now.Invoke(null, null);
+            var accepted = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+            var errors = new ConcurrentQueue<string>();
+            var start = new ManualResetEventSlim(false);
+            ThreadStart run = () =>
+            {
+                if (!start.Wait(10000))
+                {
+                    return;
+                }
+                foreach (string payload in payloads)
+                {
+                    try
+                    {
+                        object packet = accept.Invoke(validator, new object[] { payload, host, stamp });
+                        if (packet != null)
+                        {
+                            string nonce = (string)packetType.GetProperty("Nonce").GetValue(packet);
+                            accepted.AddOrUpdate(nonce, 1, (key, count) => count + 1);
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                        errors.Enqueue(cause.GetType().Name + ": " + cause.Message);
+                    }
+                }
+            };
+            var first = new Thread(run) { IsBackground = true };
+            var second = new Thread(run) { IsBackground = true };
+            first.Start();
+            second.Start();
+            start.Set();
+            bool finished = first.Join(20000) & second.Join(20000);
+            if (!finished)
+            {
+                Fail("two threads on one validator did not finish in 20 s: the replay set deadlocked");
+                return;
+            }
+            if (!errors.IsEmpty)
+            {
+                errors.TryDequeue(out string error);
+                Fail("concurrent Accept threw " + error);
+                return;
+            }
+            if (accepted.Count != perThread)
+            {
+                Fail("the replay set let " + accepted.Count + " of " + perThread + " packets through two threads");
+                return;
+            }
+            int doubled = accepted.Values.Count(count => count != 1);
+            if (doubled > 0)
+            {
+                Fail(doubled + " nonces were accepted more than once by the two threads");
+                return;
+            }
+            int size = (int)seenCount.GetValue(seenField.GetValue(validator));
+            if (size != perThread || size > 4096)
+            {
+                Fail("the replay set holds " + size + " nonces after " + perThread + " packets, not a bounded " + perThread);
+                return;
+            }
+            Pass("room accept: one locked replay set, each of 200 packets accepted once under two threads, size bounded");
+        }
+
+        /// <summary>Every decoded texture packet is ~900 KB and every preview ~40 KB, so a cache
+        /// that keeps each cover a long session has ever shown leaks hundreds of MB. Both kinds
+        /// must be capped and evict least-recently-used entries.</summary>
+        static void CheckCoverCache(Assembly asm)
+        {
+            try { CheckCoverCacheBody(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("cover cache threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+        }
+
+        static void CheckCoverCacheBody(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type coverType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type cacheType = asm.GetType("Hd2Qd.HD2Music.ArtCache");
+            if (cacheType == null)
+            {
+                Fail("decoded covers are still held in an unbounded Dictionary: every distinct cover keeps ~900 KB until the plugin restarts");
+                return;
+            }
+            FieldInfo wired = engineType.GetField("_artCache", priv);
+            if (wired == null || wired.FieldType != cacheType)
+            {
+                Fail("Engine does not route its decoded covers through the bounded ArtCache");
+                return;
+            }
+            MethodInfo set = cacheType.GetMethod("Set", BindingFlags.Public | BindingFlags.Instance, null,
+                new[] { typeof(string), coverType, typeof(bool) }, null);
+            MethodInfo tryGet = cacheType.GetMethod("TryGet", BindingFlags.Public | BindingFlags.Instance);
+            PropertyInfo count = cacheType.GetProperty("Count");
+            if (set == null || tryGet == null || count == null)
+            {
+                Fail("ArtCache.Set/TryGet/Count is missing");
+                return;
+            }
+            object cache = Activator.CreateInstance(cacheType);
+            Func<string, bool, object> get = (key, thumbnail) =>
+            {
+                object[] args = { key, thumbnail, null };
+                return (bool)tryGet.Invoke(cache, args) ? args[2] : null;
+            };
+            Func<int, string> full = i => "https://cover/" + i + "|160|f";
+            Func<int, string> thumb = i => "https://cover/" + i + "|40|t";
+            for (int i = 0; i < 20; i++)
+            {
+                set.Invoke(cache, new object[] { full(i), Activator.CreateInstance(coverType), false });
+            }
+            if ((int)count.GetValue(cache) != 8)
+            {
+                Fail("the full-size cover cache holds " + count.GetValue(cache) + " of 20 distinct covers, not the capped 8");
+                return;
+            }
+            if (get(full(19), false) == null || get(full(12), false) == null || get(full(11), false) != null)
+            {
+                Fail("the full-size cover cache did not keep exactly the newest 8 covers");
+                return;
+            }
+            for (int i = 0; i < 100; i++)
+            {
+                set.Invoke(cache, new object[] { thumb(i), Activator.CreateInstance(coverType), true });
+            }
+            if ((int)count.GetValue(cache) != 72)
+            {
+                Fail("the cover cache holds " + count.GetValue(cache) + " entries after 20 textures and 100 previews, not 8 + 64");
+                return;
+            }
+            if (get(thumb(99), true) == null || get(thumb(36), true) == null || get(thumb(35), true) != null)
+            {
+                Fail("the preview cache did not keep exactly the newest 64 covers");
+                return;
+            }
+            // Least-recently-used, not least-recently-inserted: reading the oldest texture makes
+            // it the newest, so the next insert must drop the entry after it.
+            get(full(12), false);
+            set.Invoke(cache, new object[] { full(20), Activator.CreateInstance(coverType), false });
+            if (get(full(12), false) == null || get(full(13), false) != null)
+            {
+                Fail("the full-size cover cache evicted by insertion order, not least-recently-used");
+                return;
+            }
+            Pass("cover cache: 8 textures and 64 previews, least-recently-used eviction keeps the newest");
         }
 
         static void Layout(FrameworkElement root)
