@@ -440,6 +440,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("login generation guard check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckLoginAcceptGuard(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("login accept guard check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             try { CheckCoverDecodeDeadline(asm); }
             catch (Exception e)
             {
@@ -13689,6 +13695,231 @@ namespace Hd2Qd.HD2Music.Verify
                 smsSeam.SetValue(null, null);
             }
             Pass("login callbacks from a superseded QR/SMS request cannot overwrite the newer request");
+        }
+
+        /// <summary>AcceptSession is the callback that really switches accounts and sets
+        /// _qrResult="success", which is exactly what makes LoginWindow start its close timer.
+        /// The previous check only drove QR scans and SMS sends; this drives the SubmitSms and
+        /// CookieLogin callbacks themselves, holding A's validation at a seam until B has logged in.
+        /// A stale callback may neither accept its session nor close the window over B's account.</summary>
+        static void CheckLoginAcceptGuard(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type accountType = asm.GetType("Hd2Qd.HD2Music.AccountInfo", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            FieldInfo rootField = engineType.GetField("Root", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo queueField = engineType.GetField("_queue", priv);
+            FieldInfo resultField = engineType.GetField("_qrResult", priv);
+            FieldInfo accountField = engineType.GetField("_account", priv);
+            FieldInfo stageField = engineType.GetField("_smsStage", priv);
+            FieldInfo apiField = engineType.GetField("Api", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo smsSeam = engineType.GetField("SmsSendSource", stat);
+            FieldInfo smsValidateSeam = engineType.GetField("SmsValidateSource", stat);
+            FieldInfo cookieSeam = engineType.GetField("CookieAccountSource", stat);
+            MethodInfo sendSms = engineType.GetMethod("SendSms", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo submitSms = engineType.GetMethod("SubmitSms", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo cookieLogin = engineType.GetMethod("CookieLogin", BindingFlags.Instance | BindingFlags.Public);
+            if (rootField == null || queueField == null || resultField == null || accountField == null
+                || stageField == null || apiField == null || smsSeam == null || smsValidateSeam == null || cookieSeam == null
+                || sendSms == null || submitSms == null || cookieLogin == null || accountType == null)
+            {
+                Fail("login accept guard: Root/_queue/SmsValidateSource/CookieAccountSource seam is missing");
+                return;
+            }
+            Func<string, string, object> account = (uid, nick) =>
+            {
+                object value = Activator.CreateInstance(accountType);
+                accountType.GetField("Uid").SetValue(value, uid);
+                accountType.GetField("Nickname").SetValue(value, nick);
+                return value;
+            };
+            Func<FieldInfo, object, string, bool> waitFor = (field, engine, wanted) =>
+            {
+                var watch = Stopwatch.StartNew();
+                while (watch.ElapsedMilliseconds < 15000)
+                {
+                    if (string.Equals(wanted, field.GetValue(engine) as string)) return true;
+                    Thread.Sleep(25);
+                }
+                return false;
+            };
+            Func<BlockingCollection<Action>, Action> take = queue =>
+            {
+                Action action;
+                var watch = Stopwatch.StartNew();
+                while (watch.ElapsedMilliseconds < 5000)
+                {
+                    if (queue.TryTake(out action)) return action;
+                    Thread.Sleep(10);
+                }
+                return null;
+            };
+            // Start() normally builds Api; engineOf only runs the constructor, so AcceptSession
+            // needs one injected before any login callback can publish a session.
+            Type clientType = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            Action<object> injectApi = target => apiField.SetValue(target, Activator.CreateInstance(clientType, new object[] { null }));
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-verify-accept-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            var gate = new ManualResetEventSlim(false);
+            var entered = new ManualResetEventSlim(false);
+            try
+            {
+                // SMS: A's validation is in flight; a resend to B must make A's later success inert.
+                object smsEngine = engineOf(asm);
+                rootField.SetValue(smsEngine, root);
+                injectApi(smsEngine);
+                var smsQueue = (BlockingCollection<Action>)queueField.GetValue(smsEngine);
+                smsSeam.SetValue(null, (Action<string, string>)((country, phone) => { }));
+                smsValidateSeam.SetValue(null, (Func<string, object>)(phone =>
+                {
+                    if (phone == "13800000000")
+                    {
+                        entered.Set();
+                        gate.Wait(15000);
+                    }
+                    return account("uid-" + phone, phone == "13800000000" ? "A-user" : "B-user");
+                }));
+                sendSms.Invoke(smsEngine, new object[] { "13800000000" });
+                Action firstSend = take(smsQueue);
+                if (firstSend == null)
+                {
+                    Fail("login accept guard: SendSms for A did not queue its callback");
+                    return;
+                }
+                firstSend();
+                if (!waitFor(stageField, smsEngine, "code"))
+                {
+                    Fail("login accept guard: the first SMS never reached the code stage (stage=" + stageField.GetValue(smsEngine) + ")");
+                    return;
+                }
+                submitSms.Invoke(smsEngine, new object[] { "123456" });
+                Action staleSubmit = take(smsQueue);
+                if (staleSubmit == null)
+                {
+                    Fail("login accept guard: SubmitSms for A did not queue its callback");
+                    return;
+                }
+                var staleThread = new Thread(() => { try { staleSubmit(); } catch { } }) { IsBackground = true };
+                staleThread.Start();
+                if (!entered.Wait(15000))
+                {
+                    Fail("login accept guard: the stale SMS validation never reached the seam");
+                    return;
+                }
+                sendSms.Invoke(smsEngine, new object[] { "13900000000" });
+                Action freshSend = take(smsQueue);
+                if (freshSend == null)
+                {
+                    Fail("login accept guard: SendSms for B did not queue its callback");
+                    return;
+                }
+                freshSend();
+                submitSms.Invoke(smsEngine, new object[] { "123456" });
+                Action freshSubmit = take(smsQueue);
+                if (freshSubmit == null)
+                {
+                    Fail("login accept guard: SubmitSms for B did not queue its callback");
+                    return;
+                }
+                freshSubmit();
+                if (!waitFor(accountField, smsEngine, "B-user"))
+                {
+                    Fail("login accept guard: the newer SMS login did not switch the account to B-user");
+                    return;
+                }
+                // B's own success legitimately sets _qrResult="success" and closes the window.
+                // Clear it so the only success left to observe is the one a stale callback writes.
+                resultField.SetValue(smsEngine, "");
+                gate.Set();
+                if (!staleThread.Join(20000))
+                {
+                    Fail("login accept guard: the stale SMS validation did not finish");
+                    return;
+                }
+                string smsResult = resultField.GetValue(smsEngine) as string;
+                string smsAccount = accountField.GetValue(smsEngine) as string;
+                if (smsResult == "success" || smsAccount != "B-user")
+                {
+                    Fail("a stale SMS callback set _qrResult=" + smsResult + " and logged in " + smsAccount + " instead of B-user");
+                    return;
+                }
+                Pass("stale SMS validation cannot accept A's session or close the login window");
+
+                // Cookie: the same race, with no generation token at all before the fix.
+                object cookieEngine = engineOf(asm);
+                rootField.SetValue(cookieEngine, root);
+                injectApi(cookieEngine);
+                var cookieQueue = (BlockingCollection<Action>)queueField.GetValue(cookieEngine);
+                var cookieGate = new ManualResetEventSlim(false);
+                var cookieEntered = new ManualResetEventSlim(false);
+                cookieSeam.SetValue(null, (Func<string, object>)(raw =>
+                {
+                    if (raw == "MUSIC_U=token-a")
+                    {
+                        cookieEntered.Set();
+                        cookieGate.Wait(15000);
+                    }
+                    return account(raw == "MUSIC_U=token-a" ? "uid-a" : "uid-b",
+                        raw == "MUSIC_U=token-a" ? "A-user" : "B-user");
+                }));
+                try
+                {
+                    cookieLogin.Invoke(cookieEngine, new object[] { "MUSIC_U=token-a" });
+                    Action staleCookie = take(cookieQueue);
+                    if (staleCookie == null)
+                    {
+                        Fail("login accept guard: CookieLogin for A did not queue its callback");
+                        return;
+                    }
+                    var staleCookieThread = new Thread(() => { try { staleCookie(); } catch { } }) { IsBackground = true };
+                    staleCookieThread.Start();
+                    if (!cookieEntered.Wait(15000))
+                    {
+                        Fail("login accept guard: the stale cookie validation never reached the seam");
+                        return;
+                    }
+                    cookieLogin.Invoke(cookieEngine, new object[] { "MUSIC_U=token-b" });
+                    Action freshCookie = take(cookieQueue);
+                    if (freshCookie == null)
+                    {
+                        Fail("login accept guard: CookieLogin for B did not queue its callback");
+                        return;
+                    }
+                    freshCookie();
+                    if (!waitFor(accountField, cookieEngine, "B-user"))
+                    {
+                        Fail("login accept guard: the newer cookie login did not switch the account to B-user");
+                        return;
+                    }
+                    resultField.SetValue(cookieEngine, "");
+                    cookieGate.Set();
+                    if (!staleCookieThread.Join(20000))
+                    {
+                        Fail("login accept guard: the stale cookie validation did not finish");
+                        return;
+                    }
+                    string cookieResult = resultField.GetValue(cookieEngine) as string;
+                    string cookieAccount = accountField.GetValue(cookieEngine) as string;
+                    if (cookieResult == "success" || cookieAccount != "B-user")
+                    {
+                        Fail("a stale cookie callback set _qrResult=" + cookieResult + " and logged in " + cookieAccount + " instead of B-user");
+                        return;
+                    }
+                    Pass("stale cookie validation cannot accept A's session or close the login window");
+                }
+                finally
+                {
+                    cookieGate.Set();
+                }
+            }
+            finally
+            {
+                gate.Set();
+                smsSeam.SetValue(null, null);
+                smsValidateSeam.SetValue(null, null);
+                cookieSeam.SetValue(null, null);
+            }
         }
 
         /// <summary>The ffmpeg fallback reads raw pixels synchronously. A corrupt image that

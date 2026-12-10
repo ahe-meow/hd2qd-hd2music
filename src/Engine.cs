@@ -133,6 +133,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	internal static Func<string, object> QrScanSource;
 	internal static Action<string, string> SmsSendSource;
 
+	// Offline seams for the account half of SMS/cookie login: phone / raw cookie -> AccountInfo.
+	// Verify holds an older callback here while a newer login finishes, so it can prove the older
+	// callback cannot accept its session, set _qrResult="success" and close the login window.
+	internal static Func<string, object> SmsValidateSource;
+	internal static Func<string, object> CookieAccountSource;
+
 	private readonly object _lock = new object();
 
 	private readonly BlockingCollection<Action> _queue = new BlockingCollection<Action>();
@@ -468,8 +474,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private PasswordCredentials _sms;
 
-	// Bumped by every SendSms. The send posted for phone A must not move phone B to "code".
-	private long _smsGeneration;
+	// Bumped by every SendSms and every CookieLogin. Both flows end in AcceptSession, which
+	// writes _qrResult="success" and switches accounts; a superseded callback must not do either.
+	private long _loginGeneration;
 
 	private DateTime _nextSms = DateTime.MinValue;
 
@@ -4736,32 +4743,58 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 		}
 		candidate.ReplaceCookies(dictionary);
+		long generation;
 		lock (_lock)
 		{
+			generation = ++_loginGeneration;
 			_cookieNotice = "正在验证 Cookie…";
 		}
 		Post(delegate
 		{
 			try
 			{
-				NeteaseClient neteaseClient = new NeteaseClient(candidate);
-				AccountInfo accountInfo = neteaseClient.Account();
-				if (string.IsNullOrEmpty(accountInfo.Uid))
+				AccountInfo accountInfo;
+				List<Playlist> lists = null;
+				if (CookieAccountSource != null)
+				{
+					accountInfo = CookieAccountSource(raw) as AccountInfo;
+				}
+				else
+				{
+					NeteaseClient neteaseClient = new NeteaseClient(candidate);
+					accountInfo = neteaseClient.Account();
+					if (!string.IsNullOrEmpty(accountInfo.Uid))
+					{
+						try
+						{
+							lists = neteaseClient.Playlists(accountInfo.Uid);
+						}
+						catch
+						{
+						}
+					}
+				}
+				if (accountInfo == null || string.IsNullOrEmpty(accountInfo.Uid))
 				{
 					throw new ApiException("account required");
 				}
-				List<Playlist> lists = null;
-				try
+				lock (_lock)
 				{
-					lists = neteaseClient.Playlists(accountInfo.Uid);
-				}
-				catch
-				{
+					// Checked again after the network work: a newer cookie/SMS login invalidates
+					// this callback, so neither its saved session nor its account may be published.
+					if (generation != _loginGeneration)
+					{
+						return;
+					}
 				}
 				candidate.Save();
 				AcceptSession(candidate, accountInfo, lists);
 				lock (_lock)
 				{
+					if (generation != _loginGeneration)
+					{
+						return;
+					}
 					_cookieNotice = "登录成功";
 				}
 			}
@@ -7336,7 +7369,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		long generation;
 		lock (_lock)
 		{
-			generation = ++_smsGeneration;
+			generation = ++_loginGeneration;
 			_sms = sms;
 			_smsStage = "sending";
 			_smsNotice = "正在发送验证码…";
@@ -7355,7 +7388,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				lock (_lock)
 				{
-					if (generation != _smsGeneration)
+					if (generation != _loginGeneration)
 					{
 						return;
 					}
@@ -7367,7 +7400,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _smsGeneration)
+					if (generation != _loginGeneration)
 					{
 						return;
 					}
@@ -7385,7 +7418,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			sms = _sms;
-			generation = _smsGeneration;
+			generation = _loginGeneration;
 			if (sms == null || _smsStage != "code")
 			{
 				_smsNotice = "请先发送短信验证码";
@@ -7404,33 +7437,54 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
-				if (generation != _smsGeneration)
+				if (generation != _loginGeneration)
 				{
 					return;
 				}
 			}
 			try
 			{
-				NeteaseClient neteaseClient = new NeteaseClient(sms.Session);
-				neteaseClient.ValidateSms(sms.Session, sms.Country, sms.Phone, value);
-				AccountInfo accountInfo = neteaseClient.Account();
-				if (string.IsNullOrEmpty(accountInfo.Uid))
+				AccountInfo accountInfo;
+				List<Playlist> lists = null;
+				if (SmsValidateSource != null)
+				{
+					accountInfo = SmsValidateSource(sms.Phone) as AccountInfo;
+				}
+				else
+				{
+					NeteaseClient neteaseClient = new NeteaseClient(sms.Session);
+					neteaseClient.ValidateSms(sms.Session, sms.Country, sms.Phone, value);
+					accountInfo = neteaseClient.Account();
+					if (!string.IsNullOrEmpty(accountInfo.Uid))
+					{
+						try
+						{
+							lists = neteaseClient.Playlists(accountInfo.Uid);
+						}
+						catch
+						{
+						}
+					}
+				}
+				if (accountInfo == null || string.IsNullOrEmpty(accountInfo.Uid))
 				{
 					throw new ApiException("无法读取账号信息");
 				}
-				List<Playlist> lists = null;
-				try
+				lock (_lock)
 				{
-					lists = neteaseClient.Playlists(accountInfo.Uid);
-				}
-				catch
-				{
+					// The check before validation is not enough: a resend to another phone bumps
+					// the generation while validation is in flight. Nothing after this point may
+					// publish the old session, switch accounts or set _qrResult="success".
+					if (generation != _loginGeneration)
+					{
+						return;
+					}
 				}
 				sms.Session.Save();
 				AcceptSession(sms.Session, accountInfo, lists);
 				lock (_lock)
 				{
-					if (generation != _smsGeneration)
+					if (generation != _loginGeneration)
 					{
 						return;
 					}
@@ -7443,7 +7497,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (generation != _smsGeneration)
+					if (generation != _loginGeneration)
 					{
 						return;
 					}
