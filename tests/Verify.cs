@@ -293,6 +293,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             CheckRoomProtocol(asm);
             CheckRoomAcceptConcurrency(asm);
+            CheckRoomLockOrder(asm);
             CheckHandoffProtocol(asm);
             CheckRoomStateMachine(asm);
             CheckRoomNickname(asm);
@@ -11146,6 +11147,18 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Prune left " + seenCount.GetValue(seen) + " nonces: the replay set is not bounded");
                 return;
             }
+            // A prune that also broke the set would be worse than the growth: the next nonce
+            // still has to be recorded once, and a replay of it still has to be refused.
+            for (int i = 0; i < 10; i++)
+            {
+                tryAdd.Invoke(seen, new object[] { "after" + i.ToString("x8", CultureInfo.InvariantCulture) });
+            }
+            if ((int)seenCount.GetValue(seen) != 10
+                || (bool)tryAdd.Invoke(seen, new object[] { "after00000001" }))
+            {
+                Fail("the replay set does not work again after Prune: " + seenCount.GetValue(seen) + " nonces recorded");
+                return;
+            }
 
             // Then the real shape of the bug: two threads, one validator, the same packets.
             object host = Activator.CreateInstance(identityType, new object[] { true, null, null, null });
@@ -11220,7 +11233,305 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("the replay set holds " + size + " nonces after " + perThread + " packets, not a bounded " + perThread);
                 return;
             }
+            // The bound is only real when something calls Prune: check the room tick does.
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string roomPath = Path.Combine(root, "src", "Room.cs");
+            if (!File.Exists(roomPath))
+            {
+                Fail("room accept: src/Room.cs not found, the replay set prune site cannot be checked");
+                return;
+            }
+            string stepBody = MethodBody(File.ReadAllText(roomPath), "void Step()");
+            if (stepBody == null || !stepBody.Contains(".Prune("))
+            {
+                Fail("RoomSession.Step never prunes the replay set: it grows without bound for the life of the room");
+                return;
+            }
             Pass("room accept: one locked replay set, each of 200 packets accepted once under two threads, size bounded");
+        }
+
+        /// <summary>The two locks are taken in opposite orders: the UI thread holds the engine
+        /// lock and then reaches for the room gate (Snapshot -> SnapshotRoom -> Publish), while
+        /// the room worker holds the room gate and then calls back into the engine
+        /// (_host.Queue/_host.Notice/_host.Cue/_host.Skip -> Engine._lock). One guest paging the
+        /// queue at the wrong moment froze both threads for good. Both halves are guarded: the
+        /// source may never nest the two locks in the worker order, and Snapshot() must return
+        /// while a thread holds the room gate and keeps calling back into the engine.</summary>
+        static void CheckRoomLockOrder(Assembly asm)
+        {
+            try { CheckRoomLockOrderBody(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room lock order threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+        }
+
+        static void CheckRoomLockOrderBody(Assembly asm)
+        {
+            // Every violation is reported instead of the first one: a broken pair fails both the
+            // source scan and the runtime probe, and seeing both is what says which half broke.
+            int bad = 0;
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string enginePath = Path.Combine(root, "src", "Engine.cs");
+            string roomPath = Path.Combine(root, "src", "Room.cs");
+            if (!File.Exists(enginePath) || !File.Exists(roomPath))
+            {
+                Fail("room lock order: src/Engine.cs or src/Room.cs not found");
+                return;
+            }
+            string engineSource = File.ReadAllText(enginePath);
+            string snapshotBody = MethodBody(engineSource, "public UiState Snapshot()");
+            if (snapshotBody == null)
+            {
+                Fail("room lock order: Engine.Snapshot() not found");
+                bad++;
+            }
+            int roomAt = snapshotBody == null ? -1 : snapshotBody.IndexOf("SnapshotRoom(", StringComparison.Ordinal);
+            if (snapshotBody != null && roomAt < 0)
+            {
+                Fail("room lock order: Snapshot() no longer builds the room view");
+                bad++;
+            }
+            if (roomAt >= 0)
+            {
+                foreach (int[] span in LockSpans(snapshotBody, "_lock"))
+                {
+                    if (roomAt > span[0] && roomAt < span[1])
+                    {
+                        Fail("Engine.Snapshot() still publishes the room under _lock: the UI thread takes the engine lock and then the room gate while the room worker takes them in the opposite order");
+                        bad++;
+                        break;
+                    }
+                }
+            }
+            string roomSource = File.ReadAllText(roomPath);
+            // Notice() runs under _gate at most call sites and UpdateVote() always does, so the
+            // engine lock must not be reached through either helper any more.
+            string noticeBody = MethodBody(roomSource, "void Notice(string text)");
+            if (noticeBody != null && noticeBody.Contains("_host.Notice("))
+            {
+                Fail("RoomSession.Notice still calls _host.Notice: every caller may hold _gate, so the engine lock is taken in the worker order");
+                bad++;
+            }
+            string voteBody = MethodBody(roomSource,
+                "void UpdateVote(string sender, string track, long epoch, bool confirm,");
+            if (voteBody != null && (voteBody.Contains("_host.Skip(") || voteBody.Contains("CurrentSong()")))
+            {
+                Fail("RoomSession.UpdateVote still asks the engine for the cue or skips it while holding _gate");
+                bad++;
+            }
+            List<int[]> gates = LockSpans(roomSource, "_gate");
+            foreach (string callback in new[] { "_host.Queue(", "_host.Cue(", "_host.Notice(", "_host.Skip(" })
+            {
+                int at = 0;
+                bool flagged = false;
+                while (!flagged && (at = roomSource.IndexOf(callback, at, StringComparison.Ordinal)) >= 0)
+                {
+                    foreach (int[] span in gates)
+                    {
+                        if (at > span[0] && at < span[1])
+                        {
+                            int line = 1 + roomSource.Take(at).Count(c => c == '\n');
+                            Fail("Room.cs:" + line + " calls " + callback.TrimEnd('(')
+                                + " while holding _gate: that host call takes the engine lock, the opposite order from Snapshot");
+                            bad++;
+                            flagged = true;
+                            break;
+                        }
+                    }
+                    at += callback.Length;
+                }
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo gateField = sessionType.GetField("_gate", priv);
+            MethodInfo notice = engineType.GetMethod("Notice", new[] { typeof(string) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            FieldInfo sessionField = engineType.GetField("_session", priv);
+            if (gateField == null || notice == null || snapshot == null || sessionField == null)
+            {
+                Fail("room lock order: no Engine.Notice/Snapshot or RoomSession._gate to drive");
+                return;
+            }
+            object engine = engineOf(asm);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-lockorder-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            engineType.GetField("Root").SetValue(engine, temp);
+            object session = sessionField.GetValue(engine);
+            object gate = gateField.GetValue(session);
+            object state = null;
+            Exception error = null;
+            var stop = new ManualResetEventSlim(false);
+            var done = new ManualResetEventSlim(false);
+            var inGate = new ManualResetEventSlim(false);
+            var worker = new Thread(() =>
+            {
+                try
+                {
+                    while (!stop.IsSet)
+                    {
+                        lock (gate)
+                        {
+                            // The worker half of the pair: hold the room gate long enough for
+                            // Snapshot to arrive, then ask the engine while still holding it.
+                            inGate.Set();
+                            Thread.Sleep(150);
+                            notice.Invoke(engine, new object[] { "lock order" });
+                        }
+                        Thread.Sleep(1);
+                    }
+                }
+                catch (Exception e)
+                {
+                    error = e;
+                }
+            })
+            { IsBackground = true, Name = "verify-room-gate" };
+            var ui = new Thread(() =>
+            {
+                try { state = snapshot.Invoke(engine, null); }
+                catch (Exception e) { error = e; }
+                finally { done.Set(); }
+            })
+            { IsBackground = true, Name = "verify-room-snapshot" };
+            worker.Start();
+            inGate.Wait(5000);
+            ui.Start();
+            bool returned = done.Wait(10000);
+            stop.Set();
+            if (!returned)
+            {
+                Fail("Engine.Snapshot() did not return in 10 s while the room worker held the room gate and called back into the engine: the engine lock and the room gate are still taken in opposite orders");
+                return;
+            }
+            if (error != null)
+            {
+                Exception cause = error is TargetInvocationException tie ? tie.InnerException : error;
+                Fail("room lock order probe threw " + cause.GetType().FullName + ": " + cause.Message);
+                return;
+            }
+            if (state == null)
+            {
+                Fail("room lock order probe: Snapshot() returned nothing");
+                return;
+            }
+            if (bad == 0)
+            {
+                Pass("room lock order: Snapshot never publishes under _lock and the room worker never calls back into the engine under _gate");
+            }
+
+            // SnapshotRoom now runs after the engine lock, and while locked out the helper's
+            // room is mirrored into obj.Room inside it. The plugin's own session is empty
+            // there, so running SnapshotRoom anyway would overwrite the mirror with nothing.
+            // MirrorRoom reads Util.Root (the real state dir), so the file is saved/restored.
+            string mirrorState = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HD2Phone", "ncm_state.txt");
+            bool hadMirror = File.Exists(mirrorState);
+            byte[] savedMirror = hadMirror ? File.ReadAllBytes(mirrorState) : null;
+            object mirrorEngine = engineOf(asm);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(mirrorState));
+                File.WriteAllText(mirrorState,
+                    "time=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + "\nroom_role=host\nroom_notice=镜像\nroom_member=host\t1\t\n");
+                engineType.GetField("_lockedOut", priv).SetValue(mirrorEngine, true);
+                object mirrored = snapshot.Invoke(mirrorEngine, null);
+                object room = mirrored.GetType().GetField("Room").GetValue(mirrored);
+                string role = (string)room.GetType().GetField("Role").GetValue(room);
+                if (role != "host")
+                {
+                    Fail("a locked-out Snapshot dropped the helper's mirrored room (role=" + role + ")");
+                }
+                else
+                {
+                    Pass("locked-out Snapshot keeps the helper's mirrored room");
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (hadMirror)
+                    {
+                        File.WriteAllBytes(mirrorState, savedMirror);
+                    }
+                    else
+                    {
+                        File.Delete(mirrorState);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        /// <summary>Offsets of every <c>lock (token)</c> body in a piece of source, by brace
+        /// matching that skips strings and comments. Both halves are the body's own braces.</summary>
+        static List<int[]> LockSpans(string source, string token)
+        {
+            var spans = new List<int[]>();
+            string needle = "lock (" + token + ")";
+            int at = 0;
+            while ((at = source.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
+            {
+                int open = source.IndexOf('{', at + needle.Length);
+                if (open < 0)
+                {
+                    break;
+                }
+                int end = BraceEnd(source, open);
+                if (end < 0)
+                {
+                    break;
+                }
+                spans.Add(new[] { open, end });
+                at = open;
+            }
+            return spans;
+        }
+
+        /// <summary>Index of the brace that closes <paramref name="open"/>, or -1. Strings,
+        /// characters and comments are skipped so a brace in a literal cannot shift the depth.</summary>
+        static int BraceEnd(string source, int open)
+        {
+            int depth = 0;
+            bool text = false, character = false, line = false, block = false;
+            for (int i = open; i < source.Length; i++)
+            {
+                char c = source[i];
+                char next = i + 1 < source.Length ? source[i + 1] : '\0';
+                if (line) { if (c == '\n') line = false; continue; }
+                if (block) { if (c == '*' && next == '/') { block = false; i++; } continue; }
+                if (text) { if (c == '\\') i++; else if (c == '"') text = false; continue; }
+                if (character) { if (c == '\\') i++; else if (c == '\'') character = false; continue; }
+                if (c == '/' && next == '/') { line = true; i++; continue; }
+                if (c == '/' && next == '*') { block = true; i++; continue; }
+                if (c == '"') { text = true; continue; }
+                if (c == '\'') { character = true; continue; }
+                if (c == '{') depth++;
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+            return -1;
         }
 
         /// <summary>Every decoded texture packet is ~900 KB and every preview ~40 KB, so a cache

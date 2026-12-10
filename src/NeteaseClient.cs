@@ -662,30 +662,6 @@ public sealed class NeteaseClient
 		return page;
 	}
 
-	/// <summary>Pages until the filtered title shows up: the game filters only what it was handed,
-	/// so a keyword that matches nothing on the first page would otherwise look like an empty show.
-	/// Three pages is the ceiling — past that the listener is better served by a narrower word.</summary>
-	public BrowsePage<Track> SearchProgramPages(string identifier, Dictionary<string, string> cookies, int offset, string keyword)
-	{
-		string terms = (keyword ?? "").Trim().ToLowerInvariant();
-		BrowsePage<Track> page = new BrowsePage<Track> { Offset = offset };
-		for (int attempt = 0; attempt < 3; attempt++)
-		{
-			int before = page.Offset;
-			BrowsePage<Track> chunk = RadioPrograms(identifier, cookies, before);
-			page.Rows.AddRange(chunk.Rows);
-			page.Offset = chunk.Offset;
-			bool hit = terms.Length == 0 || chunk.Rows.Any(t => (t.Title ?? "").ToLowerInvariant().Contains(terms));
-			if (!chunk.More || chunk.Offset <= before || hit)
-			{
-				page.More = chunk.More && chunk.Offset > before;
-				return page;
-			}
-		}
-		page.More = false;
-		return page;
-	}
-
 	public string Stream(string song, string level = "standard", Session session = null)
 	{
 		long result;

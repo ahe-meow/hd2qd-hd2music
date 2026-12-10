@@ -227,6 +227,10 @@ internal sealed class RoomSession : IDisposable
 	RoomPacket _checks;
 	RoomFeed _feed;
 	string _notice = "";
+	// Callbacks into the engine are queued here and published by Run(): they take the engine
+	// lock, and taking it under _gate inverted the order Snapshot uses.
+	string _hostNotice;
+	bool _skipPending;
 	string _name = "";
 	string _title = "";
 	string _chatDraft = "";
@@ -368,7 +372,9 @@ internal sealed class RoomSession : IDisposable
 		_id?.Dispose();
 	}
 
-	/// <summary>Copy into the snapshot the UI reads. Called under the engine's lock.</summary>
+	/// <summary>Copy into the snapshot the UI reads. Called with the engine lock released: the
+	/// worker holds this gate and then asks the engine for its queue, so taking the two in the
+	/// other order deadlocks.</summary>
 	public void Publish(RoomView view)
 	{
 		lock (_gate)
@@ -491,6 +497,7 @@ internal sealed class RoomSession : IDisposable
 			{
 				DrainCommands();
 				Step();
+				FlushHost();
 			}
 			catch (Exception e)
 			{
@@ -648,14 +655,18 @@ internal sealed class RoomSession : IDisposable
 			}
 			break;
 		case "confirm_skip":
+		{
+			// Read the ballot outside the gate: as a host it asks the engine for its cue.
+			CurrentBallot(out string ballot, out long serial);
 			lock (_gate)
 			{
 				if (_id != null && _id.Host)
 				{
-					UpdateVote(null, null, 0L, true);
+					UpdateVote(null, null, 0L, true, ballot, serial);
 				}
 			}
 			break;
+		}
 		case "vote":
 			Vote();
 			break;
@@ -750,11 +761,37 @@ internal sealed class RoomSession : IDisposable
 
 	void Notice(string text)
 	{
+		// Engine.Notice takes the engine lock. Calling it here, while the caller may hold _gate,
+		// is the opposite order from Snapshot (engine lock, then room gate) and froze both
+		// threads. The text is queued and Run() publishes it once the gate is released.
 		lock (_gate)
 		{
 			_notice = text;
+			_hostNotice = text;
 		}
-		_host.Notice(text);
+	}
+
+	/// <summary>Publishes the callbacks that take the engine lock. Called by the worker between
+	/// turns, never under _gate: a notice is one loop (120 ms) late, which no listener can see.</summary>
+	void FlushHost()
+	{
+		string notice;
+		bool skip;
+		lock (_gate)
+		{
+			notice = _hostNotice;
+			_hostNotice = null;
+			skip = _skipPending;
+			_skipPending = false;
+		}
+		if (!string.IsNullOrEmpty(notice))
+		{
+			_host.Notice(notice);
+		}
+		if (skip)
+		{
+			_host.Skip();
+		}
 	}
 
 	static string Decode(string argument)
@@ -965,6 +1002,10 @@ internal sealed class RoomSession : IDisposable
 		string withdrawPayload = null;
 		string withdrawInvitation = null;
 		RoomFeed feed;
+		// Both of these take the engine lock: the handoff queue and the current cue. Ask before
+		// _gate is taken, never under it — Snapshot takes the engine lock first.
+		RoomQueuePage handoff = notify ? _host.Queue(1, RoomPacket.HandoffQueueLimit) : null;
+		string song = CurrentSong();
 		lock (_gate)
 		{
 			id = _id;
@@ -972,7 +1013,7 @@ internal sealed class RoomSession : IDisposable
 			_feed = null;
 			if (id != null && id.Host && notify)
 			{
-				Dictionary<string, object> payload = HandoffPayload(id);
+				Dictionary<string, object> payload = HandoffPayload(id, handoff);
 				departure = payload != null
 					? RoomPacket.Packet(id, "handoff", _name, "host", payload)
 					: RoomPacket.Packet(id, "leave", _name, "host");
@@ -986,7 +1027,7 @@ internal sealed class RoomSession : IDisposable
 			if (id != null && id.Host && _listed)
 			{
 				withdrawInvitation = id.Invitation;
-				withdrawPayload = RoomListing.Build(id, false, _name, LobbyMembers(_members.Count), CurrentSong(), _title);
+				withdrawPayload = RoomListing.Build(id, false, _name, LobbyMembers(_members.Count), song, _title);
 			}
 			_id = null;
 		}
@@ -1025,7 +1066,9 @@ internal sealed class RoomSession : IDisposable
 		}
 	}
 
-	Dictionary<string, object> HandoffPayload(RoomIdentity id)
+	/// <summary>Built under _gate, so the engine queue page it needs is fetched by the caller:
+	/// _host.Queue takes the engine lock and must never run inside the room gate.</summary>
+	Dictionary<string, object> HandoffPayload(RoomIdentity id, RoomQueuePage page)
 	{
 		long now = Wall();
 		KeyValuePair<string, RoomCue>? best = null;
@@ -1048,7 +1091,6 @@ internal sealed class RoomSession : IDisposable
 		}
 		RoomCue cue = _lastPlay;
 		string song = cue == null ? "" : cue.Song;
-		RoomQueuePage page = _host.Queue(1, RoomPacket.HandoffQueueLimit);
 		List<string> tracks = page == null ? new List<string>() : page.Rows.ToList();
 		if (song.Length > 0 && !tracks.Contains(song))
 		{
@@ -1197,6 +1239,8 @@ internal sealed class RoomSession : IDisposable
 		RoomIdentity id;
 		string payload = null;
 		long now = Mono();
+		// The listing carries the current song, which a host reads from the engine cue.
+		string song = CurrentSong();
 		lock (_gate)
 		{
 			id = _id;
@@ -1207,7 +1251,7 @@ internal sealed class RoomSession : IDisposable
 			_listed = visible;
 			if (!visible)
 			{
-				payload = RoomListing.Build(id, false, _name, LobbyMembers(_members.Count), CurrentSong(), _title);
+				payload = RoomListing.Build(id, false, _name, LobbyMembers(_members.Count), song, _title);
 			}
 			else
 			{
@@ -1307,17 +1351,18 @@ internal sealed class RoomSession : IDisposable
 
 	void Vote()
 	{
+		// The ballot is read before the gate: as a host it comes from the engine cue, which
+		// takes the engine lock, and Snapshot takes that lock before the room gate.
+		CurrentBallot(out string track, out long epoch);
 		lock (_gate)
 		{
 			if (_id == null)
 			{
 				return;
 			}
-			string track = CurrentSong();
-			long epoch = CurrentEpoch();
 			if (_id.Host)
 			{
-				UpdateVote(_id.Sender, track, epoch, false);
+				UpdateVote(_id.Sender, track, epoch, false, track, epoch);
 				return;
 			}
 			if (!_voted && _voteRemote != null && _voteRemote.Song == track
@@ -1332,10 +1377,11 @@ internal sealed class RoomSession : IDisposable
 		}
 	}
 
-	void UpdateVote(string sender, string track, long epoch, bool confirm)
+	/// <summary>Never asks the engine for anything, so it is safe under _gate: the ballot and its
+	/// epoch arrive from the caller, which read them outside the gate, and the skip is queued for
+	/// FlushHost instead of taking the engine lock here.</summary>
+	void UpdateVote(string sender, string track, long epoch, bool confirm, string ballot, long serial)
 	{
-		string ballot = CurrentSong();
-		long serial = _current == null ? 0L : _current.Epoch;
 		if (ballot.Length == 0 || serial < 0L)
 		{
 			_voteSent = null;
@@ -1369,7 +1415,7 @@ internal sealed class RoomSession : IDisposable
 		{
 			_votes.Clear();
 			Notice("跳歌投票通过");
-			_host.Skip();
+			_skipPending = true;
 			return;
 		}
 		var status = new RoomCue
@@ -1397,24 +1443,25 @@ internal sealed class RoomSession : IDisposable
 		return page != null && page.Total > 1;
 	}
 
-	string CurrentSong()
-	{
-		if (_id == null || !_id.Host)
-		{
-			return _current == null ? "" : _current.Song;
-		}
-		RoomCue cue = _host.Cue();
-		return cue == null || !cue.Ready ? "" : cue.Song;
-	}
-
-	long CurrentEpoch()
+	/// <summary>The song and epoch a vote or a listing is about. A host reads them from the
+	/// engine cue, which takes the engine lock, so every caller runs this outside _gate.</summary>
+	void CurrentBallot(out string song, out long epoch)
 	{
 		if (_id != null && _id.Host)
 		{
 			RoomCue cue = _host.Cue();
-			return cue == null ? 0L : cue.Epoch;
+			song = cue == null || !cue.Ready ? "" : cue.Song;
+			epoch = cue == null ? 0L : cue.Epoch;
+			return;
 		}
-		return _current == null ? 0L : _current.Epoch;
+		song = _current == null ? "" : _current.Song;
+		epoch = _current == null ? 0L : _current.Epoch;
+	}
+
+	string CurrentSong()
+	{
+		CurrentBallot(out string song, out _);
+		return song;
 	}
 
 	string Enqueue(string kind, Dictionary<string, object> details)
@@ -1566,6 +1613,10 @@ internal sealed class RoomSession : IDisposable
 	{
 		long mono = Mono();
 		long wall = Wall();
+		// The replay set is bounded only if the tick prunes it; nothing else does. It runs
+		// outside _gate so the nonce lock is never nested inside the room gate, and before the
+		// early return below so a room that was just left cannot leave a full set behind.
+		_checks?.Prune(wall);
 		RoomIdentity id;
 		lock (_gate)
 		{
@@ -1980,7 +2031,8 @@ internal sealed class RoomSession : IDisposable
 			}
 			else if (kind == "skip_vote")
 			{
-				UpdateVote(sender, packet.Text("song"), packet.Num("epoch"), false);
+				CurrentBallot(out string ballot, out long serial);
+				UpdateVote(sender, packet.Text("song"), packet.Num("epoch"), false, ballot, serial);
 			}
 			return;
 		}
@@ -2157,6 +2209,9 @@ internal sealed class RoomSession : IDisposable
 	void StepPages(RoomIdentity id, long mono, long wall)
 	{
 		string payload = null;
+		RoomCue reply;
+		int first;
+		string name;
 		lock (_gate)
 		{
 			if (_id != id)
@@ -2172,31 +2227,46 @@ internal sealed class RoomSession : IDisposable
 			{
 				return;
 			}
-			if (_pageReply != null)
+			reply = _pageReply;
+			first = _pageFirst;
+			name = _name;
+			// Consumed here so a second turn cannot answer the same request twice.
+			_pageReply = null;
+			if (reply == null)
 			{
-				RoomCue reply = _pageReply;
-				RoomQueuePage page = _host.Queue(_pageFirst, QueueLimit);
-				if (page != null && page.Song == reply.Song && page.First == _pageFirst)
+				if (!id.Host && _pageRequest != null && !_pageSent && _current != null)
 				{
-					payload = RoomPacket.Packet(id, "queue_page", _name, "host", new Dictionary<string, object>
+					payload = RoomPacket.Packet(id, "queue_get", name, "guest", new Dictionary<string, object>
 					{
-						{ "recipient", reply.Sender }, { "song", page.Song }, { "first", page.First },
-						{ "total", page.Total }, { "order", page.Order }, { "rows", page.Rows.ToArray() }
+						{ "song", _current.Song }, { "first", _pageRequest.Value.Value }
 					});
+					_pageSent = true;
 				}
-				_pageReply = null;
-			}
-			else if (!id.Host && _pageRequest != null && !_pageSent && _current != null)
-			{
-				payload = RoomPacket.Packet(id, "queue_get", _name, "guest", new Dictionary<string, object>
+				if (payload != null)
 				{
-					{ "song", _current.Song }, { "first", _pageRequest.Value.Value }
+					_pageAt = mono + 6000L;
+				}
+			}
+		}
+		if (reply != null)
+		{
+			// _host.Queue takes the engine lock, so it runs here rather than under _gate: the
+			// worker and Snapshot must never take the two locks in opposite orders.
+			RoomQueuePage page = _host.Queue(first, QueueLimit);
+			if (page != null && page.Song == reply.Song && page.First == first)
+			{
+				payload = RoomPacket.Packet(id, "queue_page", name, "host", new Dictionary<string, object>
+				{
+					{ "recipient", reply.Sender }, { "song", page.Song }, { "first", page.First },
+					{ "total", page.Total }, { "order", page.Order }, { "rows", page.Rows.ToArray() }
 				});
-				_pageSent = true;
 			}
 			if (payload != null)
 			{
-				_pageAt = mono + 6000L;
+				lock (_gate)
+				{
+					_pageAt = mono + 6000L;
+				}
 			}
 		}
 		if (payload == null)
@@ -2324,7 +2394,8 @@ internal sealed class RoomSession : IDisposable
 		}
 		if (host)
 		{
-			UpdateVote(null, null, 0L, false);
+			CurrentBallot(out string ballot, out long serial);
+			UpdateVote(null, null, 0L, false, ballot, serial);
 			string settings = _requests + ":" + _review + ":" + _voting;
 			if (_settingsSent != settings && Enqueue("settings", new Dictionary<string, object>
 			{

@@ -4005,8 +4005,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 			}
 		}
+		// Both are declared outside the lock so SnapshotRoom can run after it: see the comment
+		// at the assignment below.
+		UiState obj;
+		bool lockedOut;
 		lock (_lock)
 		{
+			// SnapshotRoom runs after this lock is released and still needs to know whether the
+			// helper owns playback, so the flag is copied out while it is cheap to read.
+			lockedOut = _lockedOut;
 			double num = ((Player != null) ? Player.Status.Pos : 0.0);
 			double num2 = ((Player != null) ? Player.Status.Dur : 0.0);
 			Track track = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index] : null);
@@ -4014,7 +4021,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				num2 = track.Duration;
 			}
-			UiState obj = new UiState
+			obj = new UiState
 			{
 				Account = _account,
 				Notice = _notice,
@@ -4084,7 +4091,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				SearchResults = new List<Track>(_searchResults),
 				Radios = new List<RadioChannel>(_radios),
 				PodcastTracks = new List<Track>(_podcastTracks),
-				Room = SnapshotRoom(),
 				Source = string.IsNullOrEmpty(_currentListId) ? "" : _currentListId,
 				LocalNotice = _localNotice
 			};
@@ -4151,12 +4157,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						? (SmtcErrors.Unsupported(follow.Error) ? "系统不支持 SMTC" : "无法读取 SMTC 会话")
 						: "未检测到正在播放的外部播放器");
 			}
-			if (_lockedOut)
+			if (lockedOut)
 			{
 				MirrorHelper(obj);
 			}
-			return obj;
 		}
+		// The room view is published into the room gate, and the room worker holds that gate
+		// while it calls back into the engine (Queue/Cue/Notice). Taking the two in that order
+		// here — engine lock, then room gate — deadlocked the UI thread against the worker and
+		// froze the window. SnapshotRoom only needs _lockedOut, so it runs after the lock.
+		// While locked out MirrorHelper has just mirrored the helper's room into obj.Room; the
+		// plugin's own session is empty there, so it must not overwrite the mirror.
+		if (!lockedOut)
+		{
+			obj.Room = SnapshotRoom(lockedOut);
+		}
+		return obj;
 	}
 
 	private void LyricLines(double position, out string previous, out string current, out string next, out string prefix, out int index, out string translation)

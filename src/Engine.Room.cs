@@ -92,9 +92,11 @@ public sealed partial class Engine
 		Util.Log("room nickname -> " + display);
 	}
 
-	RoomView SnapshotRoom()
+	/// <summary>Called with the engine lock released: Publish takes the room gate, and the room
+	/// worker takes that gate and then the engine lock, so the opposite order here would deadlock.</summary>
+	RoomView SnapshotRoom(bool lockedOut)
 	{
-		if (_lockedOut)
+		if (lockedOut)
 		{
 			return _room.Copy();
 		}
