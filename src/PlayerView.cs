@@ -1331,6 +1331,11 @@ namespace Hd2Qd.HD2Music
                 duration = 0.0;
             }
             _smtcProgress.IsEnabled = state.SmtcCanSeek && duration > 0.0;
+            // The Range style has no disabled trigger and keeps Cursor=Hand, so a dead slider
+            // would still look and feel live; paint the shared 0.4 disabled opacity and drop
+            // the hand cursor here instead.
+            _smtcProgress.Opacity = _smtcProgress.IsEnabled ? 1.0 : 0.4;
+            _smtcProgress.Cursor = _smtcProgress.IsEnabled ? Cursors.Hand : Cursors.Arrow;
             _smtcTotal.Text = duration > 0.0 ? Util.FormatTime(duration) : "--:--";
             // A drag owns the thumb until the button is released; a refresh that wrote the last
             // polled position back would make the slider fight the pointer.

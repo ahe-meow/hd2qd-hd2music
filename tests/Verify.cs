@@ -1699,6 +1699,15 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("the external timeline is not drawn: total=" + total.Text + " value=" + progress.Value);
                 return;
             }
+            // The Range style has no disabled trigger, so the overlay itself must paint the
+            // dead state; a seekable slider stays at full ink and keeps the hand cursor.
+            if (!progress.IsEnabled || progress.Opacity != 1.0
+                || progress.Cursor != System.Windows.Input.Cursors.Hand)
+            {
+                Fail("the seekable slider is not painted as active: enabled=" + progress.IsEnabled
+                    + " opacity=" + progress.Opacity + " cursor=" + progress.Cursor);
+                return;
+            }
             Type iconType = asm.GetType("Hd2Qd.HD2Music.Icon", true);
             var pauseIcon = (Geometry)iconType.GetField("Pause", BindingFlags.Static | BindingFlags.Public).GetValue(null);
             var playGlyph = (Geometry)iconType.GetField("Play", BindingFlags.Static | BindingFlags.Public).GetValue(null);
@@ -1797,9 +1806,11 @@ namespace Hd2Qd.HD2Music.Verify
             set(noSeek, "SmtcDuration", 236.0);
             set(noSeek, "SmtcPosition", 30.0);
             refresh.Invoke(view, new object[] { noSeek });
-            if (progress.IsEnabled)
+            if (progress.IsEnabled || progress.Opacity != 0.4
+                || progress.Cursor != System.Windows.Input.Cursors.Arrow)
             {
-                Fail("the slider is enabled although the session cannot seek");
+                Fail("the disabled slider still looks interactive: enabled=" + progress.IsEnabled
+                    + " opacity=" + progress.Opacity + " cursor=" + progress.Cursor);
                 return;
             }
             object noDuration = Activator.CreateInstance(stateType);
@@ -1807,10 +1818,11 @@ namespace Hd2Qd.HD2Music.Verify
             set(noDuration, "SmtcCanSeek", true);
             set(noDuration, "SmtcDuration", 0.0);
             refresh.Invoke(view, new object[] { noDuration });
-            if (progress.IsEnabled || !Same(total.Text, "--:--"))
+            if (progress.IsEnabled || progress.Opacity != 0.4 || !Same(total.Text, "--:--"))
             {
-                Fail("a seekable session without a duration enables the slider or invents a total: "
-                    + progress.IsEnabled + " " + total.Text);
+                Fail("a seekable session without a duration enables the slider, invents a total"
+                    + " or does not grey it: " + progress.IsEnabled + " " + progress.Opacity
+                    + " " + total.Text);
                 return;
             }
 
