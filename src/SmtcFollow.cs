@@ -589,6 +589,11 @@ internal sealed class SmtcSession
 	/// "next" and "seek"; production reads playback.Controls instead.</summary>
 	internal static Func<string, bool> ControlProbe;
 
+	/// <summary>Verify seam: a transport command without WinRT. When set, Run answers its value
+	/// instead of touching the session, so the engine's follow/lock gate is observable even
+	/// though a real session only exists after a poll.</summary>
+	internal static Func<string, bool> CommandProbe;
+
 	/// <summary>Verify seam: an offline thumbnail source returns the same bytes WinRT would.
 	/// Production always reads GlobalSystemMediaTransportControlsSessionMediaProperties.Thumbnail.</summary>
 	internal static Func<object, byte[]> ThumbnailSource;
@@ -728,27 +733,34 @@ internal sealed class SmtcSession
 	/// the click, and nothing here throws.</summary>
 	public bool Toggle()
 	{
-		return Run(session => session.TryTogglePlayPauseAsync().AsTask());
+		return Run("toggle", session => session.TryTogglePlayPauseAsync().AsTask());
 	}
 
 	public bool Previous()
 	{
-		return Run(session => session.TrySkipPreviousAsync().AsTask());
+		return Run("previous", session => session.TrySkipPreviousAsync().AsTask());
 	}
 
 	public bool Next()
 	{
-		return Run(session => session.TrySkipNextAsync().AsTask());
+		return Run("next", session => session.TrySkipNextAsync().AsTask());
 	}
 
 	public bool Seek(double seconds)
 	{
 		long ticks = (long)(Math.Max(0.0, seconds) * TimeSpan.TicksPerSecond);
-		return Run(session => session.TryChangePlaybackPositionAsync(ticks).AsTask());
+		return Run("seek", session => session.TryChangePlaybackPositionAsync(ticks).AsTask());
 	}
 
-	bool Run(Func<GlobalSystemMediaTransportControlsSession, System.Threading.Tasks.Task<bool>> command)
+	bool Run(string name, Func<GlobalSystemMediaTransportControlsSession, System.Threading.Tasks.Task<bool>> command)
 	{
+		// the probe answers before the session check: with a session installed by Verify, the
+		// command must succeed only through the engine's follow/lock gate, not by accident
+		Func<string, bool> probe = CommandProbe;
+		if (probe != null)
+		{
+			return probe(name);
+		}
 		GlobalSystemMediaTransportControlsSession session;
 		lock (_gate)
 		{

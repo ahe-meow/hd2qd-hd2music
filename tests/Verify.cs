@@ -2458,28 +2458,49 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             object engine = engineOf(asm);
-            bool offOk = !(bool)toggle.Invoke(engine, null) && !(bool)previous.Invoke(engine, null)
-                && !(bool)next.Invoke(engine, null) && !(bool)seek.Invoke(engine, new object[] { 12.0 });
             FieldInfo followFlag = engineType.GetField("_smtcFollow", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo lockedFlag = engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (followFlag == null || lockedFlag == null)
+            FieldInfo sessionField = engineType.GetField("_smtc", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo commandProbe = sessionType.GetField("CommandProbe", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (followFlag == null || lockedFlag == null || sessionField == null || commandProbe == null)
             {
-                Fail("Engine._smtcFollow/_lockedOut is missing");
+                Fail("Engine._smtc/_smtcFollow/_lockedOut or SmtcSession.CommandProbe is missing");
                 return;
             }
-            followFlag.SetValue(engine, true);
-            bool noSessionOk = !(bool)toggle.Invoke(engine, null)
-                && !(bool)seek.Invoke(engine, new object[] { 12.0 });
-            lockedFlag.SetValue(engine, true);
-            bool lockedOk = !(bool)toggle.Invoke(engine, null)
-                && !(bool)seek.Invoke(engine, new object[] { 12.0 });
-            followFlag.SetValue(engine, false);
-            lockedFlag.SetValue(engine, false);
-            if (!offOk || !noSessionOk || !lockedOk)
+            // A null session answers false for the wrong reason: every case below would stay
+            // false with the follow/lock gate deleted. Install a session and let the probe
+            // answer the command, so follow-on is observable and only the gate can stop it.
+            commandProbe.SetValue(null, (Func<string, bool>)(key => true));
+            try
             {
-                Fail("Engine SMTC commands answered while they could not act: off=" + offOk
-                    + " noSession=" + noSessionOk + " locked=" + lockedOk);
-                return;
+                followFlag.SetValue(engine, false);
+                sessionField.SetValue(engine, Activator.CreateInstance(sessionType));
+                bool offOk = !(bool)toggle.Invoke(engine, null) && !(bool)previous.Invoke(engine, null)
+                    && !(bool)next.Invoke(engine, null) && !(bool)seek.Invoke(engine, new object[] { 12.0 });
+                followFlag.SetValue(engine, true);
+                bool onOk = (bool)toggle.Invoke(engine, null)
+                    && (bool)seek.Invoke(engine, new object[] { 12.0 });
+                lockedFlag.SetValue(engine, true);
+                bool lockedOk = !(bool)toggle.Invoke(engine, null)
+                    && !(bool)seek.Invoke(engine, new object[] { 12.0 });
+                lockedFlag.SetValue(engine, false);
+                sessionField.SetValue(engine, null);
+                bool noSessionOk = !(bool)toggle.Invoke(engine, null)
+                    && !(bool)seek.Invoke(engine, new object[] { 12.0 });
+                followFlag.SetValue(engine, false);
+                if (!offOk || !onOk || !lockedOk || !noSessionOk)
+                {
+                    Fail("Engine SMTC commands answered while they could not act: off=" + offOk
+                        + " on=" + onOk + " locked=" + lockedOk + " noSession=" + noSessionOk);
+                    return;
+                }
+            }
+            finally
+            {
+                commandProbe.SetValue(null, null);
+                followFlag.SetValue(engine, false);
+                lockedFlag.SetValue(engine, false);
+                sessionField.SetValue(engine, null);
             }
             Pass("SMTC capabilities, source title and commands are wired");
         }
