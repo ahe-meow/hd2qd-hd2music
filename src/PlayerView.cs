@@ -217,9 +217,7 @@ namespace Hd2Qd.HD2Music
         readonly List<Segment> _orderSegments = new List<Segment>();
         CheckBox _lyricsTick;
         CheckBox _automixTick;
-        CheckBox _smtcTick;
-        TextBlock _smtcNotice;
-        bool _smtcSyncing;
+        Button _smtcButton;
         TextBlock _lyricOffsetText;
         TextBlock _diagnosticsText;
         CheckBox _translationTick;
@@ -532,6 +530,26 @@ namespace Hd2Qd.HD2Music
             };
             gear.Click += delegate { OpenSheet(); };
             right.Children.Add(gear);
+            _smtcButton = new Button
+            {
+                Content = "SMTC",
+                Style = Theme.S("Ghost"),
+                BorderThickness = new Thickness(0.0),
+                Width = 52.0,
+                Height = 34.0,
+                MinHeight = 34.0,
+                Padding = new Thickness(0.0),
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Muted,
+                ToolTip = I18n.Text("跟随外部播放器（SMTC）")
+            };
+            _smtcButton.Click += delegate
+            {
+                _engine.SetSmtcFollow(!_engine.SmtcFollowEnabled);
+                Refresh();
+            };
+            right.Children.Add(_smtcButton);
             Grid.SetColumn(right, 2);
             grid.Children.Add(right);
 
@@ -2476,44 +2494,6 @@ namespace Hd2Qd.HD2Music
             _automixTick.Checked += delegate { _engine.SetAutomix(enabled: true); };
             _automixTick.Unchecked += delegate { _engine.SetAutomix(enabled: false); };
             body.Children.Add(SettingRow("顺播", _automixTick));
-            body.Children.Add(SheetSection("SMTC"));
-            _smtcTick = new CheckBox
-            {
-                Content = "跟随外部播放器（SMTC）",
-                Style = Theme.S("Tick"),
-                Foreground = Theme.Ink,
-                IsChecked = initial.SmtcFollow
-            };
-            _smtcTick.Checked += delegate
-            {
-                if (_smtcSyncing)
-                {
-                    return;
-                }
-                if (!_engine.SetSmtcFollow(true))
-                {
-                    _smtcTick.IsChecked = false;
-                }
-                Refresh();
-            };
-            _smtcTick.Unchecked += delegate
-            {
-                if (_smtcSyncing)
-                {
-                    return;
-                }
-                _engine.SetSmtcFollow(false);
-                Refresh();
-            };
-            body.Children.Add(SettingRow("外部播放器", _smtcTick));
-            _smtcNotice = new TextBlock
-            {
-                FontSize = 10.0,
-                Foreground = Theme.Muted,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(92.0, 0.0, 0.0, 6.0)
-            };
-            body.Children.Add(_smtcNotice);
             _lyricOffsetText = new TextBlock
             {
                 FontFamily = Theme.Font("Mono"),
@@ -3103,30 +3083,13 @@ namespace Hd2Qd.HD2Music
             // The dock owns the transport and the quality label. Paint it before any page
             // specific work: one bad row or cover must not leave yesterday's quality visible.
             RefreshDock(state);
-            if (_smtcTick != null)
+            if (_smtcButton != null)
             {
-                _smtcTick.IsEnabled = !_engine.IsLockedOut;
-                // the sheet is built once and auto-exit happens on play/next, so the box has to
-                // follow the engine or it keeps claiming a mode that is off
-                bool follow = state.SmtcFollow;
-                if (_smtcTick.IsChecked != follow)
-                {
-                    _smtcSyncing = true;
-                    try
-                    {
-                        _smtcTick.IsChecked = follow;
-                    }
-                    finally
-                    {
-                        _smtcSyncing = false;
-                    }
-                }
-                if (_smtcNotice != null)
-                {
-                    _smtcNotice.Text = follow
-                        ? I18n.Text(state.SmtcNotice)
-                        : (_engine.IsLockedOut ? I18n.Text("在线助手已在运行，SMTC 由助手接管") : "");
-                }
+                _smtcButton.IsEnabled = !_engine.IsLockedOut;
+                _smtcButton.Foreground = state.SmtcFollow ? Theme.Yellow : Theme.Muted;
+                _smtcButton.ToolTip = _engine.IsLockedOut
+                    ? I18n.Text("在线助手已在运行，SMTC 由助手接管")
+                    : I18n.Text("跟随外部播放器（SMTC）");
             }
             string stateName = (state.State ?? "idle").ToUpperInvariant();
             _stateText.Text = stateName;

@@ -14,7 +14,7 @@ are bundled. **Lyrics inside the game require the same author's HD2 Music Mod**,
 
 ![The HD2 Music workbench: a 176px left rail of six views with the console page open in an idle, signed-out session](docs/window.png)
 
-The screenshot is unchanged by the SMTC follow switch: it lives in the settings sheet overlay, which this shot does not show, and no main-window pixel moved.
+The screenshot is unchanged by the SMTC follow switch: it sits in the title bar beside the account and settings buttons, which this shot does not show, and no main-window pixel moved.
 
 ## What it does
 
@@ -283,7 +283,7 @@ MIT — see [LICENSE](LICENSE).
 - SYSTEM 面板的**导出诊断**把版本、解码器、状态、曲目与状态文件时间写进 `ncm_diagnostics.txt`，账号名已打码。
 - 界面中英双语；设置页“语言”可选“跟随 HD2QD / 强制中文 / 强制 English”，选择保存在 `ncm_language.txt`；默认跟随管理器语言。
 - 插件页新增每日推荐、私人 FM、STOP、电台搜索、播客筛选；扫码需要安全验证时显示“打开官网”；歌词面板显示逐字高亮预览。
-- 设置页「跟随外部播放器（SMTC）」是**只读**模式：插件停止自身播放，读取 Windows 正在播放的外部播放器（如 Spotify/浏览器），把它媒体属性里的歌词标记发布给游戏。F7 只显示歌词与前后句，不控制对方，也不能点击歌词跳转——上游助手 1.4.0 的 SMTC 模式同样如此。需要外部播放器主动写入 `Lyrics:` / `歌词` 标记；歌词偏移在 F7 的「设置 → 模组设置 → 歌词同步」里调。`smtc-lyrics.ini` 的 `field`/`source` 决定读哪个字段、按哪个 AppUserModelID 过滤。在线助手占锁时开关置灰。
+- 标题栏的 **SMTC** 按钮开启**只读**跟随模式：插件停止自身播放，读取 Windows 正在播放的外部播放器（如 Spotify/浏览器），把它媒体属性里的歌曲信息和歌词标记发布给游戏。F7 只显示歌词与前后句，不控制对方，也不能点击歌词跳转——上游助手 1.4.0 的 SMTC 模式同样如此。需要外部播放器主动写入 `Lyrics:` / `歌词` 标记；歌词偏移在 F7 的「设置 → 模组设置 → 歌词同步」里调。`smtc-lyrics.ini` 的 `field`/`source` 决定读哪个字段、按哪个 AppUserModelID 过滤。在线助手占锁时按钮置灰。
 
 构建：`build.bat` 产出 `release\HD2QD.HD2Music.dll`，并运行 `tests\Verify.exe` 检查契约、
 资源、依赖与窗口构造。发版由 `.github/workflows/release.yml` 完成：推 `v*` 标签后 GitHub

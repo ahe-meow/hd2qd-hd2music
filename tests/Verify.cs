@@ -137,6 +137,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("SMTC follow check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckSmtcHeaderSwitch(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("SMTC header switch check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckFfmpeg(asm);
             CheckEnvProxy(asm);
             CheckFfmpegProxy(asm);
@@ -1451,6 +1457,52 @@ namespace Hd2Qd.HD2Music.Verify
         /// <summary>The external-player mode is read-only: it only turns marked text from the
         /// SMTC media properties into the state rows the mod reads, and must never publish a
         /// title/artist/duration it did not get from that same state protocol.</summary>
+        /// <summary>The follow switch must be reachable from the title bar next to the account
+        /// and settings buttons, not buried among the lyric settings.</summary>
+        static void CheckSmtcHeaderSwitch(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "PlayerView.cs")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "PlayerView.cs")) && Directory.GetParent(root) != null)
+                {
+                    root = Directory.GetParent(root).FullName;
+                }
+            }
+            string source = File.ReadAllText(Path.Combine(root, "src", "PlayerView.cs"));
+            if (source.Contains("SheetSection(\"SMTC\")") || source.Contains("_smtcTick") || source.Contains("_smtcNotice"))
+            {
+                Fail("the SMTC switch is still in the settings sheet");
+                return;
+            }
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            FieldInfo button = player.GetField("_smtcButton", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (button == null)
+            {
+                Fail("PlayerView has no title-bar SMTC button");
+                return;
+            }
+            object view = Activator.CreateInstance(player, engineOf(asm));
+            var control = (System.Windows.Controls.Button)button.GetValue(view);
+            if (control == null || !source.Contains("_smtcButton.Click"))
+            {
+                Fail("the title-bar SMTC button has no click handler");
+                return;
+            }
+            if (!source.Contains("_engine.SetSmtcFollow(!_engine.SmtcFollowEnabled)"))
+            {
+                Fail("the title-bar SMTC button does not toggle follow");
+                return;
+            }
+            if (!Same(control.Content as string, "SMTC") || control.Height < 30.0 || control.Height > 38.0)
+            {
+                Fail("the title-bar SMTC button does not match the other 34px header buttons");
+                return;
+            }
+            Pass("PlayerView has a title-bar SMTC button and no settings-sheet block");
+        }
+
         static void CheckSmtcFollow(Assembly asm)
         {
             Type lyrics = asm.GetType("Hd2Qd.HD2Music.SmtcLyrics", true);
