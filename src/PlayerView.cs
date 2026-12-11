@@ -533,7 +533,7 @@ namespace Hd2Qd.HD2Music
             _smtcButton = new Button
             {
                 Content = "SMTC",
-                Style = Theme.S("Ghost"),
+                Style = Theme.S("Smtc"),
                 BorderThickness = new Thickness(0.0),
                 Width = 52.0,
                 Height = 34.0,
@@ -541,7 +541,7 @@ namespace Hd2Qd.HD2Music
                 Padding = new Thickness(0.0),
                 FontSize = 12.0,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.Muted,
+                Tag = "off",
                 ToolTip = I18n.Text("跟随外部播放器（SMTC）")
             };
             _smtcButton.Click += delegate
@@ -3086,7 +3086,7 @@ namespace Hd2Qd.HD2Music
             if (_smtcButton != null)
             {
                 _smtcButton.IsEnabled = !_engine.IsLockedOut;
-                _smtcButton.Foreground = state.SmtcFollow ? Theme.Yellow : Theme.Muted;
+                _smtcButton.Tag = state.SmtcFollow ? "on" : "off";
                 _smtcButton.ToolTip = _engine.IsLockedOut
                     ? I18n.Text("在线助手已在运行，SMTC 由助手接管")
                     : I18n.Text("跟随外部播放器（SMTC）");

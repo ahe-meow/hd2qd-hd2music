@@ -57,6 +57,16 @@
     </Setter>
   </Style>
 
+  <!-- the read-only external-player toggle: the selected state uses the same Yellow accent as
+       any other selected action; hover and keyboard focus stay the Ghost button's own states. -->
+  <Style x:Key="Smtc" TargetType="Button" BasedOn="{StaticResource Ghost}">
+    <Style.Triggers>
+      <Trigger Property="Tag" Value="on">
+        <Setter Property="Foreground" Value="{StaticResource Yellow}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
   <!-- the one action a page is for: filled yellow, its ink dark, a glow of its own colour -->
   <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Ghost}">
     <Setter Property="Background" Value="{StaticResource Yellow}"/>

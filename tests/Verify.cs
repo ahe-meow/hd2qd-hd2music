@@ -1525,6 +1525,19 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("title-bar font sizes differ: account=" + accountSize + " SET=" + gearSize + " SMTC=" + smtcSize);
                 return;
             }
+            string uiPath = Path.Combine(root, "src", "Ui.xaml");
+            string ui = File.ReadAllText(uiPath);
+            if (!ui.Contains("x:Key=\"Smtc\"") || !ui.Contains("Value=\"on\"")
+                || !ui.Contains("IsKeyboardFocused") || !source.Contains("Theme.S(\"Smtc\")"))
+            {
+                Fail("the SMTC button has no token-based selected/hover/focus style");
+                return;
+            }
+            if (source.Contains("_smtcButton.Foreground") || !source.Contains("_smtcButton.Tag = "))
+            {
+                Fail("the SMTC button paints state locally instead of through its style");
+                return;
+            }
             Pass("PlayerView has a title-bar SMTC button and no settings-sheet block");
         }
 
