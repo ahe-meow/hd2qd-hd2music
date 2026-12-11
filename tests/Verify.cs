@@ -1709,6 +1709,59 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
 
+            // The transport glyphs are Paths, so I18n.Walk never reaches their tooltips (it only
+            // translates ToolTip when Content is a string); the refresh must translate them itself
+            // or English mode keeps the Chinese literal for good. Drive the language mode directly
+            // instead of I18n.Mode, which writes ncm_language.txt.
+            Type i18nType = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            FieldInfo modeField = i18nType.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            if (modeField == null)
+            {
+                Fail("I18n._mode is missing, so the transport tooltip language cannot be driven");
+                return;
+            }
+            string savedMode = (string)modeField.GetValue(null);
+            try
+            {
+                modeField.SetValue(null, "en");
+                refresh.Invoke(view, new object[] { live });
+                string prevTip = prev.ToolTip as string;
+                string playTip = playButton.ToolTip as string;
+                string nextTip = next.ToolTip as string;
+                if (!Same(prevTip, "PREV") || !Same(playTip, "PAUSE") || !Same(nextTip, "NEXT"))
+                {
+                    Fail("the transport tooltips are not translated in English mode: prev=" + prevTip
+                        + " play=" + playTip + " next=" + nextTip);
+                    return;
+                }
+                object pausedLive = Activator.CreateInstance(stateType);
+                set(pausedLive, "SmtcFollow", true);
+                set(pausedLive, "SmtcState", "paused");
+                set(pausedLive, "SmtcCanPrevious", true);
+                set(pausedLive, "SmtcCanToggle", true);
+                set(pausedLive, "SmtcCanNext", true);
+                refresh.Invoke(view, new object[] { pausedLive });
+                if (!Same(playButton.ToolTip as string, "PLAY"))
+                {
+                    Fail("the middle tooltip does not switch to Play while the player is paused: "
+                        + playButton.ToolTip);
+                    return;
+                }
+                modeField.SetValue(null, "zh-CN");
+                refresh.Invoke(view, new object[] { live });
+                if (!Same(prev.ToolTip as string, "上一首") || !Same(playButton.ToolTip as string, "暂停")
+                    || !Same(next.ToolTip as string, "下一首"))
+                {
+                    Fail("the transport tooltips do not follow the Chinese mode: prev=" + prev.ToolTip
+                        + " play=" + playButton.ToolTip + " next=" + next.ToolTip);
+                    return;
+                }
+            }
+            finally
+            {
+                modeField.SetValue(null, savedMode);
+            }
+
             object idle = Activator.CreateInstance(stateType);
             set(idle, "SmtcFollow", true);
             set(idle, "SmtcState", "paused");
@@ -1783,6 +1836,45 @@ namespace Hd2Qd.HD2Music.Verify
             if (Math.Abs(held - 50.0) > 0.01 || Math.Abs(progress.Value - 90.0) > 0.01)
             {
                 Fail("a drag is overwritten by the refresh: held=" + held + " after=" + progress.Value);
+                return;
+            }
+
+            // The source row is label + value inside a fixed-width card. A horizontal StackPanel
+            // measures its value with infinite width, so a long window title never trims and runs
+            // past the card border; only an Auto + Star grid gives the value a finite width.
+            FieldInfo sourceField = player.GetField("_smtcSource", priv);
+            if (sourceField == null)
+            {
+                Fail("PlayerView._smtcSource is missing");
+                return;
+            }
+            var sourceText = (TextBlock)sourceField.GetValue(view);
+            var sourceRow = sourceText.Parent as Grid;
+            if (sourceRow == null)
+            {
+                Fail("the SMTC source row is not a Grid, so the source value grows with the text: "
+                    + (sourceText.Parent == null ? "no parent" : sourceText.Parent.GetType().Name));
+                return;
+            }
+            if (Grid.GetColumn(sourceText) != 1)
+            {
+                Fail("the SMTC source value is not in the grid's second column: column "
+                    + Grid.GetColumn(sourceText));
+                return;
+            }
+            if (sourceRow.ColumnDefinitions.Count != 2
+                || sourceRow.ColumnDefinitions[0].Width.GridUnitType != GridUnitType.Auto
+                || sourceRow.ColumnDefinitions[1].Width.GridUnitType != GridUnitType.Star)
+            {
+                Fail("the SMTC source row is not Auto + Star: " + sourceRow.ColumnDefinitions.Count
+                    + " columns");
+                return;
+            }
+            if (sourceText.TextWrapping != TextWrapping.NoWrap
+                || sourceText.TextTrimming != TextTrimming.CharacterEllipsis)
+            {
+                Fail("the SMTC source value cannot ellipsize: wrap=" + sourceText.TextWrapping
+                    + " trimming=" + sourceText.TextTrimming);
                 return;
             }
 

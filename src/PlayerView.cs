@@ -1139,11 +1139,11 @@ namespace Hd2Qd.HD2Music
                 Visibility = Visibility.Collapsed
             };
             facts.Children.Add(_smtcAlbum);
-            StackPanel sourceRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(0.0, 20.0, 0.0, 0.0)
-            };
+            // Auto label + Star value: a Star column is what hands the value a finite width, so a
+            // long window title ellipsizes inside the card instead of running past its border
+            Grid sourceRow = new Grid { Margin = new Thickness(0.0, 20.0, 0.0, 0.0) };
+            sourceRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            sourceRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             sourceRow.Children.Add(new TextBlock
             {
                 Text = "来源",
@@ -1154,7 +1154,9 @@ namespace Hd2Qd.HD2Music
                 Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
             });
             _smtcSource = Mono("", 12.0, Theme.Muted);
+            _smtcSource.TextWrapping = TextWrapping.NoWrap;
             _smtcSource.TextTrimming = TextTrimming.CharacterEllipsis;
+            Grid.SetColumn(_smtcSource, 1);
             sourceRow.Children.Add(_smtcSource);
             facts.Children.Add(sourceRow);
             Grid.SetColumn(facts, 2);
@@ -1241,7 +1243,7 @@ namespace Hd2Qd.HD2Music
                 MinWidth = 34.0,
                 MinHeight = 34.0,
                 Padding = new Thickness(0.0),
-                ToolTip = tip
+                ToolTip = I18n.Text(tip)
             };
             button.Click += delegate
             {
@@ -1315,7 +1317,11 @@ namespace Hd2Qd.HD2Music
             _smtcSource.Text = string.IsNullOrEmpty(state.SmtcSource) ? "—" : state.SmtcSource;
             bool playing = string.Equals(state.SmtcState, "playing", StringComparison.OrdinalIgnoreCase);
             _smtcPlayIcon.Data = playing ? Icon.Pause : Icon.Play;
-            _smtcPlay.ToolTip = playing ? "暂停" : "播放";
+            // I18n.Walk only reaches a Button's ToolTip when its Content is a string, and these
+            // three hold Paths, so the refresh is the only place their tips get a language.
+            _smtcPrev.ToolTip = I18n.Text("上一首");
+            _smtcPlay.ToolTip = I18n.Text(playing ? "暂停" : "播放");
+            _smtcNext.ToolTip = I18n.Text("下一首");
             _smtcPrev.IsEnabled = state.SmtcCanPrevious;
             _smtcPlay.IsEnabled = state.SmtcCanToggle;
             _smtcNext.IsEnabled = state.SmtcCanNext;
