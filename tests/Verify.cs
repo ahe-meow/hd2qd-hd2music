@@ -1625,14 +1625,17 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo cardField = player.GetField("_smtcCard", priv);
             FieldInfo coverField = player.GetField("_smtcCover", priv);
             FieldInfo bannerField = player.GetField("_smtcBanner", priv);
-            if (layout == null || cardField == null || coverField == null || bannerField == null)
+            FieldInfo titleField = player.GetField("_smtcTitle", priv);
+            if (layout == null || cardField == null || coverField == null || bannerField == null
+                || titleField == null)
             {
-                Fail("PlayerView.LayoutSmtcOverlay or _smtcCard/_smtcCover/_smtcBanner is missing");
+                Fail("PlayerView.LayoutSmtcOverlay or _smtcCard/_smtcCover/_smtcBanner/_smtcTitle is missing");
                 return;
             }
             var card = (Border)cardField.GetValue(view);
             var cover = (Image)coverField.GetValue(view);
             var banner = (StackPanel)bannerField.GetValue(view);
+            var title = (TextBlock)titleField.GetValue(view);
             // The banner is not top-anchored independently: it sits in the same group as the
             // card with one fixed gap, so resizing cannot change the distance between them.
             if (banner.Parent == null || !ReferenceEquals(banner.Parent, card.Parent)
@@ -1654,6 +1657,32 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Fail("the SMTC card does not scale with the window: card " + narrow + " -> " + wide
                     + ", cover " + narrowCover + " -> " + wideCover);
+                return;
+            }
+            layout.Invoke(view, new object[] { 1440.0, 900.0 });
+            // A long title wraps to two lines and trims with an ellipsis; the facts block stays
+            // vertically centred in its row so the cover and the text keep one midline.
+            var facts = title.Parent as StackPanel;
+            if (title.TextWrapping != TextWrapping.Wrap
+                || title.TextTrimming != TextTrimming.CharacterEllipsis
+                || title.LineStackingStrategy != LineStackingStrategy.BlockLineHeight
+                || Math.Abs(title.LineHeight - title.FontSize * 1.3) > 0.01
+                || Math.Abs(title.MaxHeight - title.LineHeight * 2.0) > 0.01
+                || facts == null || facts.VerticalAlignment != VerticalAlignment.Center)
+            {
+                Fail("the SMTC title is not a vertically centred two-line block: wrap="
+                    + title.TextWrapping + " trim=" + title.TextTrimming
+                    + " max=" + title.MaxHeight + " line=" + title.LineHeight
+                    + " facts=" + (facts == null ? "none" : facts.VerticalAlignment.ToString()));
+                return;
+            }
+            title.Text = new string('长', 80);
+            title.Measure(new Size(180.0, double.PositiveInfinity));
+            if (title.DesiredSize.Height > title.MaxHeight + 0.01
+                || title.DesiredSize.Height < title.LineHeight * 2.0 - 0.01)
+            {
+                Fail("a long SMTC title does not occupy two capped lines: height="
+                    + title.DesiredSize.Height + " max=" + title.MaxHeight);
                 return;
             }
 

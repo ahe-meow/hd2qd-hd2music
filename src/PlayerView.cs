@@ -1102,7 +1102,11 @@ namespace Hd2Qd.HD2Music
                 FontSize = 24.0,
                 FontWeight = FontWeights.Bold,
                 Foreground = Theme.Ink,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                // Two lines, then an ellipsis: a long title must not grow the card forever.
+                // LayoutSmtcOverlay sets the matching LineHeight/MaxHeight per font size.
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                LineStackingStrategy = LineStackingStrategy.BlockLineHeight
             };
             facts.Children.Add(_smtcTitle);
             _smtcArtist = new TextBlock
@@ -1268,7 +1272,10 @@ namespace Hd2Qd.HD2Music
             _smtcCard.Width = cardWidth;
             _smtcCover.Width = cover;
             _smtcCover.Height = cover;
-            _smtcTitle.FontSize = Math.Max(20.0, Math.Min(cardWidth / 26.0, 28.0));
+            double titleSize = Math.Max(20.0, Math.Min(cardWidth / 26.0, 28.0));
+            _smtcTitle.FontSize = titleSize;
+            _smtcTitle.LineHeight = titleSize * 1.3;
+            _smtcTitle.MaxHeight = _smtcTitle.LineHeight * 2.0;
         }
 
         /// <summary>The overlay is a mode, not a page: it is visible exactly while follow is on,
