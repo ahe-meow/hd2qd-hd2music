@@ -1694,6 +1694,11 @@ namespace Hd2Qd.HD2Music.Verify
                     + " next=" + next.IsEnabled + " seek=" + progress.IsEnabled);
                 return;
             }
+            if (playButton.BorderThickness.Left != 0.0)
+            {
+                Fail("an enabled SMTC play button is no longer the primary button");
+                return;
+            }
             if (!Same(total.Text, "3:56") || Math.Abs(progress.Value - 72.0) > 0.01)
             {
                 Fail("the external timeline is not drawn: total=" + total.Text + " value=" + progress.Value);
@@ -1790,6 +1795,14 @@ namespace Hd2Qd.HD2Music.Verify
             if (!Same(total.Text, "--:--"))
             {
                 Fail("a zero duration shows an invented total: " + total.Text);
+                return;
+            }
+            // A disabled Primary that keeps Primary's zero border vanishes on the Ground700
+            // card; the overlay must fall back to Ghost's 1px frame so the control stays visible.
+            if (playButton.BorderThickness.Left < 1.0 || playButton.Opacity > 0.45)
+            {
+                Fail("the disabled play button has no visible frame: border=" + playButton.BorderThickness.Left
+                    + " opacity=" + playButton.Opacity);
                 return;
             }
             if (!ReferenceEquals(middle.Data, playGlyph))
