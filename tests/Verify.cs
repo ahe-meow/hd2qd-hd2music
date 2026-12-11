@@ -1669,6 +1669,12 @@ namespace Hd2Qd.HD2Music.Verify
             var next = (Button)nextField.GetValue(view);
             var progress = (Slider)progressField.GetValue(view);
             var total = (TextBlock)totalField.GetValue(view);
+            Type themeType = asm.GetType("Hd2Qd.HD2Music.Theme", true);
+            Func<string, Color> tokenColor = delegate(string name)
+            {
+                PropertyInfo token = themeType.GetProperty(name, BindingFlags.Static | BindingFlags.NonPublic);
+                return ((SolidColorBrush)token.GetValue(null)).Color;
+            };
             Action<object, string, object> set = delegate(object state, string name, object value)
             {
                 stateType.GetField(name).SetValue(state, value);
@@ -1697,6 +1703,13 @@ namespace Hd2Qd.HD2Music.Verify
             if (playButton.BorderThickness.Left != 0.0)
             {
                 Fail("an enabled SMTC play button is no longer the primary button");
+                return;
+            }
+            // The Primary glyph is TapeInk (dark on yellow). Ghost has no yellow ground, so the
+            // same dark glyph becomes invisible; the icon has to follow the style switch.
+            if (((SolidColorBrush)((System.Windows.Shapes.Path)playButton.Content).Fill).Color != tokenColor("TapeInk"))
+            {
+                Fail("an enabled SMTC play glyph is not TapeInk on the Primary ground");
                 return;
             }
             if (!Same(total.Text, "3:56") || Math.Abs(progress.Value - 72.0) > 0.01)
@@ -1803,6 +1816,11 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Fail("the disabled play button has no visible frame: border=" + playButton.BorderThickness.Left
                     + " opacity=" + playButton.Opacity);
+                return;
+            }
+            if (((SolidColorBrush)((System.Windows.Shapes.Path)playButton.Content).Fill).Color != tokenColor("Ink"))
+            {
+                Fail("the disabled play glyph stayed TapeInk, which disappears on the Ground700 card");
                 return;
             }
             if (!ReferenceEquals(middle.Data, playGlyph))

@@ -1325,8 +1325,10 @@ namespace Hd2Qd.HD2Music
             _smtcPrev.IsEnabled = state.SmtcCanPrevious;
             _smtcPlay.IsEnabled = state.SmtcCanToggle;
             // Primary has no border and a Ground700 disabled ground, which vanishes against the
-            // Ground700 card. Fall back to Ghost's 1px frame while the play action is dead.
+            // Ground700 card. Fall back to Ghost's 1px frame while the play action is dead, and
+            // swap the TapeInk glyph (dark on yellow) for Ink so it stays visible on Ground700.
             _smtcPlay.Style = Theme.S(state.SmtcCanToggle ? "Primary" : "Ghost");
+            _smtcPlayIcon.Fill = state.SmtcCanToggle ? Theme.TapeInk : Theme.Ink;
             _smtcNext.IsEnabled = state.SmtcCanNext;
             double duration = state.SmtcDuration;
             if (double.IsNaN(duration) || double.IsInfinity(duration) || duration < 0.0)
