@@ -1483,6 +1483,11 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             string source = File.ReadAllText(Path.Combine(root, "src", "PlayerView.cs"));
+            if (source.Contains("Mono(\"跟随中\""))
+            {
+                Fail("the SMTC card still carries its own follow badge");
+                return;
+            }
             if (source.Contains("SheetSection(\"SMTC\")") || source.Contains("_smtcTick") || source.Contains("_smtcNotice"))
             {
                 Fail("the SMTC switch is still in the settings sheet");
@@ -1587,9 +1592,9 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("the SMTC overlay is not built collapsed");
                 return;
             }
-            if (Grid.GetRow(overlay) != 1 || Grid.GetRowSpan(overlay) != 2)
+            if (Grid.GetRow(overlay) != 1 || Grid.GetRowSpan(overlay) != 1)
             {
-                Fail("the SMTC overlay does not cover rows 1-2; the title bar must stay clear");
+                Fail("the SMTC overlay covers the status bar; only the content row may be scrimmed");
                 return;
             }
             int z = Panel.GetZIndex(overlay);
@@ -1627,6 +1632,17 @@ namespace Hd2Qd.HD2Music.Verify
             }
             var card = (Border)cardField.GetValue(view);
             var cover = (Image)coverField.GetValue(view);
+            var banner = (StackPanel)bannerField.GetValue(view);
+            // The banner is not top-anchored independently: it sits in the same group as the
+            // card with one fixed gap, so resizing cannot change the distance between them.
+            if (banner.Parent == null || !ReferenceEquals(banner.Parent, card.Parent)
+                || banner.Margin.Bottom != 16.0 || card.Margin.Top != 0.0 || card.Margin.Bottom != 0.0)
+            {
+                Fail("the SMTC banner is not anchored to the card: parent="
+                    + (banner.Parent == null ? "none" : banner.Parent.GetType().Name)
+                    + " gap=" + banner.Margin.Bottom + " cardTop=" + card.Margin.Top);
+                return;
+            }
             layout.Invoke(view, new object[] { 1440.0, 900.0 });
             double wide = card.Width;
             double wideCover = cover.Width;
@@ -1649,9 +1665,10 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo playField = player.GetField("_smtcPlay", priv);
             FieldInfo nextField = player.GetField("_smtcNext", priv);
             FieldInfo totalField = player.GetField("_smtcTotal", priv);
+            FieldInfo timeField = player.GetField("_smtcTime", priv);
             FieldInfo draggingField = player.GetField("_smtcDragging", priv);
             if (refresh == null || progressField == null || prevField == null || playField == null
-                || nextField == null || totalField == null || draggingField == null)
+                || nextField == null || totalField == null || timeField == null || draggingField == null)
             {
                 Fail("PlayerView.RefreshCore or its SMTC transport fields are missing");
                 return;
@@ -1669,6 +1686,7 @@ namespace Hd2Qd.HD2Music.Verify
             var next = (Button)nextField.GetValue(view);
             var progress = (Slider)progressField.GetValue(view);
             var total = (TextBlock)totalField.GetValue(view);
+            var current = (TextBlock)timeField.GetValue(view);
             Type themeType = asm.GetType("Hd2Qd.HD2Music.Theme", true);
             Func<string, Color> tokenColor = delegate(string name)
             {
@@ -1712,9 +1730,11 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("an enabled SMTC play glyph is not TapeInk on the Primary ground");
                 return;
             }
-            if (!Same(total.Text, "3:56") || Math.Abs(progress.Value - 72.0) > 0.01)
+            if (!Same(total.Text, "3:56") || Math.Abs(progress.Value - 72.0) > 0.01
+                || !Same(current.Text, "1:12") || current.Visibility != Visibility.Visible)
             {
-                Fail("the external timeline is not drawn: total=" + total.Text + " value=" + progress.Value);
+                Fail("the external timeline is not drawn: total=" + total.Text + " value=" + progress.Value
+                    + " current=" + current.Text + " visible=" + current.Visibility);
                 return;
             }
             // The Range style has no disabled trigger, so the overlay itself must paint the
@@ -1808,6 +1828,11 @@ namespace Hd2Qd.HD2Music.Verify
             if (!Same(total.Text, "--:--"))
             {
                 Fail("a zero duration shows an invented total: " + total.Text);
+                return;
+            }
+            if (current.Visibility != Visibility.Collapsed)
+            {
+                Fail("a zero duration still shows a current time of " + current.Text);
                 return;
             }
             // A disabled Primary that keeps Primary's zero border vanishes on the Ground700
@@ -1953,6 +1978,58 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Fail("an empty album does not collapse the line: text=\"" + album.Text
                     + "\" visible=" + album.Visibility);
+                return;
+            }
+
+            // The title bar reports the external session's playback state while following; the
+            // plugin's own player stays paused there, so reading state.State pinned PAUSED.
+            FieldInfo stateTextField = player.GetField("_stateText", priv);
+            FieldInfo ledField = player.GetField("_led", priv);
+            FieldInfo statusField = player.GetField("_statusNotice", priv);
+            if (stateTextField == null || ledField == null || statusField == null)
+            {
+                Fail("PlayerView._stateText/_led/_statusNotice is missing");
+                return;
+            }
+            var stateText = (TextBlock)stateTextField.GetValue(view);
+            var led = (Border)ledField.GetValue(view);
+            var statusNotice = (TextBlock)statusField.GetValue(view);
+            MethodInfo i18nText = asm.GetType("Hd2Qd.HD2Music.I18n", true)
+                .GetMethod("Text", BindingFlags.Static | BindingFlags.Public);
+            object smtcPlaying = Activator.CreateInstance(stateType);
+            set(smtcPlaying, "SmtcFollow", true);
+            set(smtcPlaying, "SmtcState", "playing");
+            set(smtcPlaying, "State", "paused");
+            refresh.Invoke(view, new object[] { smtcPlaying });
+            if (!Same(stateText.Text, "PLAYING")
+                || ((SolidColorBrush)stateText.Foreground).Color != tokenColor("Yellow")
+                || ((SolidColorBrush)led.Background).Color != tokenColor("Yellow")
+                || !statusNotice.Text.EndsWith((string)i18nText.Invoke(null, new object[] { "播放中" })))
+            {
+                Fail("the title/status bar do not report the external playing state: "
+                    + stateText.Text + " / " + statusNotice.Text);
+                return;
+            }
+            object smtcPaused = Activator.CreateInstance(stateType);
+            set(smtcPaused, "SmtcFollow", true);
+            set(smtcPaused, "SmtcState", "paused");
+            set(smtcPaused, "State", "playing");
+            refresh.Invoke(view, new object[] { smtcPaused });
+            if (!Same(stateText.Text, "PAUSED")
+                || ((SolidColorBrush)stateText.Foreground).Color != tokenColor("Blue")
+                || !statusNotice.Text.EndsWith((string)i18nText.Invoke(null, new object[] { "已暂停" })))
+            {
+                Fail("the title/status bar do not report the external paused state: "
+                    + stateText.Text + " / " + statusNotice.Text);
+                return;
+            }
+            object ownPlaying = Activator.CreateInstance(stateType);
+            set(ownPlaying, "SmtcFollow", false);
+            set(ownPlaying, "State", "playing");
+            refresh.Invoke(view, new object[] { ownPlaying });
+            if (!Same(stateText.Text, "PLAYING"))
+            {
+                Fail("plain playback stopped reaching the title bar: " + stateText.Text);
                 return;
             }
 

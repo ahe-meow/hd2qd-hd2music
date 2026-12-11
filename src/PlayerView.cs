@@ -317,11 +317,11 @@ namespace Hd2Qd.HD2Music
             Panel.SetZIndex(_dock, 5);
             root.Children.Add(_dock);
 
-            // While following an external player the page area and the status bar go under a
-            // scrim; row 0 is never covered, so the header's SMTC switch stays clickable.
+            // While following an external player the page area goes under a scrim. The title bar
+            // (row 0) and the status bar (row 2) stay clear: the SMTC switch stays clickable and
+            // the status bar keeps reporting what the plugin is doing.
             _smtcOverlay = BuildSmtcOverlay();
             Grid.SetRow(_smtcOverlay, 1);
-            Grid.SetRowSpan(_smtcOverlay, 2);
             Grid.SetColumnSpan(_smtcOverlay, 2);
             Panel.SetZIndex(_smtcOverlay, 8);
             root.Children.Add(_smtcOverlay);
@@ -1012,11 +1012,13 @@ namespace Hd2Qd.HD2Music
                 Visibility = Visibility.Collapsed
             };
 
+            // The banner is a sibling of the card in one centred group, not a top-anchored
+            // overlay child: its gap to the card is the same at every window size.
             _smtcBanner = new StackPanel
             {
                 HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Top,
-                IsHitTestVisible = false
+                IsHitTestVisible = false,
+                Margin = new Thickness(0.0, 0.0, 0.0, 16.0)
             };
             StackPanel modeRow = new StackPanel
             {
@@ -1049,10 +1051,15 @@ namespace Hd2Qd.HD2Music
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
             });
-            overlay.Children.Add(_smtcBanner);
-
             _smtcCard = BuildSmtcCard();
-            overlay.Children.Add(_smtcCard);
+            StackPanel group = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            group.Children.Add(_smtcBanner);
+            group.Children.Add(_smtcCard);
+            overlay.Children.Add(group);
             return overlay;
         }
 
@@ -1060,28 +1067,9 @@ namespace Hd2Qd.HD2Music
         {
             StackPanel stack = new StackPanel();
 
-            Grid head = new Grid();
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            head.Children.Add(SectionLabel("外部播放器"));
-            StackPanel live = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            live.Children.Add(new Border
-            {
-                Width = 7.0,
-                Height = 7.0,
-                CornerRadius = new CornerRadius(4.0),
-                Background = Theme.Yellow,
-                Margin = new Thickness(0.0, 0.0, 6.0, 0.0),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            live.Children.Add(Mono("跟随中", 11.0, Theme.Yellow));
-            Grid.SetColumn(live, 1);
-            head.Children.Add(live);
-            stack.Children.Add(head);
+            // The header keeps only the source label: follow/play state lives once, in the
+            // title bar, instead of a second badge on the card.
+            stack.Children.Add(SectionLabel("外部播放器"));
 
             Grid info = new Grid { Margin = new Thickness(0.0, 14.0, 0.0, 0.0) };
             info.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1278,12 +1266,9 @@ namespace Hd2Qd.HD2Music
             double cardWidth = Math.Max(520.0, Math.Min(width * 0.62, Math.Min(760.0, width - 96.0)));
             double cover = Math.Max(120.0, Math.Min(Math.Min(cardWidth * 0.30, height * 0.26), 200.0));
             _smtcCard.Width = cardWidth;
-            _smtcCard.Margin = new Thickness(0.0, Math.Max(96.0, height * 0.15),
-                0.0, Math.Max(20.0, height * 0.04));
             _smtcCover.Width = cover;
             _smtcCover.Height = cover;
             _smtcTitle.FontSize = Math.Max(20.0, Math.Min(cardWidth / 26.0, 28.0));
-            _smtcBanner.Margin = new Thickness(0.0, Math.Max(34.0, height * 0.06), 0.0, 0.0);
         }
 
         /// <summary>The overlay is a mode, not a page: it is visible exactly while follow is on,
@@ -1342,6 +1327,9 @@ namespace Hd2Qd.HD2Music
             _smtcProgress.Opacity = _smtcProgress.IsEnabled ? 1.0 : 0.4;
             _smtcProgress.Cursor = _smtcProgress.IsEnabled ? Cursors.Hand : Cursors.Arrow;
             _smtcTotal.Text = duration > 0.0 ? Util.FormatTime(duration) : "--:--";
+            // A zero duration means the player published no timeline; 0:00 would claim a real
+            // position, so the current-time label disappears until the duration arrives.
+            _smtcTime.Visibility = duration > 0.0 ? Visibility.Visible : Visibility.Collapsed;
             // A drag owns the thumb until the button is released; a refresh that wrote the last
             // polled position back would make the slider fight the pointer.
             if (!_smtcDragging)
@@ -3514,9 +3502,17 @@ namespace Hd2Qd.HD2Music
             }
             RefreshSmtc(state);
             string stateName = (state.State ?? "idle").ToUpperInvariant();
-            _stateText.Text = stateName;
-            _stateText.Foreground = state.State == "playing" ? Theme.Yellow : (state.State == "paused" || state.State == "buffering" ? Theme.Blue : Theme.Muted);
-            _led.Background = state.State == "playing" ? Theme.Yellow : (state.State == "paused" || state.State == "buffering" ? Theme.Blue : Theme.Muted);
+            // In follow mode the plugin's own player is idle by design; the header has to report
+            // the external session's state instead, or the title bar says PAUSED through a whole
+            // song. The card no longer carries a separate "following" badge.
+            string tone = state.SmtcFollow
+                ? (string.IsNullOrEmpty(state.SmtcState) ? "idle" : state.SmtcState)
+                : (state.State ?? "idle");
+            _stateText.Text = tone.ToUpperInvariant();
+            bool playing = tone == "playing";
+            bool paused = tone == "paused" || tone == "buffering";
+            _stateText.Foreground = playing ? Theme.Yellow : (paused ? Theme.Blue : Theme.Muted);
+            _led.Background = playing ? Theme.Yellow : (paused ? Theme.Blue : Theme.Muted);
 
             string account = string.IsNullOrEmpty(state.Account) ? "未登录" : state.Account;
             _accountButton.Content = account;
@@ -3592,7 +3588,12 @@ namespace Hd2Qd.HD2Music
             string reason = state.Notice;
             if (string.IsNullOrWhiteSpace(reason))
             {
-                reason = state.State == "loading" ? "正在读取…"
+                // The status bar is visible again under the SMTC scrim; describe the external
+                // session there too, or it contradicts the title bar for the whole song.
+                reason = state.SmtcFollow
+                    ? (state.SmtcState == "playing" ? "播放中"
+                        : state.SmtcState == "paused" ? "已暂停" : "空闲")
+                    : state.State == "loading" ? "正在读取…"
                     : state.State == "buffering" ? "缓冲中…"
                     : state.State == "playing" ? "播放中"
                     : state.State == "paused" ? "已暂停"
