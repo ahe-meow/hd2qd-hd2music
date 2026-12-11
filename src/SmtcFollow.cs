@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -220,6 +221,183 @@ internal sealed class SmtcSnapshot
 	public string CoverTextureKey = "";
 	public string MiniKey = "";
 	public byte[] CoverBytes;
+
+	// What the player says it can do, and which window it is. The overlay gates its buttons
+	// and slider on the flags and names the player by Source.
+	public bool CanToggle;
+	public bool CanPrevious;
+	public bool CanNext;
+	public bool CanSeek;
+	public string Source = "";
+}
+
+/// <summary>What the player says it can do, read from playback.Controls on every poll. The
+/// overlay greys out what the player cannot do instead of sending commands that would fail.</summary>
+internal struct SmtcCapabilities
+{
+	public bool Toggle;
+	public bool Previous;
+	public bool Next;
+	public bool Seek;
+
+	/// <summary>One read of the player's controls. A player that is closing may answer no
+	/// playback info at all; every flag is then false and the overlay disables its controls.</summary>
+	public static SmtcCapabilities Read(GlobalSystemMediaTransportControlsSessionPlaybackInfo playback)
+	{
+		Func<string, bool> probe = SmtcSession.ControlProbe;
+		if (probe != null)
+		{
+			try
+			{
+				return new SmtcCapabilities
+				{
+					Toggle = probe("toggle"),
+					Previous = probe("previous"),
+					Next = probe("next"),
+					Seek = probe("seek")
+				};
+			}
+			catch
+			{
+				return new SmtcCapabilities();
+			}
+		}
+		try
+		{
+			GlobalSystemMediaTransportControlsSessionPlaybackControls controls = playback?.Controls;
+			if (controls == null)
+			{
+				return new SmtcCapabilities();
+			}
+			return new SmtcCapabilities
+			{
+				Toggle = controls.IsPlayPauseToggleEnabled,
+				Previous = controls.IsPreviousEnabled,
+				Next = controls.IsNextEnabled,
+				Seek = controls.IsPlaybackPositionEnabled
+			};
+		}
+		catch
+		{
+			return new SmtcCapabilities();
+		}
+	}
+
+	public void ApplyTo(SmtcSnapshot snapshot)
+	{
+		if (snapshot == null)
+		{
+			return;
+		}
+		snapshot.CanToggle = Toggle;
+		snapshot.CanPrevious = Previous;
+		snapshot.CanNext = Next;
+		snapshot.CanSeek = Seek;
+	}
+}
+
+/// <summary>The line that names the player in the overlay. SMTC reports only an AppUserModelID;
+/// the window the user actually sees belongs to the process that ID names. Best effort: a
+/// packaged app hides behind a hash suffix and may have no window at all, so the cleaned token
+/// stays the answer rather than an empty line.</summary>
+internal static class SmtcSource
+{
+	/// <summary>Verify seam: maps a cleaned AUMID token to a window title, "" when there is
+	/// none. Production enumerates processes (WindowTitle); tests inject the title.</summary>
+	internal static Func<string, string> WindowTitleSource;
+
+	public static string Describe(string appUserModelId)
+	{
+		string token = Clean(appUserModelId);
+		if (token.Length == 0)
+		{
+			return "";
+		}
+		Func<string, string> seam = WindowTitleSource;
+		string title = "";
+		try
+		{
+			title = seam != null ? seam(token) : WindowTitle(token);
+		}
+		catch
+		{
+			title = "";
+		}
+		return string.IsNullOrWhiteSpace(title) ? token : title.Trim();
+	}
+
+	/// <summary>Strip the packaged-app suffixes: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"
+	/// is a package identity, not a name a user recognizes.</summary>
+	static string Clean(string appUserModelId)
+	{
+		string text = (appUserModelId ?? "").Trim();
+		int bang = text.IndexOf('!');
+		if (bang >= 0)
+		{
+			text = text.Substring(0, bang);
+		}
+		int underscore = text.IndexOf('_');
+		if (underscore >= 0)
+		{
+			text = text.Substring(0, underscore);
+		}
+		return text.Trim();
+	}
+
+	static string WindowTitle(string token)
+	{
+		// classic players report the executable ("Spotify.exe"); ProcessName omits it
+		string name = token.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+			? token.Substring(0, token.Length - 4) : token;
+		if (name.Length == 0)
+		{
+			return "";
+		}
+		Process[] processes;
+		try
+		{
+			processes = Process.GetProcesses();
+		}
+		catch
+		{
+			return "";
+		}
+		try
+		{
+			foreach (Process process in processes)
+			{
+				try
+				{
+					if (string.Equals(process.ProcessName, name, StringComparison.OrdinalIgnoreCase))
+					{
+						string title = process.MainWindowTitle;
+						if (!string.IsNullOrWhiteSpace(title))
+						{
+							return title;
+						}
+					}
+				}
+				catch
+				{
+					// a process that exited between the snapshot and the read
+				}
+			}
+		}
+		finally
+		{
+			foreach (Process process in processes)
+			{
+				try
+				{
+					process.Dispose();
+				}
+				catch
+				{
+				}
+			}
+		}
+		return "";
+	}
 }
 
 /// <summary>Raised when WinRT itself cannot provide a media session manager: the contract is
@@ -386,9 +564,10 @@ internal static class SmtcStateLines
 }
 
 /// <summary>Reads the Windows media session (SMTC) of whatever player the user is running.
-/// The plugin never controls it: only properties, playback status and the timeline are read,
-/// and only while the follow switch is on. Every WinRT call is guarded — a machine without the
-/// API or a player that vanishes mid-poll must never take the playback thread down.</summary>
+/// While following, the plugin only reads properties, playback status, the timeline and the
+/// transport capabilities; commands reach the external player only through the explicit
+/// Toggle/Previous/Next/Seek methods. Every WinRT call is guarded — a machine without the API
+/// or a player that vanishes mid-poll must never take the playback thread down.</summary>
 internal sealed class SmtcSession
 {
 	GlobalSystemMediaTransportControlsSessionManager _manager;
@@ -402,6 +581,13 @@ internal sealed class SmtcSession
 	byte[] _coverBytes;
 	string _coverKey = "";
 	DateTime _nextCoverTry;
+	// the session the last poll read: the transport commands act on it, never on a new pick
+	readonly object _gate = new object();
+	GlobalSystemMediaTransportControlsSession _session;
+
+	/// <summary>Verify seam: capability booleans without WinRT. Keys are "toggle", "previous",
+	/// "next" and "seek"; production reads playback.Controls instead.</summary>
+	internal static Func<string, bool> ControlProbe;
 
 	/// <summary>Verify seam: an offline thumbnail source returns the same bytes WinRT would.
 	/// Production always reads GlobalSystemMediaTransportControlsSessionMediaProperties.Thumbnail.</summary>
@@ -530,6 +716,61 @@ internal sealed class SmtcSession
 		_manager = null;
 		_config = null;
 		_lastGood = null;
+		lock (_gate)
+		{
+			_session = null;
+		}
+	}
+
+	/// <summary>The overlay's transport commands act on the external player only, through the
+	/// session the last poll read. A click that arrives with no session answers false instead
+	/// of doing nothing visible; each call waits at most 500 ms so a wedged player cannot stall
+	/// the click, and nothing here throws.</summary>
+	public bool Toggle()
+	{
+		return Run(session => session.TryTogglePlayPauseAsync().AsTask());
+	}
+
+	public bool Previous()
+	{
+		return Run(session => session.TrySkipPreviousAsync().AsTask());
+	}
+
+	public bool Next()
+	{
+		return Run(session => session.TrySkipNextAsync().AsTask());
+	}
+
+	public bool Seek(double seconds)
+	{
+		long ticks = (long)(Math.Max(0.0, seconds) * TimeSpan.TicksPerSecond);
+		return Run(session => session.TryChangePlaybackPositionAsync(ticks).AsTask());
+	}
+
+	bool Run(Func<GlobalSystemMediaTransportControlsSession, System.Threading.Tasks.Task<bool>> command)
+	{
+		GlobalSystemMediaTransportControlsSession session;
+		lock (_gate)
+		{
+			session = _session;
+		}
+		if (session == null)
+		{
+			return false;
+		}
+		try
+		{
+			System.Threading.Tasks.Task<bool> task = command(session);
+			if (task == null || !task.Wait(TimeSpan.FromMilliseconds(500.0)))
+			{
+				return false;
+			}
+			return task.Result;
+		}
+		catch
+		{
+			return false;
+		}
 	}
 
 	void PollCore(string iniPath, SmtcSnapshot snapshot)
@@ -582,12 +823,21 @@ internal sealed class SmtcSession
 			// no session is the normal idle state: the player merely closed, which must not
 			// leave an earlier read failure pinned in the settings hint
 			_error = "";
+			lock (_gate)
+			{
+				_session = null;
+			}
 			snapshot.HasSession = false;
 			snapshot.State = "idle";
 			snapshot.LyricIndex = -1;
 			_timeline.Reset();
 			_lastKey = "";
 			return;
+		}
+		// the transport commands use the session the last poll read, not a fresh pick
+		lock (_gate)
+		{
+			_session = session;
 		}
 		System.Threading.Tasks.Task<GlobalSystemMediaTransportControlsSessionMediaProperties> propertiesTask =
 			session.TryGetMediaPropertiesAsync().AsTask();
@@ -607,6 +857,16 @@ internal sealed class SmtcSession
 		string state = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
 			? "playing"
 			: playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused ? "paused" : "idle";
+		SmtcCapabilities.Read(playback).ApplyTo(snapshot);
+		try
+		{
+			snapshot.Source = SmtcSource.Describe(session.SourceAppUserModelId);
+		}
+		catch
+		{
+			// a session that vanished between the pick and the read names nothing
+			snapshot.Source = "";
+		}
 		double position = 0.0;
 		double duration = 0.0;
 		try

@@ -137,6 +137,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("SMTC follow check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckSmtcControls(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("SMTC controls check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckSmtcHeaderSwitch(asm); }
             catch (Exception e)
             {
@@ -2323,6 +2329,159 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("SMTC follow switch and its bilingual labels exist");
+        }
+
+        /// <summary>The overlay's transport buttons and seek slider are only as good as the
+        /// flags the player reports, the source line only as good as the window it names, and
+        /// the commands must stay inert unless follow is on. All three are driven through the
+        /// offline seams so the check needs no player and no WinRT.</summary>
+        static void CheckSmtcControls(Assembly asm)
+        {
+            Type capsType = asm.GetType("Hd2Qd.HD2Music.SmtcCapabilities", false);
+            Type sourceType = asm.GetType("Hd2Qd.HD2Music.SmtcSource", false);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.SmtcSession", false);
+            Type snapshotType = asm.GetType("Hd2Qd.HD2Music.SmtcSnapshot", false);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", false);
+            if (capsType == null || sourceType == null || sessionType == null
+                || snapshotType == null || stateType == null)
+            {
+                Fail("SmtcCapabilities/SmtcSource is missing");
+                return;
+            }
+            foreach (string name in new[] { "CanToggle", "CanPrevious", "CanNext", "CanSeek", "Source" })
+            {
+                if (snapshotType.GetField(name) == null)
+                {
+                    Fail("SmtcSnapshot." + name + " is missing");
+                    return;
+                }
+            }
+            foreach (string name in new[] { "SmtcSource", "SmtcCanToggle", "SmtcCanPrevious", "SmtcCanNext", "SmtcCanSeek", "SmtcCoverBytes" })
+            {
+                if (stateType.GetField(name) == null)
+                {
+                    Fail("UiState." + name + " is missing");
+                    return;
+                }
+            }
+            foreach (string name in new[] { "Toggle", "Previous", "Next", "Seek" })
+            {
+                MethodInfo command = sessionType.GetMethod(name, BindingFlags.Instance | BindingFlags.Public);
+                if (command == null || command.ReturnType != typeof(bool))
+                {
+                    Fail("SmtcSession." + name + "() is missing or does not return bool");
+                    return;
+                }
+            }
+
+            // Capability mapping: the session turns the player's playback.Controls flags into
+            // the snapshot booleans the overlay gates its buttons on. The probe stands in for
+            // WinRT so the four flags can be driven independently.
+            MethodInfo readCaps = capsType.GetMethod("Read", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            MethodInfo applyCaps = capsType.GetMethod("ApplyTo", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo probe = sessionType.GetField("ControlProbe", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (readCaps == null || applyCaps == null || probe == null)
+            {
+                Fail("SmtcCapabilities.Read/ApplyTo or SmtcSession.ControlProbe is missing");
+                return;
+            }
+            probe.SetValue(null, (Func<string, bool>)(name => name == "toggle" || name == "next"));
+            try
+            {
+                object caps = readCaps.Invoke(null, new object[] { null });
+                object capSnap = Activator.CreateInstance(snapshotType);
+                applyCaps.Invoke(caps, new object[] { capSnap });
+                bool mapped = (bool)snapshotType.GetField("CanToggle").GetValue(capSnap)
+                    && !(bool)snapshotType.GetField("CanPrevious").GetValue(capSnap)
+                    && (bool)snapshotType.GetField("CanNext").GetValue(capSnap)
+                    && !(bool)snapshotType.GetField("CanSeek").GetValue(capSnap);
+                if (!mapped)
+                {
+                    Fail("SMTC capability mapping did not follow the probe");
+                    return;
+                }
+            }
+            finally
+            {
+                probe.SetValue(null, null);
+            }
+
+            // Window title: best effort from the AUMID. The seam stands in for the process
+            // enumeration, so the test can name the window without a player running.
+            MethodInfo describe = sourceType.GetMethod("Describe", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo titleSeam = sourceType.GetField("WindowTitleSource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (describe == null || titleSeam == null)
+            {
+                Fail("SmtcSource.Describe or its WindowTitleSource seam is missing");
+                return;
+            }
+            string seen = null;
+            titleSeam.SetValue(null, (Func<string, string>)(token =>
+            {
+                seen = token;
+                return Same(token, "Spotify.exe") ? "Spotify Free" : "";
+            }));
+            try
+            {
+                string spotify = (string)describe.Invoke(null, new object[] { "Spotify.exe" });
+                string packaged = (string)describe.Invoke(null, new object[] { "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify" });
+                string cleaned = seen;
+                string unknown = (string)describe.Invoke(null, new object[] { "unknown" });
+                string empty = (string)describe.Invoke(null, new object[] { "" });
+                if (!Same(spotify, "Spotify Free") || !Same(cleaned, "SpotifyAB.SpotifyMusic")
+                    || !Same(unknown, "unknown") || !Same(empty, ""))
+                {
+                    Fail("SmtcSource.Describe: spotify=\"" + spotify + "\" cleaned=\"" + cleaned
+                        + "\" unknown=\"" + unknown + "\" empty=\"" + empty + "\"");
+                    return;
+                }
+            }
+            finally
+            {
+                titleSeam.SetValue(null, null);
+            }
+
+            // The commands must be inert unless follow is on: the overlay ignores the false
+            // answer, and a click must never reach the plugin's own player.
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo toggle = engineType.GetMethod("SmtcToggle", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo previous = engineType.GetMethod("SmtcPrevious", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo next = engineType.GetMethod("SmtcNext", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo seek = engineType.GetMethod("SmtcSeek", BindingFlags.Instance | BindingFlags.Public);
+            if (toggle == null || previous == null || next == null || seek == null
+                || toggle.ReturnType != typeof(bool) || previous.ReturnType != typeof(bool)
+                || next.ReturnType != typeof(bool) || seek.ReturnType != typeof(bool)
+                || seek.GetParameters().Length != 1
+                || seek.GetParameters()[0].ParameterType != typeof(double))
+            {
+                Fail("Engine.SmtcToggle/Previous/Next/Seek is missing or not (bool) with a double seek");
+                return;
+            }
+            object engine = engineOf(asm);
+            bool offOk = !(bool)toggle.Invoke(engine, null) && !(bool)previous.Invoke(engine, null)
+                && !(bool)next.Invoke(engine, null) && !(bool)seek.Invoke(engine, new object[] { 12.0 });
+            FieldInfo followFlag = engineType.GetField("_smtcFollow", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo lockedFlag = engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (followFlag == null || lockedFlag == null)
+            {
+                Fail("Engine._smtcFollow/_lockedOut is missing");
+                return;
+            }
+            followFlag.SetValue(engine, true);
+            bool noSessionOk = !(bool)toggle.Invoke(engine, null)
+                && !(bool)seek.Invoke(engine, new object[] { 12.0 });
+            lockedFlag.SetValue(engine, true);
+            bool lockedOk = !(bool)toggle.Invoke(engine, null)
+                && !(bool)seek.Invoke(engine, new object[] { 12.0 });
+            followFlag.SetValue(engine, false);
+            lockedFlag.SetValue(engine, false);
+            if (!offOk || !noSessionOk || !lockedOk)
+            {
+                Fail("Engine SMTC commands answered while they could not act: off=" + offOk
+                    + " noSession=" + noSessionOk + " locked=" + lockedOk);
+                return;
+            }
+            Pass("SMTC capabilities, source title and commands are wired");
         }
 
         static object engineOf(Assembly asm)

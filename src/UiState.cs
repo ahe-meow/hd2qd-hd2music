@@ -171,6 +171,15 @@ public sealed class UiState
 	public string SmtcTitle = "";
 	public string SmtcArtist = "";
 	public string SmtcNotice = "";
+	/// <summary>The player's window title (or cleaned AUMID) and what its session can do; the
+	/// overlay gates its transport buttons and seek slider on these flags.</summary>
+	public string SmtcSource = "";
+	public bool SmtcCanToggle;
+	public bool SmtcCanPrevious;
+	public bool SmtcCanNext;
+	public bool SmtcCanSeek;
+	/// <summary>Raw thumbnail bytes of the followed song; the overlay decodes them itself.</summary>
+	public byte[] SmtcCoverBytes;
 	public string LocalNotice = "";
 	public bool LocalBusy;
 	public bool LocalReady;

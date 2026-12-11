@@ -4328,6 +4328,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				SmtcSnapshot follow = _smtcSnapshot;
 				obj.SmtcTitle = follow != null && follow.HasSession ? follow.Title : "";
 				obj.SmtcArtist = follow != null && follow.HasSession ? follow.Artist : "";
+				obj.SmtcSource = follow != null && follow.HasSession ? follow.Source : "";
+				obj.SmtcCanToggle = follow != null && follow.HasSession && follow.CanToggle;
+				obj.SmtcCanPrevious = follow != null && follow.HasSession && follow.CanPrevious;
+				obj.SmtcCanNext = follow != null && follow.HasSession && follow.CanNext;
+				obj.SmtcCanSeek = follow != null && follow.HasSession && follow.CanSeek;
+				obj.SmtcCoverBytes = follow != null && follow.HasSession ? follow.CoverBytes : null;
 				obj.SmtcNotice = follow != null && follow.HasSession
 					? "跟随外部播放器（只读）"
 					: (follow != null && !string.IsNullOrEmpty(follow.Error)
@@ -7257,6 +7263,43 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 		}
 		return true;
+	}
+
+	/// <summary>The overlay's transport commands reach the external player only while
+	/// following: with the switch off the plugin owns playback, and with the helper holding
+	/// the lock it owns SMTC. False means "nothing happened", so the overlay ignores it.</summary>
+	public bool SmtcToggle()
+	{
+		return SmtcCommand(session => session.Toggle());
+	}
+
+	public bool SmtcPrevious()
+	{
+		return SmtcCommand(session => session.Previous());
+	}
+
+	public bool SmtcNext()
+	{
+		return SmtcCommand(session => session.Next());
+	}
+
+	public bool SmtcSeek(double seconds)
+	{
+		return SmtcCommand(session => session.Seek(seconds));
+	}
+
+	bool SmtcCommand(Func<SmtcSession, bool> command)
+	{
+		SmtcSession session;
+		lock (_lock)
+		{
+			if (!_smtcFollow || _lockedOut)
+			{
+				return false;
+			}
+			session = _smtc;
+		}
+		return session != null && command(session);
 	}
 
 	public void SetAutomix(bool enabled)
