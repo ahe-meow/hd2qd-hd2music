@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Windows.Media.Control;
 using Windows.Storage.Streams;
 
@@ -587,6 +588,10 @@ internal sealed class SmtcSession
 	// the session the last poll read: the transport commands act on it, never on a new pick
 	readonly object _gate = new object();
 	GlobalSystemMediaTransportControlsSession _session;
+	// One transport click at a time: a wedged player answers late, and forwarding every click
+	// made during that wait replays all of them at once when it recovers. Seek is not gated:
+	// the last position is the useful one, so a drag may supersede an unfinished seek.
+	int _transportBusy;
 
 	/// <summary>Verify seam: capability booleans without WinRT. Keys are "toggle", "previous",
 	/// "next" and "seek"; production reads playback.Controls instead.</summary>
@@ -736,48 +741,58 @@ internal sealed class SmtcSession
 	/// the click, and nothing here throws.</summary>
 	public bool Toggle()
 	{
-		return Run("toggle", session => session.TryTogglePlayPauseAsync().AsTask());
+		return Run("toggle", session => session.TryTogglePlayPauseAsync().AsTask(), true);
 	}
 
 	public bool Previous()
 	{
-		return Run("previous", session => session.TrySkipPreviousAsync().AsTask());
+		return Run("previous", session => session.TrySkipPreviousAsync().AsTask(), true);
 	}
 
 	public bool Next()
 	{
-		return Run("next", session => session.TrySkipNextAsync().AsTask());
+		return Run("next", session => session.TrySkipNextAsync().AsTask(), true);
 	}
 
 	public bool Seek(double seconds)
 	{
 		long ticks = (long)(Math.Max(0.0, seconds) * TimeSpan.TicksPerSecond);
-		return Run("seek", session => session.TryChangePlaybackPositionAsync(ticks).AsTask());
+		return Run("seek", session => session.TryChangePlaybackPositionAsync(ticks).AsTask(), false);
 	}
 
-	bool Run(string name, Func<GlobalSystemMediaTransportControlsSession, System.Threading.Tasks.Task<bool>> command)
+	bool Run(string name, Func<GlobalSystemMediaTransportControlsSession, System.Threading.Tasks.Task<bool>> command, bool single)
 	{
-		// the probe answers before the session check: with a session installed by Verify, the
-		// command must succeed only through the engine's follow/lock gate, not by accident
-		Func<string, bool> probe = CommandProbe;
-		if (probe != null)
+		if (single && Interlocked.CompareExchange(ref _transportBusy, 1, 0) != 0)
 		{
-			return probe(name);
-		}
-		GlobalSystemMediaTransportControlsSession session;
-		lock (_gate)
-		{
-			session = _session;
-		}
-		if (session == null)
-		{
+			Util.Log("smtc " + name + " dropped: the previous transport command is still in flight");
 			return false;
 		}
+		bool keepBusy = false;
+		System.Threading.Tasks.Task<bool> task = null;
 		try
 		{
-			System.Threading.Tasks.Task<bool> task = command(session);
+			// the probe answers before the session check: with a session installed by Verify, the
+			// command must succeed only through the engine's follow/lock gate, not by accident
+			Func<string, bool> probe = CommandProbe;
+			if (probe != null)
+			{
+				return probe(name);
+			}
+			GlobalSystemMediaTransportControlsSession session;
+			lock (_gate)
+			{
+				session = _session;
+			}
+			if (session == null)
+			{
+				return false;
+			}
+			task = command(session);
 			if (task == null || !task.Wait(TimeSpan.FromMilliseconds(500.0)))
 			{
+				// the wait timed out but does not cancel the WinRT operation: keep the gate shut
+				// until it actually finishes so the clicks that follow are not replayed later
+				keepBusy = single && task != null;
 				return false;
 			}
 			return task.Result;
@@ -785,6 +800,18 @@ internal sealed class SmtcSession
 		catch
 		{
 			return false;
+		}
+		finally
+		{
+			if (single && !keepBusy)
+			{
+				Interlocked.Exchange(ref _transportBusy, 0);
+			}
+			else if (single)
+			{
+				System.Threading.Tasks.Task.WhenAny(task, System.Threading.Tasks.Task.Delay(5000))
+					.ContinueWith(delegate { Interlocked.Exchange(ref _transportBusy, 0); }, System.Threading.Tasks.TaskScheduler.Default);
+			}
 		}
 	}
 

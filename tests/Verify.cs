@@ -2937,6 +2937,45 @@ namespace Hd2Qd.HD2Music.Verify
                         + " on=" + onOk + " locked=" + lockedOk + " noSession=" + noSessionOk);
                     return;
                 }
+
+                // A stalled transport command must not let every click pile up behind it.
+                // Hold the first toggle inside the command, then click again: the second must
+                // answer false instead of forwarding another toggle to the wedged player.
+                followFlag.SetValue(engine, true);
+                sessionField.SetValue(engine, Activator.CreateInstance(sessionType));
+                var inFlightStarted = new ManualResetEventSlim(false);
+                var inFlightRelease = new ManualResetEventSlim(false);
+                int probeCalls = 0;
+                commandProbe.SetValue(null, (Func<string, bool>)(key =>
+                {
+                    if (Interlocked.Increment(ref probeCalls) == 1)
+                    {
+                        inFlightStarted.Set();
+                        inFlightRelease.Wait(2000);
+                    }
+                    return true;
+                }));
+                bool inFlightFirst = false;
+                var inFlightThread = new Thread(delegate() { inFlightFirst = (bool)toggle.Invoke(engine, null); })
+                {
+                    IsBackground = true
+                };
+                inFlightThread.Start();
+                bool sawStart = inFlightStarted.Wait(2000);
+                bool whileBusy = (bool)toggle.Invoke(engine, null);
+                inFlightRelease.Set();
+                bool joined = inFlightThread.Join(3000);
+                bool afterBusy = (bool)toggle.Invoke(engine, null);
+                commandProbe.SetValue(null, (Func<string, bool>)(key => true));
+                followFlag.SetValue(engine, false);
+                sessionField.SetValue(engine, null);
+                if (!sawStart || !joined || !inFlightFirst || whileBusy || !afterBusy)
+                {
+                    Fail("the in-flight transport command did not suppress repeated clicks: start="
+                        + sawStart + " joined=" + joined + " first=" + inFlightFirst
+                        + " whileBusy=" + whileBusy + " afterBusy=" + afterBusy);
+                    return;
+                }
             }
             finally
             {
