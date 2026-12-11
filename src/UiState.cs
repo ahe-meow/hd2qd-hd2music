@@ -170,6 +170,8 @@ public sealed class UiState
 	public bool SmtcFollow;
 	public string SmtcTitle = "";
 	public string SmtcArtist = "";
+	/// <summary>The album line of the followed song, empty when the player publishes none.</summary>
+	public string SmtcAlbum = "";
 	public string SmtcNotice = "";
 	/// <summary>The player's window title (or cleaned AUMID) and what its session can do; the
 	/// overlay gates its transport buttons and seek slider on these flags.</summary>
@@ -180,6 +182,11 @@ public sealed class UiState
 	public bool SmtcCanSeek;
 	/// <summary>Raw thumbnail bytes of the followed song; the overlay decodes them itself.</summary>
 	public byte[] SmtcCoverBytes;
+	/// <summary>The external player's own state and timeline. Follow stops the plugin player, so
+	/// State/Position/Duration above stay idle; the overlay draws from these instead.</summary>
+	public string SmtcState = "idle";
+	public double SmtcPosition;
+	public double SmtcDuration;
 	public string LocalNotice = "";
 	public bool LocalBusy;
 	public bool LocalReady;

@@ -149,6 +149,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("SMTC header switch check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckSmtcOverlay(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("SMTC overlay check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckFfmpeg(asm);
             CheckEnvProxy(asm);
             CheckFfmpegProxy(asm);
@@ -1547,6 +1553,308 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("PlayerView has a title-bar SMTC button and no settings-sheet block");
         }
 
+        /// <summary>While following, everything below the title bar is a scrim with one
+        /// responsive now-playing card. The card must grow with the window and stay inside the
+        /// scrim, the transport and the slider must follow the session's capabilities, and a
+        /// drag must survive the 300 ms refresh that would otherwise snap the thumb back.</summary>
+        static void CheckSmtcOverlay(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo overlayField = player.GetField("_smtcOverlay", priv);
+            if (overlayField == null)
+            {
+                Fail("PlayerView._smtcOverlay is missing");
+                return;
+            }
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "PlayerView.cs")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "PlayerView.cs")) && Directory.GetParent(root) != null)
+                {
+                    root = Directory.GetParent(root).FullName;
+                }
+            }
+            string source = File.ReadAllText(Path.Combine(root, "src", "PlayerView.cs"));
+            string ui = File.ReadAllText(Path.Combine(root, "src", "Ui.xaml"));
+
+            object view = Activator.CreateInstance(player, engineOf(asm));
+            var overlay = (Grid)overlayField.GetValue(view);
+            if (overlay == null || overlay.Visibility != Visibility.Collapsed)
+            {
+                Fail("the SMTC overlay is not built collapsed");
+                return;
+            }
+            if (Grid.GetRow(overlay) != 1 || Grid.GetRowSpan(overlay) != 2)
+            {
+                Fail("the SMTC overlay does not cover rows 1-2; the title bar must stay clear");
+                return;
+            }
+            int z = Panel.GetZIndex(overlay);
+            if (z < 5 || z > 10)
+            {
+                Fail("the SMTC overlay ZIndex " + z + " is outside the dock/sheet band");
+                return;
+            }
+            if (!ui.Contains("x:Key=\"Scrim\"") || !ui.Contains("#E60C0E11"))
+            {
+                Fail("Ui.xaml has no Scrim brush #E60C0E11");
+                return;
+            }
+            if (!source.Contains("Background = Theme.B(\"Scrim\")"))
+            {
+                Fail("the SMTC overlay does not paint with Theme.B(\"Scrim\")");
+                return;
+            }
+            var scrim = overlay.Background as SolidColorBrush;
+            if (scrim == null || scrim.Color != Color.FromArgb(0xE6, 0x0C, 0x0E, 0x11))
+            {
+                Fail("the SMTC overlay background is not the Scrim brush");
+                return;
+            }
+
+            // Responsive card: clamp(520, w*0.62, min(760, w-96)) and a 120..200 cover.
+            MethodInfo layout = player.GetMethod("LayoutSmtcOverlay", priv, null, new[] { typeof(double), typeof(double) }, null);
+            FieldInfo cardField = player.GetField("_smtcCard", priv);
+            FieldInfo coverField = player.GetField("_smtcCover", priv);
+            FieldInfo bannerField = player.GetField("_smtcBanner", priv);
+            if (layout == null || cardField == null || coverField == null || bannerField == null)
+            {
+                Fail("PlayerView.LayoutSmtcOverlay or _smtcCard/_smtcCover/_smtcBanner is missing");
+                return;
+            }
+            var card = (Border)cardField.GetValue(view);
+            var cover = (Image)coverField.GetValue(view);
+            layout.Invoke(view, new object[] { 1440.0, 900.0 });
+            double wide = card.Width;
+            double wideCover = cover.Width;
+            layout.Invoke(view, new object[] { 1000.0, 700.0 });
+            double narrow = card.Width;
+            double narrowCover = cover.Width;
+            if (!(wide > narrow && narrow >= 520.0 && wide <= 760.0 && narrow <= 1000.0 - 96.0)
+                || wideCover > 200.0 || narrowCover < 120.0 || wideCover < narrowCover)
+            {
+                Fail("the SMTC card does not scale with the window: card " + narrow + " -> " + wide
+                    + ", cover " + narrowCover + " -> " + wideCover);
+                return;
+            }
+
+            // Capability gating and the external timeline. RefreshCore is the one refresh path,
+            // so the check drives the buttons through it, exactly as the 300 ms tick does.
+            MethodInfo refresh = player.GetMethod("RefreshCore", priv);
+            FieldInfo progressField = player.GetField("_smtcProgress", priv);
+            FieldInfo prevField = player.GetField("_smtcPrev", priv);
+            FieldInfo playField = player.GetField("_smtcPlay", priv);
+            FieldInfo nextField = player.GetField("_smtcNext", priv);
+            FieldInfo totalField = player.GetField("_smtcTotal", priv);
+            FieldInfo draggingField = player.GetField("_smtcDragging", priv);
+            if (refresh == null || progressField == null || prevField == null || playField == null
+                || nextField == null || totalField == null || draggingField == null)
+            {
+                Fail("PlayerView.RefreshCore or its SMTC transport fields are missing");
+                return;
+            }
+            foreach (string name in new[] { "SmtcState", "SmtcPosition", "SmtcDuration" })
+            {
+                if (stateType.GetField(name) == null)
+                {
+                    Fail("UiState." + name + " is missing, so the overlay cannot draw the external timeline");
+                    return;
+                }
+            }
+            var prev = (Button)prevField.GetValue(view);
+            var playButton = (Button)playField.GetValue(view);
+            var next = (Button)nextField.GetValue(view);
+            var progress = (Slider)progressField.GetValue(view);
+            var total = (TextBlock)totalField.GetValue(view);
+            Action<object, string, object> set = delegate(object state, string name, object value)
+            {
+                stateType.GetField(name).SetValue(state, value);
+            };
+            object live = Activator.CreateInstance(stateType);
+            set(live, "SmtcFollow", true);
+            set(live, "SmtcState", "playing");
+            set(live, "SmtcTitle", "小薇");
+            set(live, "SmtcArtist", "黄品源");
+            set(live, "SmtcSource", "Spotify Free");
+            set(live, "SmtcCanPrevious", false);
+            set(live, "SmtcCanToggle", true);
+            set(live, "SmtcCanNext", false);
+            set(live, "SmtcCanSeek", true);
+            set(live, "SmtcPosition", 72.0);
+            set(live, "SmtcDuration", 236.0);
+            refresh.Invoke(view, new object[] { live });
+            if (overlay.Visibility != Visibility.Visible || prev.IsEnabled || !playButton.IsEnabled
+                || next.IsEnabled || !progress.IsEnabled)
+            {
+                Fail("the SMTC overlay/controls do not follow SmtcFollow/SmtcCan*: visible="
+                    + overlay.Visibility + " prev=" + prev.IsEnabled + " play=" + playButton.IsEnabled
+                    + " next=" + next.IsEnabled + " seek=" + progress.IsEnabled);
+                return;
+            }
+            if (!Same(total.Text, "3:56") || Math.Abs(progress.Value - 72.0) > 0.01)
+            {
+                Fail("the external timeline is not drawn: total=" + total.Text + " value=" + progress.Value);
+                return;
+            }
+            Type iconType = asm.GetType("Hd2Qd.HD2Music.Icon", true);
+            var pauseIcon = (Geometry)iconType.GetField("Pause", BindingFlags.Static | BindingFlags.Public).GetValue(null);
+            var playGlyph = (Geometry)iconType.GetField("Play", BindingFlags.Static | BindingFlags.Public).GetValue(null);
+            var middle = (System.Windows.Shapes.Path)playButton.Content;
+            if (!ReferenceEquals(middle.Data, pauseIcon))
+            {
+                Fail("the middle transport button does not show Pause while the player is playing");
+                return;
+            }
+
+            object idle = Activator.CreateInstance(stateType);
+            set(idle, "SmtcFollow", true);
+            set(idle, "SmtcState", "paused");
+            set(idle, "SmtcCanPrevious", true);
+            set(idle, "SmtcCanToggle", false);
+            set(idle, "SmtcCanNext", true);
+            set(idle, "SmtcCanSeek", false);
+            set(idle, "SmtcDuration", 0.0);
+            set(idle, "SmtcPosition", 0.0);
+            refresh.Invoke(view, new object[] { idle });
+            if (!prev.IsEnabled || playButton.IsEnabled || !next.IsEnabled || progress.IsEnabled)
+            {
+                Fail("the SMTC controls do not grey out with the capabilities: prev=" + prev.IsEnabled
+                    + " play=" + playButton.IsEnabled + " next=" + next.IsEnabled + " seek=" + progress.IsEnabled);
+                return;
+            }
+            if (!Same(total.Text, "--:--"))
+            {
+                Fail("a zero duration shows an invented total: " + total.Text);
+                return;
+            }
+            if (!ReferenceEquals(middle.Data, playGlyph))
+            {
+                Fail("the middle transport button does not show Play while the player is paused");
+                return;
+            }
+
+            // The slider has two independent gates: the session's seek capability and a real
+            // duration. Neither alone may enable it.
+            object noSeek = Activator.CreateInstance(stateType);
+            set(noSeek, "SmtcFollow", true);
+            set(noSeek, "SmtcCanSeek", false);
+            set(noSeek, "SmtcDuration", 236.0);
+            set(noSeek, "SmtcPosition", 30.0);
+            refresh.Invoke(view, new object[] { noSeek });
+            if (progress.IsEnabled)
+            {
+                Fail("the slider is enabled although the session cannot seek");
+                return;
+            }
+            object noDuration = Activator.CreateInstance(stateType);
+            set(noDuration, "SmtcFollow", true);
+            set(noDuration, "SmtcCanSeek", true);
+            set(noDuration, "SmtcDuration", 0.0);
+            refresh.Invoke(view, new object[] { noDuration });
+            if (progress.IsEnabled || !Same(total.Text, "--:--"))
+            {
+                Fail("a seekable session without a duration enables the slider or invents a total: "
+                    + progress.IsEnabled + " " + total.Text);
+                return;
+            }
+
+            // A drag owns the thumb until the button is released; the refresh must not snap it
+            // back to the last polled position while the pointer is still down.
+            object drag = Activator.CreateInstance(stateType);
+            set(drag, "SmtcFollow", true);
+            set(drag, "SmtcCanSeek", true);
+            set(drag, "SmtcDuration", 200.0);
+            set(drag, "SmtcPosition", 50.0);
+            refresh.Invoke(view, new object[] { drag });
+            if (Math.Abs(progress.Value - 50.0) > 0.01)
+            {
+                Fail("the slider does not start at the external position: " + progress.Value);
+                return;
+            }
+            draggingField.SetValue(view, true);
+            set(drag, "SmtcPosition", 90.0);
+            refresh.Invoke(view, new object[] { drag });
+            double held = progress.Value;
+            draggingField.SetValue(view, false);
+            refresh.Invoke(view, new object[] { drag });
+            if (Math.Abs(held - 50.0) > 0.01 || Math.Abs(progress.Value - 90.0) > 0.01)
+            {
+                Fail("a drag is overwritten by the refresh: held=" + held + " after=" + progress.Value);
+                return;
+            }
+
+            // The song block carries the album between the artist and the source row; a player
+            // that publishes no album must collapse the line instead of leaving an empty gap.
+            FieldInfo albumField = player.GetField("_smtcAlbum", priv);
+            if (albumField == null || stateType.GetField("SmtcAlbum") == null)
+            {
+                Fail("PlayerView._smtcAlbum or UiState.SmtcAlbum is missing");
+                return;
+            }
+            var album = (TextBlock)albumField.GetValue(view);
+            object withAlbum = Activator.CreateInstance(stateType);
+            set(withAlbum, "SmtcFollow", true);
+            set(withAlbum, "SmtcTitle", "小薇");
+            set(withAlbum, "SmtcArtist", "黄品源");
+            set(withAlbum, "SmtcAlbum", "简单情歌");
+            refresh.Invoke(view, new object[] { withAlbum });
+            if (!Same(album.Text, "简单情歌") || album.Visibility != Visibility.Visible
+                || album.FontSize != 13.0)
+            {
+                Fail("the album line does not show the snapshot album: text=\"" + album.Text
+                    + "\" visible=" + album.Visibility + " size=" + album.FontSize);
+                return;
+            }
+            object noAlbum = Activator.CreateInstance(stateType);
+            set(noAlbum, "SmtcFollow", true);
+            set(noAlbum, "SmtcTitle", "小薇");
+            set(noAlbum, "SmtcArtist", "黄品源");
+            set(noAlbum, "SmtcAlbum", "");
+            refresh.Invoke(view, new object[] { noAlbum });
+            if (album.Visibility != Visibility.Collapsed || !Same(album.Text, ""))
+            {
+                Fail("an empty album does not collapse the line: text=\"" + album.Text
+                    + "\" visible=" + album.Visibility);
+                return;
+            }
+
+            object off = Activator.CreateInstance(stateType);
+            set(off, "SmtcFollow", false);
+            refresh.Invoke(view, new object[] { off });
+            if (overlay.Visibility != Visibility.Collapsed)
+            {
+                Fail("the SMTC overlay stays visible with follow off");
+                return;
+            }
+
+            foreach (string lang in new[] { "zh-CN.json", "en.json" })
+            {
+                string path = Path.Combine(root, "src", "Lang", lang);
+                if (!File.Exists(path))
+                {
+                    Fail("SMTC overlay: src/Lang/" + lang + " not found");
+                    return;
+                }
+                string text = File.ReadAllText(path);
+                foreach (string key in new[]
+                {
+                    "SMTC 模式 · 跟随外部播放器", "播放控制作用于外部播放器；游戏内显示歌曲、歌词与封面",
+                    "跟随中", "来源"
+                })
+                {
+                    if (!text.Contains("\"" + key + "\""))
+                    {
+                        Fail("SMTC overlay: " + lang + " lacks the key " + key);
+                        return;
+                    }
+                }
+            }
+            Pass("SMTC overlay covers the page, scales with the window and gates controls");
+        }
+
         static void CheckSmtcFollow(Assembly asm)
         {
             Type lyrics = asm.GetType("Hd2Qd.HD2Music.SmtcLyrics", true);
@@ -2348,7 +2656,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("SmtcCapabilities/SmtcSource is missing");
                 return;
             }
-            foreach (string name in new[] { "CanToggle", "CanPrevious", "CanNext", "CanSeek", "Source" })
+            foreach (string name in new[] { "Album", "CanToggle", "CanPrevious", "CanNext", "CanSeek", "Source" })
             {
                 if (snapshotType.GetField(name) == null)
                 {
@@ -2356,7 +2664,7 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
-            foreach (string name in new[] { "SmtcSource", "SmtcCanToggle", "SmtcCanPrevious", "SmtcCanNext", "SmtcCanSeek", "SmtcCoverBytes" })
+            foreach (string name in new[] { "SmtcAlbum", "SmtcSource", "SmtcCanToggle", "SmtcCanPrevious", "SmtcCanNext", "SmtcCanSeek", "SmtcCoverBytes" })
             {
                 if (stateType.GetField(name) == null)
                 {

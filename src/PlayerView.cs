@@ -42,6 +42,27 @@ namespace Hd2Qd.HD2Music
         Border _sheet;
         Grid _overlay;
 
+        // The SMTC follow surface: a scrim over rows 1-2 with one now-playing card, built once
+        // and painted from the snapshot. The settings sheet stays above it and the title bar
+        // below it, so the header's SMTC switch can always turn follow off again.
+        Grid _smtcOverlay;
+        Border _smtcCard;
+        StackPanel _smtcBanner;
+        Image _smtcCover;
+        Slider _smtcProgress;
+        Button _smtcPrev;
+        Button _smtcPlay;
+        Button _smtcNext;
+        System.Windows.Shapes.Path _smtcPlayIcon;
+        TextBlock _smtcTitle;
+        TextBlock _smtcArtist;
+        TextBlock _smtcAlbum;
+        TextBlock _smtcSource;
+        TextBlock _smtcTime;
+        TextBlock _smtcTotal;
+        bool _smtcDragging;
+        byte[] _smtcCoverBytes;
+
         Image _cover;
         TextBlock _title;
         TextBlock _artist;
@@ -295,6 +316,18 @@ namespace Hd2Qd.HD2Music
             Grid.SetColumn(_dock, 1);
             Panel.SetZIndex(_dock, 5);
             root.Children.Add(_dock);
+
+            // While following an external player the page area and the status bar go under a
+            // scrim; row 0 is never covered, so the header's SMTC switch stays clickable.
+            _smtcOverlay = BuildSmtcOverlay();
+            Grid.SetRow(_smtcOverlay, 1);
+            Grid.SetRowSpan(_smtcOverlay, 2);
+            Grid.SetColumnSpan(_smtcOverlay, 2);
+            Panel.SetZIndex(_smtcOverlay, 8);
+            root.Children.Add(_smtcOverlay);
+            // the card scales with the window, exactly like the approved render; the overlay
+            // itself is shorter (rows 1-2), so the view's own size is the layout input
+            SizeChanged += delegate { LayoutSmtcOverlay(); };
 
             // a sibling of the transport, above it in Z order: the room's pending-decision
             // card slides in over the page area rather than being clipped inside one page
@@ -967,6 +1000,378 @@ namespace Hd2Qd.HD2Music
             card.Child = grid;
             BuildVolumePopup();
             return card;
+        }
+
+        // ---------------------------------------------------------------- SMTC overlay
+
+        Grid BuildSmtcOverlay()
+        {
+            Grid overlay = new Grid
+            {
+                Background = Theme.B("Scrim"),
+                Visibility = Visibility.Collapsed
+            };
+
+            _smtcBanner = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false
+            };
+            StackPanel modeRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            modeRow.Children.Add(new Border
+            {
+                Width = 6.0,
+                Height = 6.0,
+                Background = Theme.Yellow,
+                Margin = new Thickness(0.0, 1.0, 8.0, 0.0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            modeRow.Children.Add(new TextBlock
+            {
+                Text = "SMTC 模式 · 跟随外部播放器",
+                FontFamily = Theme.Font("Mono"),
+                FontSize = 13.0,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Ink,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            _smtcBanner.Children.Add(modeRow);
+            _smtcBanner.Children.Add(new TextBlock
+            {
+                Text = "播放控制作用于外部播放器；游戏内显示歌曲、歌词与封面",
+                FontSize = 12.0,
+                Foreground = Theme.Muted,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
+            });
+            overlay.Children.Add(_smtcBanner);
+
+            _smtcCard = BuildSmtcCard();
+            overlay.Children.Add(_smtcCard);
+            return overlay;
+        }
+
+        Border BuildSmtcCard()
+        {
+            StackPanel stack = new StackPanel();
+
+            Grid head = new Grid();
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.Children.Add(SectionLabel("外部播放器"));
+            StackPanel live = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            live.Children.Add(new Border
+            {
+                Width = 7.0,
+                Height = 7.0,
+                CornerRadius = new CornerRadius(4.0),
+                Background = Theme.Yellow,
+                Margin = new Thickness(0.0, 0.0, 6.0, 0.0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            live.Children.Add(Mono("跟随中", 11.0, Theme.Yellow));
+            Grid.SetColumn(live, 1);
+            head.Children.Add(live);
+            stack.Children.Add(head);
+
+            Grid info = new Grid { Margin = new Thickness(0.0, 14.0, 0.0, 0.0) };
+            info.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            info.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16.0) });
+            info.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            _smtcCover = new Image { Width = 120.0, Height = 120.0, Stretch = Stretch.UniformToFill };
+            Grid coverBox = new Grid { Background = Theme.Ground900 };
+            coverBox.Children.Add(new TextBlock
+            {
+                Text = "♪",
+                FontSize = 44.0,
+                Foreground = Theme.Grid,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            });
+            coverBox.Children.Add(_smtcCover);
+            info.Children.Add(new Border
+            {
+                BorderBrush = Theme.Grid,
+                BorderThickness = new Thickness(1.0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Child = coverBox
+            });
+
+            StackPanel facts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            _smtcTitle = new TextBlock
+            {
+                Text = "",
+                FontSize = 24.0,
+                FontWeight = FontWeights.Bold,
+                Foreground = Theme.Ink,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            facts.Children.Add(_smtcTitle);
+            _smtcArtist = new TextBlock
+            {
+                Text = "",
+                FontSize = 15.0,
+                Foreground = Theme.Ink,
+                Margin = new Thickness(0.0, 10.0, 0.0, 0.0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            facts.Children.Add(_smtcArtist);
+            // the album sits between the artist and the source row; a player that publishes
+            // none collapses it, so the block keeps one rhythm instead of an empty gap
+            _smtcAlbum = new TextBlock
+            {
+                Text = "",
+                FontSize = 13.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 6.0, 0.0, 0.0),
+                TextWrapping = TextWrapping.NoWrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Visibility = Visibility.Collapsed
+            };
+            facts.Children.Add(_smtcAlbum);
+            StackPanel sourceRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0.0, 20.0, 0.0, 0.0)
+            };
+            sourceRow.Children.Add(new TextBlock
+            {
+                Text = "来源",
+                FontSize = 12.0,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
+            });
+            _smtcSource = Mono("", 12.0, Theme.Muted);
+            _smtcSource.TextTrimming = TextTrimming.CharacterEllipsis;
+            sourceRow.Children.Add(_smtcSource);
+            facts.Children.Add(sourceRow);
+            Grid.SetColumn(facts, 2);
+            info.Children.Add(facts);
+            stack.Children.Add(info);
+
+            stack.Children.Add(new Border
+            {
+                Height = 1.0,
+                Background = Theme.Grid,
+                Margin = new Thickness(0.0, 20.0, 0.0, 18.0)
+            });
+
+            _smtcProgress = new Slider
+            {
+                Minimum = 0.0,
+                Maximum = 1.0,
+                Height = 14.0,
+                VerticalAlignment = VerticalAlignment.Center,
+                Style = Theme.S("Range")
+            };
+            _smtcProgress.PreviewMouseDown += delegate { _smtcDragging = true; };
+            _smtcProgress.PreviewMouseUp += delegate
+            {
+                _smtcDragging = false;
+                _engine.SmtcSeek(_smtcProgress.Value);
+            };
+            stack.Children.Add(_smtcProgress);
+
+            Grid times = new Grid { Height = 16.0, Margin = new Thickness(0.0, 6.0, 0.0, 0.0) };
+            _smtcTime = Mono("0:00", 11.0, Theme.Muted);
+            _smtcTotal = Mono("--:--", 11.0, Theme.Muted);
+            _smtcTotal.HorizontalAlignment = HorizontalAlignment.Right;
+            times.Children.Add(_smtcTime);
+            times.Children.Add(_smtcTotal);
+            stack.Children.Add(times);
+
+            StackPanel controls = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0.0, 14.0, 0.0, 0.0)
+            };
+            _smtcPrev = SmtcTransportButton(Icon.Previous, delegate { _engine.SmtcPrevious(); }, "上一首", false);
+            _smtcPlay = SmtcTransportButton(Icon.Play, delegate { _engine.SmtcToggle(); }, "播放", true);
+            _smtcPlayIcon = (System.Windows.Shapes.Path)_smtcPlay.Content;
+            _smtcNext = SmtcTransportButton(Icon.Next, delegate { _engine.SmtcNext(); }, "下一首", false);
+            controls.Children.Add(_smtcPrev);
+            controls.Children.Add(new Border { Width = 8.0 });
+            controls.Children.Add(_smtcPlay);
+            controls.Children.Add(new Border { Width = 8.0 });
+            controls.Children.Add(_smtcNext);
+            stack.Children.Add(controls);
+
+            return new Border
+            {
+                Background = Theme.Ground700,
+                BorderBrush = Theme.Grid,
+                BorderThickness = new Thickness(1.0),
+                Padding = new Thickness(16.0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = stack
+            };
+        }
+
+        static Button SmtcTransportButton(Geometry icon, Action action, string tip, bool primary)
+        {
+            System.Windows.Shapes.Path glyph = new System.Windows.Shapes.Path
+            {
+                Data = icon,
+                Fill = primary ? Theme.TapeInk : Theme.Ink,
+                Width = 16.0,
+                Height = 16.0,
+                Stretch = Stretch.Uniform,
+                IsHitTestVisible = false
+            };
+            Button button = new Button
+            {
+                Content = glyph,
+                Style = Theme.S(primary ? "Primary" : "Ghost"),
+                Width = 34.0,
+                Height = 34.0,
+                MinWidth = 34.0,
+                MinHeight = 34.0,
+                Padding = new Thickness(0.0),
+                ToolTip = tip
+            };
+            button.Click += delegate
+            {
+                try
+                {
+                    action();
+                }
+                catch
+                {
+                }
+            };
+            return button;
+        }
+
+        /// <summary>The card is the one responsive surface: it scales with the window, so a big
+        /// cover never pushes the transport off the bottom.</summary>
+        internal void LayoutSmtcOverlay()
+        {
+            if (_smtcOverlay == null)
+            {
+                return;
+            }
+            LayoutSmtcOverlay(ActualWidth, ActualHeight);
+        }
+
+        internal void LayoutSmtcOverlay(double width, double height)
+        {
+            if (_smtcCard == null || width <= 0.0 || height <= 0.0)
+            {
+                return;
+            }
+            double cardWidth = Math.Max(520.0, Math.Min(width * 0.62, Math.Min(760.0, width - 96.0)));
+            double cover = Math.Max(120.0, Math.Min(Math.Min(cardWidth * 0.30, height * 0.26), 200.0));
+            _smtcCard.Width = cardWidth;
+            _smtcCard.Margin = new Thickness(0.0, Math.Max(96.0, height * 0.15),
+                0.0, Math.Max(20.0, height * 0.04));
+            _smtcCover.Width = cover;
+            _smtcCover.Height = cover;
+            _smtcTitle.FontSize = Math.Max(20.0, Math.Min(cardWidth / 26.0, 28.0));
+            _smtcBanner.Margin = new Thickness(0.0, Math.Max(34.0, height * 0.06), 0.0, 0.0);
+        }
+
+        /// <summary>The overlay is a mode, not a page: it is visible exactly while follow is on,
+        /// and every control in it is gated by what the session says it can do.</summary>
+        void RefreshSmtc(UiState state)
+        {
+            if (_smtcOverlay == null)
+            {
+                return;
+            }
+            if (state == null || !state.SmtcFollow)
+            {
+                _smtcOverlay.Visibility = Visibility.Collapsed;
+                // hiding mid-drag means no mouse-up ever arrives; the next follow must not
+                // start with a stuck thumb that ignores every refresh
+                _smtcDragging = false;
+                return;
+            }
+            if (_smtcOverlay.Visibility != Visibility.Visible)
+            {
+                _smtcOverlay.Visibility = Visibility.Visible;
+                LayoutSmtcOverlay();
+            }
+            string title = state.SmtcTitle ?? "";
+            _smtcTitle.Text = string.IsNullOrEmpty(title)
+                ? I18n.Text("未检测到正在播放的外部播放器") : title;
+            _smtcArtist.Text = state.SmtcArtist ?? "";
+            string album = (state.SmtcAlbum ?? "").Trim();
+            _smtcAlbum.Text = album;
+            _smtcAlbum.Visibility = album.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            _smtcSource.Text = string.IsNullOrEmpty(state.SmtcSource) ? "—" : state.SmtcSource;
+            bool playing = string.Equals(state.SmtcState, "playing", StringComparison.OrdinalIgnoreCase);
+            _smtcPlayIcon.Data = playing ? Icon.Pause : Icon.Play;
+            _smtcPlay.ToolTip = playing ? "暂停" : "播放";
+            _smtcPrev.IsEnabled = state.SmtcCanPrevious;
+            _smtcPlay.IsEnabled = state.SmtcCanToggle;
+            _smtcNext.IsEnabled = state.SmtcCanNext;
+            double duration = state.SmtcDuration;
+            if (double.IsNaN(duration) || double.IsInfinity(duration) || duration < 0.0)
+            {
+                duration = 0.0;
+            }
+            _smtcProgress.IsEnabled = state.SmtcCanSeek && duration > 0.0;
+            _smtcTotal.Text = duration > 0.0 ? Util.FormatTime(duration) : "--:--";
+            // A drag owns the thumb until the button is released; a refresh that wrote the last
+            // polled position back would make the slider fight the pointer.
+            if (!_smtcDragging)
+            {
+                _smtcProgress.Maximum = Math.Max(1.0, duration);
+                double position = state.SmtcPosition;
+                if (double.IsNaN(position) || double.IsInfinity(position) || position < 0.0)
+                {
+                    position = 0.0;
+                }
+                _smtcProgress.Value = Math.Min(position, _smtcProgress.Maximum);
+            }
+            _smtcTime.Text = Util.FormatTime(_smtcProgress.Value);
+            RefreshSmtcCover(state.SmtcCoverBytes);
+        }
+
+        /// <summary>The raw thumbnail stays the same array instance while the song does not
+        /// change, so reference identity is the decode trigger; decoding on every 300 ms tick
+        /// would rebuild the bitmap for a still picture.</summary>
+        void RefreshSmtcCover(byte[] bytes)
+        {
+            if (ReferenceEquals(bytes, _smtcCoverBytes))
+            {
+                return;
+            }
+            _smtcCoverBytes = bytes;
+            _smtcCover.Source = null;
+            if (bytes == null || bytes.Length == 0)
+            {
+                return;
+            }
+            try
+            {
+                BitmapImage image = new BitmapImage();
+                image.BeginInit();
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.DecodePixelWidth = 200;
+                image.StreamSource = new MemoryStream(bytes);
+                image.EndInit();
+                image.Freeze();
+                _smtcCover.Source = image;
+            }
+            catch
+            {
+                _smtcCover.Source = null;
+            }
         }
 
         void ToggleMute()
@@ -3091,6 +3496,7 @@ namespace Hd2Qd.HD2Music
                     ? I18n.Text("在线助手已在运行，SMTC 由助手接管")
                     : I18n.Text("跟随外部播放器（SMTC）");
             }
+            RefreshSmtc(state);
             string stateName = (state.State ?? "idle").ToUpperInvariant();
             _stateText.Text = stateName;
             _stateText.Foreground = state.State == "playing" ? Theme.Yellow : (state.State == "paused" || state.State == "buffering" ? Theme.Blue : Theme.Muted);

@@ -4328,11 +4328,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				SmtcSnapshot follow = _smtcSnapshot;
 				obj.SmtcTitle = follow != null && follow.HasSession ? follow.Title : "";
 				obj.SmtcArtist = follow != null && follow.HasSession ? follow.Artist : "";
+				obj.SmtcAlbum = follow != null && follow.HasSession ? follow.Album : "";
 				obj.SmtcSource = follow != null && follow.HasSession ? follow.Source : "";
 				obj.SmtcCanToggle = follow != null && follow.HasSession && follow.CanToggle;
 				obj.SmtcCanPrevious = follow != null && follow.HasSession && follow.CanPrevious;
 				obj.SmtcCanNext = follow != null && follow.HasSession && follow.CanNext;
 				obj.SmtcCanSeek = follow != null && follow.HasSession && follow.CanSeek;
+				obj.SmtcState = follow != null && follow.HasSession ? (follow.State ?? "idle") : "idle";
+				obj.SmtcPosition = follow != null && follow.HasSession ? follow.Position : 0.0;
+				obj.SmtcDuration = follow != null && follow.HasSession ? follow.Duration : 0.0;
 				obj.SmtcCoverBytes = follow != null && follow.HasSession ? follow.CoverBytes : null;
 				obj.SmtcNotice = follow != null && follow.HasSession
 					? "跟随外部播放器（只读）"

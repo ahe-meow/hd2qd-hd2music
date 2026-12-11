@@ -200,6 +200,9 @@ internal sealed class SmtcSnapshot
 	public bool HasSession;
 	public string Title = "";
 	public string Artist = "";
+	/// <summary>The album the player publishes, empty when it publishes none; the overlay
+	/// collapses the line rather than leaving a gap under the artist.</summary>
+	public string Album = "";
 	public string State = "idle";
 	public string ListId = "smtc-0";
 	public double Position;
@@ -864,6 +867,7 @@ internal sealed class SmtcSession
 		_error = "";
 		string title = properties?.Title ?? "";
 		string artist = properties?.Artist ?? "";
+		string album = (properties?.AlbumTitle ?? "").Trim();
 		string subtitle = properties?.Subtitle ?? "";
 		GlobalSystemMediaTransportControlsSessionPlaybackInfo playback = session.GetPlaybackInfo();
 		string state = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
@@ -922,6 +926,7 @@ internal sealed class SmtcSession
 		snapshot.HasSession = true;
 		snapshot.Title = title;
 		snapshot.Artist = artist;
+		snapshot.Album = album;
 		snapshot.State = state;
 		snapshot.ListId = "smtc-" + _listSerial.ToString(CultureInfo.InvariantCulture);
 		snapshot.Position = position;
