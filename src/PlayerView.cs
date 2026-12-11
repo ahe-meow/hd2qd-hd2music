@@ -524,7 +524,7 @@ namespace Hd2Qd.HD2Music
                 Height = 34.0,
                 MinHeight = 34.0,
                 Padding = new Thickness(0.0),
-                FontSize = 9.5,
+                FontSize = 12.0,
                 FontWeight = FontWeights.SemiBold,
                 ToolTip = "设置"
             };
@@ -539,7 +539,7 @@ namespace Hd2Qd.HD2Music
                 Height = 34.0,
                 MinHeight = 34.0,
                 Padding = new Thickness(0.0),
-                FontSize = 9.5,
+                FontSize = 12.0,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Muted,
                 ToolTip = I18n.Text("跟随外部播放器（SMTC）")

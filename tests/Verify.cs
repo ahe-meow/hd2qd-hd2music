@@ -1500,6 +1500,31 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("the title-bar SMTC button does not match the other 34px header buttons");
                 return;
             }
+            // All three header buttons share one font size; a new button must not be 9.5 while
+            // the account button is 12.
+            if (!Regex.IsMatch(source, @"_accountButton = new Button\s*\{[^}]*FontSize = ([0-9.]+)",
+                    RegexOptions.Singleline)
+                || !Regex.IsMatch(source, @"_smtcButton = new Button\s*\{[^}]*FontSize = ([0-9.]+)",
+                    RegexOptions.Singleline))
+            {
+                Fail("header button font sizes cannot be read from PlayerView.cs");
+                return;
+            }
+            string accountSize = Regex.Match(source, @"_accountButton = new Button\s*\{[^}]*FontSize = ([0-9.]+)",
+                RegexOptions.Singleline).Groups[1].Value;
+            string smtcSize = Regex.Match(source, @"_smtcButton = new Button\s*\{[^}]*FontSize = ([0-9.]+)",
+                RegexOptions.Singleline).Groups[1].Value;
+            if (!Regex.IsMatch(source, @"Button gear = new Button\s*\{[^}]*FontSize = ([0-9.]+)", RegexOptions.Singleline))
+            {
+                Fail("the settings button font size cannot be read from PlayerView.cs");
+                return;
+            }
+            string gearSize = Regex.Match(source, @"Button gear = new Button\s*\{[^}]*FontSize = ([0-9.]+)", RegexOptions.Singleline).Groups[1].Value;
+            if (!Same(accountSize, smtcSize) || !Same(accountSize, gearSize))
+            {
+                Fail("title-bar font sizes differ: account=" + accountSize + " SET=" + gearSize + " SMTC=" + smtcSize);
+                return;
+            }
             Pass("PlayerView has a title-bar SMTC button and no settings-sheet block");
         }
 
