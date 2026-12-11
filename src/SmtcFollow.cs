@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.RegularExpressions;
 using Windows.Media.Control;
+using Windows.Storage.Streams;
 
 namespace Hd2Qd.HD2Music;
 
@@ -209,6 +212,14 @@ internal sealed class SmtcSnapshot
 	public bool HasPrevious;
 	public bool HasNext;
 	public string Error = "";
+
+	// Set by Engine after the SMTC thumbnail is decoded into the game's cover files. The raw
+	// image bytes live in SmtcSession only; state rows carry keys, never the bitmap itself.
+	public bool HasCover;
+	public string CoverKey = "";
+	public string CoverTextureKey = "";
+	public string MiniKey = "";
+	public byte[] CoverBytes;
 }
 
 /// <summary>Raised when WinRT itself cannot provide a media session manager: the contract is
@@ -352,6 +363,12 @@ internal static class SmtcStateLines
 			"next_lyric_translation=",
 			"world_timing=1"
 		};
+		if (live && snapshot.HasCover)
+		{
+			rows.Add("cover_key=" + Util.Clean(snapshot.CoverKey));
+			rows.Add("cover_texture_key=" + Util.Clean(snapshot.CoverTextureKey));
+			rows.Add("mini_texture_key=" + Util.Clean(snapshot.MiniKey));
+		}
 		if (live && snapshot.HasPrevious)
 		{
 			rows.Add("world_timed=previous\t" + (snapshot.LyricIndex - 1).ToString(CultureInfo.InvariantCulture)
@@ -382,6 +399,77 @@ internal sealed class SmtcSession
 	string _error = "";
 	SmtcSnapshot _lastGood;
 	SmtcConfig _config;
+	byte[] _coverBytes;
+	string _coverKey = "";
+	DateTime _nextCoverTry;
+
+	/// <summary>Verify seam: an offline thumbnail source returns the same bytes WinRT would.
+	/// Production always reads GlobalSystemMediaTransportControlsSessionMediaProperties.Thumbnail.</summary>
+	internal static Func<object, byte[]> ThumbnailSource;
+
+	/// <summary>Read at most max bytes, with a hard ceiling so a hostile thumbnail cannot allocate
+	/// megabytes inside the 200 ms state loop. A partially copied image is useless: return null
+	/// when the source has more than the cap.</summary>
+	internal static byte[] CopyBounded(Stream input, int max)
+	{
+		if (input == null || max <= 0)
+		{
+			return null;
+		}
+		using (MemoryStream output = new MemoryStream())
+		{
+			byte[] buffer = new byte[8192];
+			int read;
+			while (output.Length < max
+				&& (read = input.Read(buffer, 0, Math.Min(buffer.Length, max - (int)output.Length))) > 0)
+			{
+				output.Write(buffer, 0, read);
+			}
+			return output.ToArray();
+		}
+	}
+
+	/// <summary>The thumbnail is a stream reference, not a path or URL. Open it with a short
+	/// deadline and copy a bounded image; any failure means no cover, never a stalled loop.</summary>
+	internal static byte[] ReadThumbnail(object properties)
+	{
+		Func<object, byte[]> seam = ThumbnailSource;
+		if (seam != null)
+		{
+			try
+			{
+				return seam(properties);
+			}
+			catch
+			{
+				return null;
+			}
+		}
+		try
+		{
+			GlobalSystemMediaTransportControlsSessionMediaProperties media =
+				properties as GlobalSystemMediaTransportControlsSessionMediaProperties;
+			IRandomAccessStreamReference reference = media?.Thumbnail;
+			if (reference == null)
+			{
+				return null;
+			}
+			System.Threading.Tasks.Task<IRandomAccessStreamWithContentType> task = reference.OpenReadAsync().AsTask();
+			if (!task.Wait(TimeSpan.FromMilliseconds(300.0)))
+			{
+				return null;
+			}
+			using (IRandomAccessStream stream = task.Result)
+			using (Stream input = stream.AsStreamForRead())
+			{
+				return CopyBounded(input, 786432);
+			}
+		}
+		catch
+		{
+			return null;
+		}
+	}
 
 	/// <summary>The ini describes one follow session, not every 200 ms poll: parse it on the
 	/// first poll and re-read only when Engine builds a new SmtcSession (the next enable).</summary>
@@ -545,6 +633,18 @@ internal sealed class SmtcSession
 			_lastKey = key;
 			_listSerial++;
 			_timeline.Reset();
+			// a new song must never keep the previous artwork; the next poll may read one
+			_coverBytes = null;
+			_coverKey = "";
+			_nextCoverTry = DateTime.MinValue;
+		}
+		// Thumbnail is a stream reference: read it at most once per song, with a short retry
+		// window for players that publish artwork after the first metadata update.
+		if (_coverBytes == null && now >= _nextCoverTry)
+		{
+			_coverBytes = ReadThumbnail(properties);
+			_coverKey = _coverBytes == null ? "" : key;
+			_nextCoverTry = _coverBytes == null ? now.AddSeconds(2.0) : DateTime.MaxValue;
 		}
 		SmtcSnapshot lyric = _timeline.Advance(text.Lyric, position) ?? new SmtcSnapshot { LyricIndex = -1 };
 		snapshot.HasSession = true;
@@ -554,6 +654,7 @@ internal sealed class SmtcSession
 		snapshot.ListId = "smtc-" + _listSerial.ToString(CultureInfo.InvariantCulture);
 		snapshot.Position = position;
 		snapshot.Duration = duration;
+		snapshot.CoverBytes = string.Equals(_coverKey, key, StringComparison.Ordinal) ? _coverBytes : null;
 		snapshot.LyricIndex = lyric.LyricIndex;
 		snapshot.Lyric = lyric.Lyric;
 		snapshot.NextLyric = text.Next;

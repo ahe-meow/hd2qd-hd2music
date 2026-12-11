@@ -1619,7 +1619,7 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
-            foreach (string banned in new[] { "cover", "seek_ready=", "queue_hit=", "local_row=", "title=外部", "artist=外部" })
+            foreach (string banned in new[] { "seek_ready=", "queue_hit=", "local_row=", "title=外部", "artist=外部" })
             {
                 if (text.Contains(banned))
                 {
@@ -1634,6 +1634,28 @@ namespace Hd2Qd.HD2Music.Verify
             if (idleText.Contains("title=Song") || idleText.Contains("artist=Artist") || idleText.Contains("duration=235.500"))
             {
                 Fail("SMTC idle snapshot published stale display rows");
+                return;
+            }
+            // A decoded thumbnail publishes the same three cover keys the online helper writes;
+            // without one the rows must stay absent so a stale cover cannot decorate a new song.
+            snapshot.GetField("HasCover").SetValue(snap, true);
+            snapshot.GetField("CoverKey").SetValue(snap, "cover-image");
+            snapshot.GetField("CoverTextureKey").SetValue(snap, "texture-id");
+            snapshot.GetField("MiniKey").SetValue(snap, "mini-id");
+            var covered = (List<string>)lines.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { snap, 1700000000L });
+            string coveredText = string.Join("\n", covered);
+            foreach (string want in new[] { "cover_key=cover-image", "cover_texture_key=texture-id", "mini_texture_key=mini-id" })
+            {
+                if (!coveredText.Contains(want))
+                {
+                    Fail("SMTC state lines lack " + want);
+                    return;
+                }
+            }
+            if (text.Contains("cover_key=") || idleText.Contains("cover_key="))
+            {
+                Fail("SMTC state rows published a cover without a decoded thumbnail");
                 return;
             }
             Pass("SMTC lyrics parse markers and build read-only state lines");
@@ -2207,6 +2229,67 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(publishRoot, true); } catch { }
             }
+
+            // A decoded thumbnail must reach the game's three cover files and the state rows;
+            // without one the same path must publish no cover keys and leave no stale files.
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.SmtcSession", true);
+            MethodInfo thumbReader = sessionType.GetMethod("ReadThumbnail", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            MethodInfo bounded = sessionType.GetMethod("CopyBounded", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo thumbSeam = sessionType.GetField("ThumbnailSource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (thumbReader == null || bounded == null || thumbSeam == null)
+            {
+                Fail("SMTC thumbnail read seams are missing");
+                return;
+            }
+            var capped = (byte[])bounded.Invoke(null, new object[] { new MemoryStream(new byte[200000]), 1024 });
+            if (capped == null || capped.Length != 1024)
+            {
+                Fail("SMTC thumbnail copy did not respect the byte cap");
+                return;
+            }
+            byte[] fakePng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==");
+            thumbSeam.SetValue(null, (Func<object, byte[]>)(o => fakePng));
+            try
+            {
+                var read = (byte[])thumbReader.Invoke(null, new object[] { new object() });
+                if (read == null || read.Length != fakePng.Length)
+                {
+                    Fail("SMTC thumbnail seam did not return the injected image");
+                    return;
+                }
+            }
+            finally
+            {
+                thumbSeam.SetValue(null, null);
+            }
+            publishFollow.Invoke(publisher, new object[] { true });
+            object coverSnap = Activator.CreateInstance(snapshot);
+            snapshot.GetField("HasSession").SetValue(coverSnap, true);
+            snapshot.GetField("State").SetValue(coverSnap, "playing");
+            snapshot.GetField("CoverBytes").SetValue(coverSnap, fakePng);
+            publishSnapshot.SetValue(publisher, coverSnap);
+            publishState.Invoke(publisher, null);
+            string coverState = File.Exists(statePath) ? File.ReadAllText(statePath) : "";
+            bool coverFiles = File.Exists(Path.Combine(publishRoot, "ncm_cover_texture.dat"))
+                && File.Exists(Path.Combine(publishRoot, "ncm_cover_preview.dat"))
+                && File.Exists(Path.Combine(publishRoot, "ncm_mini_cover.dat"));
+            if (!coverFiles || !coverState.Contains("cover_key=") || !coverState.Contains("cover_texture_key=")
+                || !coverState.Contains("mini_texture_key="))
+            {
+                Fail("SMTC thumbnail did not publish the game's cover files and rows");
+                return;
+            }
+            object noCover = Activator.CreateInstance(snapshot);
+            snapshot.GetField("HasSession").SetValue(noCover, true);
+            publishSnapshot.SetValue(publisher, noCover);
+            publishState.Invoke(publisher, null);
+            string bareState = File.Exists(statePath) ? File.ReadAllText(statePath) : "";
+            if (bareState.Contains("cover_key=") || bareState.Contains("cover_texture_key="))
+            {
+                Fail("SMTC published a stale cover key after the song lost its thumbnail");
+                return;
+            }
+            Pass("SMTC thumbnail is bounded, decoded and published as game cover files and rows");
 
             string playerSource = File.ReadAllText(Path.Combine(repoRoot, "src", "PlayerView.cs"));
             if (!playerSource.Contains("SetSmtcFollow"))

@@ -7601,6 +7601,74 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
+	// SMTC artwork keys are written by the loop thread only; no other publisher owns them
+	// while follow is on. They are cleared on leaving follow so normal covers rebuild.
+	private byte[] _smtcCoverBytes;
+	private string _smtcCoverKey = "";
+	private string _smtcCoverTextureKey = "";
+	private string _smtcCoverMiniKey = "";
+
+	private void PublishSmtcCover(SmtcSnapshot snapshot)
+	{
+		byte[] image = snapshot.CoverBytes;
+		if (image == null || image.Length == 0)
+		{
+			snapshot.HasCover = false;
+			snapshot.CoverKey = "";
+			snapshot.CoverTextureKey = "";
+			snapshot.MiniKey = "";
+			_smtcCoverBytes = null;
+			_smtcCoverKey = "";
+			return;
+		}
+		if (ReferenceEquals(_smtcCoverBytes, image) && !string.IsNullOrEmpty(_smtcCoverKey))
+		{
+			snapshot.HasCover = true;
+			snapshot.CoverKey = _smtcCoverKey;
+			snapshot.CoverTextureKey = _smtcCoverTextureKey;
+			snapshot.MiniKey = _smtcCoverMiniKey;
+			return;
+		}
+		CoverArt art = CoverService.LoadBytes(image, 160, thumbnail: false);
+		string textureKey = TextureKey(art.Texture);
+		if (string.IsNullOrEmpty(textureKey))
+		{
+			_smtcCoverBytes = null;
+			_smtcCoverKey = "";
+			snapshot.HasCover = false;
+			return;
+		}
+		try
+		{
+			Util.AtomicWrite(Path.Combine(Root, "ncm_cover_texture.dat"), art.Texture);
+			if (!string.IsNullOrEmpty(art.Preview))
+			{
+				Util.AtomicWrite(Path.Combine(Root, "ncm_cover_preview.dat"),
+					"key=" + textureKey + "\ncover=" + art.Preview + "\ncover_tiles=" + art.Tiles + "\n");
+			}
+			string miniKey = TextureKey(art.Mini);
+			if (!string.IsNullOrEmpty(miniKey))
+			{
+				Util.AtomicWrite(Path.Combine(Root, "ncm_mini_cover.dat"), art.Mini);
+			}
+		}
+		catch
+		{
+			_smtcCoverBytes = null;
+			_smtcCoverKey = "";
+			snapshot.HasCover = false;
+			return;
+		}
+		_smtcCoverBytes = image;
+		_smtcCoverKey = textureKey;
+		_smtcCoverTextureKey = textureKey;
+		_smtcCoverMiniKey = TextureKey(art.Mini);
+		snapshot.HasCover = true;
+		snapshot.CoverKey = textureKey;
+		snapshot.CoverTextureKey = textureKey;
+		snapshot.MiniKey = _smtcCoverMiniKey;
+	}
+
 	private void Publish()
 	{
 		if (_lockedOut)
@@ -7611,6 +7679,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			// read-only follow: the external player is the only source, so only its rows go out
 			SmtcSnapshot snapshot = _smtcSnapshot ?? new SmtcSnapshot();
+			PublishSmtcCover(snapshot);
 			try
 			{
 				Util.AtomicWrite(Path.Combine(Root, "ncm_state.txt"),
