@@ -1512,6 +1512,7 @@ namespace Hd2Qd.HD2Music.Verify
             snapshot.GetField("State").SetValue(snap, "playing");
             snapshot.GetField("ListId").SetValue(snap, "smtc-3");
             snapshot.GetField("Position").SetValue(snap, 42.25);
+            snapshot.GetField("Duration").SetValue(snap, 235.5);
             snapshot.GetField("LyricIndex").SetValue(snap, 4);
             snapshot.GetField("Lyric").SetValue(snap, "当前句");
             snapshot.GetField("NextLyric").SetValue(snap, "下一句");
@@ -1520,7 +1521,7 @@ namespace Hd2Qd.HD2Music.Verify
             var rows = (List<string>)lines.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
                 .Invoke(null, new object[] { snap, 1700000000L });
             string text = string.Join("\n", rows);
-            foreach (string want in new[] { "time=1700000000", "source=smtc", "state=playing", "lyrics_on=1", "world_timing=1", "list_id=smtc-3", "lyric=当前句", "next_lyric=下一句", "world_timed=next\t5\t45.000\t下一句\t" })
+            foreach (string want in new[] { "time=1700000000", "source=smtc", "state=playing", "lyrics_on=1", "world_timing=1", "list_id=smtc-3", "title=Song", "artist=Artist", "duration=235.500", "lyric=当前句", "next_lyric=下一句", "world_timed=next\t5\t45.000\t下一句\t" })
             {
                 if (!text.Contains(want))
                 {
@@ -1528,13 +1529,22 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
-            foreach (string banned in new[] { "title=", "artist=", "duration=", "cover" })
+            foreach (string banned in new[] { "cover", "seek_ready=", "queue_hit=", "local_row=", "title=外部", "artist=外部" })
             {
                 if (text.Contains(banned))
                 {
                     Fail("SMTC state lines must not write " + banned);
                     return;
                 }
+            }
+            object idle = Activator.CreateInstance(snapshot);
+            var idleRows = (List<string>)lines.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { idle, 1700000000L });
+            string idleText = string.Join("\n", idleRows);
+            if (idleText.Contains("title=Song") || idleText.Contains("artist=Artist") || idleText.Contains("duration=235.500"))
+            {
+                Fail("SMTC idle snapshot published stale display rows");
+                return;
             }
             Pass("SMTC lyrics parse markers and build read-only state lines");
 
@@ -2081,8 +2091,10 @@ namespace Hd2Qd.HD2Music.Verify
                 bool followRows = followBody.Contains("time=") && followBody.Contains("source=smtc")
                     && followBody.Contains("state=playing") && followBody.Contains("lyrics_on=1")
                     && followBody.Contains("world_timing=1") && followBody.Contains("lyric=当前句");
-                bool smtcOnly = !followBody.Contains("title=") && !followBody.Contains("artist=")
-                    && !followBody.Contains("duration=") && !followBody.Contains("cover");
+                bool displayRows = followBody.Contains("title=Spotify Song") && followBody.Contains("artist=External Artist")
+                    && followBody.Contains("duration=0.000");
+                bool smtcOnly = !followBody.Contains("cover") && !followBody.Contains("seek_ready=")
+                    && !followBody.Contains("queue_hit=") && !followBody.Contains("local_row=");
                 bool noSideFiles = !File.Exists(Path.Combine(publishRoot, "ncm_browser.txt"))
                     && !File.Exists(Path.Combine(publishRoot, "ncm_spectrum.txt"));
                 publishSnapshot.SetValue(publisher, null);
@@ -2090,13 +2102,13 @@ namespace Hd2Qd.HD2Music.Verify
                 publishState.Invoke(publisher, null);
                 string normalBody = File.Exists(statePath) ? File.ReadAllText(statePath) : "";
                 bool normalRows = normalBody.Contains("source=") && normalBody.Contains("title=");
-                if (followRows && smtcOnly && noSideFiles && normalRows)
+                if (followRows && displayRows && smtcOnly && noSideFiles && normalRows)
                 {
                     Pass("Publish writes only SMTC rows while following and the normal rows again after");
                 }
                 else
                 {
-                    Fail("SMTC publish path: rows=" + followRows + " smtcOnly=" + smtcOnly
+                    Fail("SMTC publish path: rows=" + followRows + " display=" + displayRows + " smtcOnly=" + smtcOnly
                         + " noBrowserOrSpectrum=" + noSideFiles + " normalAfter=" + normalRows
                         + "\nfollow body:\n" + followBody);
                 }

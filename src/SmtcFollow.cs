@@ -199,6 +199,7 @@ internal sealed class SmtcSnapshot
 	public string State = "idle";
 	public string ListId = "smtc-0";
 	public double Position;
+	public double Duration;
 	public int LyricIndex = -1;
 	public string Lyric = "";
 	public string NextLyric = "";
@@ -340,6 +341,9 @@ internal static class SmtcStateLines
 			"list_id=" + (live ? snapshot.ListId : "smtc-0"),
 			"seek_serial=0",
 			"lyrics_on=1",
+			"title=" + Util.Clean(live ? snapshot.Title : ""),
+			"artist=" + Util.Clean(live ? snapshot.Artist : ""),
+			"duration=" + (live ? snapshot.Duration : 0.0).ToString("0.000", CultureInfo.InvariantCulture),
 			"pos=" + (snapshot != null ? snapshot.Position : 0.0).ToString("0.000", CultureInfo.InvariantCulture),
 			"lyric_index=" + (live ? snapshot.LyricIndex : -1).ToString(CultureInfo.InvariantCulture),
 			"lyric=" + Util.Clean(live ? snapshot.Lyric : ""),
@@ -549,6 +553,7 @@ internal sealed class SmtcSession
 		snapshot.State = state;
 		snapshot.ListId = "smtc-" + _listSerial.ToString(CultureInfo.InvariantCulture);
 		snapshot.Position = position;
+		snapshot.Duration = duration;
 		snapshot.LyricIndex = lyric.LyricIndex;
 		snapshot.Lyric = lyric.Lyric;
 		snapshot.NextLyric = text.Next;
