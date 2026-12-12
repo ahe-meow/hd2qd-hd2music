@@ -878,7 +878,8 @@ namespace Hd2Qd.HD2Music
                 Foreground = Theme.Ink,
                 TextWrapping = TextWrapping.Wrap,
                 MaxHeight = 76.0,
-                Margin = new Thickness(0.0, 8.0, 0.0, 4.0)
+                Margin = new Thickness(0.0, 8.0, 0.0, 4.0),
+                Tag = "raw"
             };
             info.Children.Add(_title);
             _artist = new TextBlock
@@ -886,7 +887,8 @@ namespace Hd2Qd.HD2Music
                 Text = "",
                 FontSize = 14.0,
                 Foreground = Theme.Muted,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Tag = "raw"
             };
             info.Children.Add(_artist);
             _album = new TextBlock
@@ -895,7 +897,8 @@ namespace Hd2Qd.HD2Music
                 FontSize = 12.0,
                 Foreground = Theme.Muted,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0.0, 4.0, 0.0, 0.0)
+                Margin = new Thickness(0.0, 4.0, 0.0, 0.0),
+                Tag = "raw"
             };
             info.Children.Add(_album);
             _meta = new TextBlock
@@ -1011,8 +1014,11 @@ namespace Hd2Qd.HD2Music
             left.Children.Add(new Border { Width = 40.0, Height = 40.0, Background = Theme.Grid, Child = _dockCover });
             StackPanel trackWords = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10.0, 0.0, 0.0, 0.0) };
             _dockTitle = Theme.Words("", 13.0, Theme.Ink);
+            _dockTitle.Tag = "raw";
             _dockArtist = Theme.Words("", 11.0, Theme.Muted);
+            _dockArtist.Tag = "raw";
             _dockSource = Mono("", 9.0, Theme.Muted);
+            _dockSource.Tag = "raw";
             _dockTitle.MaxWidth = _dockArtist.MaxWidth = _dockSource.MaxWidth = 300.0;
             _dockTitle.TextTrimming = _dockArtist.TextTrimming = _dockSource.TextTrimming = TextTrimming.CharacterEllipsis;
             trackWords.Children.Add(_dockTitle);
@@ -1888,6 +1894,7 @@ namespace Hd2Qd.HD2Music
                 string text = parts.Length > 1 ? parts[1] : id;
                 string artist = parts.Length > 2 ? parts[2] : "";
                 Button button = TinyButton(text, text + " - " + artist, delegate { LocalCmd("history_play " + id); });
+                button.Tag = "raw";
                 button.HorizontalAlignment = HorizontalAlignment.Stretch;
                 _recentPanel.Children.Add(button);
             }
@@ -4155,14 +4162,16 @@ namespace Hd2Qd.HD2Music
                     Text = track.Title,
                     FontSize = 12.5,
                     Foreground = Theme.Ink,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
                 });
                 words.Children.Add(new TextBlock
                 {
                     Text = track.Artist,
                     FontSize = 9.5,
                     Foreground = Theme.Muted,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
                 });
                 Grid.SetColumn(words, 1);
                 row.Children.Add(words);
@@ -4223,7 +4232,8 @@ namespace Hd2Qd.HD2Music
                 Foreground = Theme.Ink,
                 TextWrapping = TextWrapping.Wrap,
                 MaxHeight = 44.0,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                Tag = "raw"
             };
             Grid.SetRow(name, 1);
             inner.Children.Add(name);
@@ -4531,7 +4541,8 @@ namespace Hd2Qd.HD2Music
                 LineHeight = 16.0,
                 FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal,
                 Foreground = current ? Theme.Yellow : Theme.Ink,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Tag = "raw"
             });
             words.Children.Add(new TextBlock
             {
@@ -4539,7 +4550,8 @@ namespace Hd2Qd.HD2Music
                 FontSize = 9.5,
                 LineHeight = 16.0,
                 Foreground = Theme.Muted,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Tag = "raw"
             });
             Grid.SetColumn(words, 1);
             row.Children.Add(words);

@@ -171,6 +171,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckFocusVisual(asm);
             CheckKeyboardTargets(asm);
             CheckTransportTooltips(asm);
+            CheckRawTextSurvivesI18n(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3286,6 +3287,38 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckRawTextSurvivesI18n(Assembly asm)
+        {
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo apply = i18n.GetMethod("Apply", BindingFlags.Public | BindingFlags.Static);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            var root = new Grid();
+            var raw = new TextBlock { Text = "播放", Tag = "raw" };
+            var normal = new TextBlock { Text = "播放" };
+            root.Children.Add(raw);
+            root.Children.Add(normal);
+            root.Measure(new Size(100, 100));
+            root.Arrange(new Rect(0, 0, 100, 100));
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "en");
+                apply.Invoke(null, new object[] { root });
+                if (raw.Text != "播放")
+                {
+                    Fail("a Tag=raw TextBlock was translated");
+                    return;
+                }
+                if (normal.Text != "PLAY")
+                {
+                    Fail("a normal TextBlock was not translated");
+                    return;
+                }
+            }
+            finally { mode.SetValue(null, saved); }
+            Pass("Tag=raw text keeps song/playlist titles out of the dictionary");
         }
 
         static void CheckTransportTooltips(Assembly asm)

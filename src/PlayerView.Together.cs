@@ -764,14 +764,16 @@ namespace Hd2Qd.HD2Music
                 Text = string.IsNullOrEmpty(entry.Title) ? entry.Host : entry.Title,
                 FontSize = 12.0,
                 Foreground = Theme.Ink,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Tag = "raw"
             });
             words.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrEmpty(entry.Track) ? entry.Host : (entry.Host + " · " + entry.Track),
                 FontSize = 9.5,
                 Foreground = Theme.Muted,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Tag = "raw"
             });
             row.Children.Add(words);
             TextBlock people = Mono(entry.Members + " 人", 9.0, Theme.Muted);
@@ -875,7 +877,8 @@ namespace Hd2Qd.HD2Music
                     FontSize = 11.5,
                     Foreground = member.Role == "host" ? Theme.Ink : Theme.Muted,
                     VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
                 };
                 Grid.SetColumn(name, 1);
                 row.Children.Add(name);
@@ -912,14 +915,16 @@ namespace Hd2Qd.HD2Music
                     Text = item.Title,
                     FontSize = 11.5,
                     Foreground = Theme.Ink,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
                 });
                 block.Children.Add(new TextBlock
                 {
                     Text = item.Name,
                     FontSize = 9.5,
                     Foreground = Theme.Muted,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
                 });
                 StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 4.0, 0.0, 0.0) };
                 string nonce = item.Nonce;
@@ -1084,7 +1089,8 @@ namespace Hd2Qd.HD2Music
                     Foreground = line.Mine ? Theme.Yellow : Theme.Muted,
                     Margin = new Thickness(8.0, 0.0, 8.0, 0.0),
                     VerticalAlignment = VerticalAlignment.Top,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
                 };
                 Grid.SetColumn(who, 1);
                 row.Children.Add(who);
@@ -1093,7 +1099,8 @@ namespace Hd2Qd.HD2Music
                     Text = line.Text,
                     FontSize = 11.5,
                     Foreground = Theme.Ink,
-                    TextWrapping = TextWrapping.Wrap
+                    TextWrapping = TextWrapping.Wrap,
+                    Tag = "raw"
                 };
                 Grid.SetColumn(text, 2);
                 row.Children.Add(text);

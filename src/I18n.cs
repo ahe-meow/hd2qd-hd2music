@@ -103,6 +103,12 @@ namespace Hd2Qd.HD2Music
 
         static void Walk(DependencyObject node)
         {
+            // Song titles, playlist names, chat lines and room names are data, not UI keys.
+            // A title that happens to read "播放" must survive an English pass.
+            if (node is FrameworkElement marked && string.Equals(marked.Tag as string, "raw", StringComparison.Ordinal))
+            {
+                return;
+            }
             if (node is TextBlock block)
             {
                 block.Text = Text(block.Text);
