@@ -22,8 +22,6 @@ public sealed class GameWatch
 
 	private long _stamp;
 
-	private volatile bool _forced;
-
 	private volatile bool _modern;
 
 	private volatile bool _beat;
@@ -75,14 +73,6 @@ public sealed class GameWatch
 		_worker.Start();
 	}
 
-	public void ForceToken()
-	{
-		_forced = true;
-		_token = new object();
-		_pid = 0;
-		_stamp = Now();
-	}
-
 	public void Close()
 	{
 		_stopped.Set();
@@ -115,10 +105,6 @@ public sealed class GameWatch
 
 	public void Sample()
 	{
-		if (_forced)
-		{
-			return;
-		}
 		int? num = GamePid();
 		long? num2 = null;
 		try

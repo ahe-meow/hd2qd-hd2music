@@ -230,9 +230,9 @@ namespace Hd2Qd.HD2Music
         }
 
         /// <summary>Nothing starts at manager launch: the player takes the mod helper's single
-        /// instance lock only when its window or a command actually needs it. The decoder is
-        /// written out here, on the manager's background thread, so opening the window does not
-        /// wait for 79 MB of ffmpeg.</summary>
+        /// instance lock only when its window or a command actually needs it. The decoder path
+        /// is resolved here, on the manager's background thread, so opening the window does not
+        /// wait for the path scan.</summary>
         public static bool Start(Dictionary<string, object> host)
         {
             RetirePreviousAssembly();
