@@ -179,6 +179,9 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRecentLanguageRefresh(asm);
             CheckLanguageRoundTrip(asm);
             CheckRecentCardLayout(asm);
+            CheckHistoryIds(asm);
+            CheckManiaRedirect(asm);
+            CheckHistoryCover(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3350,7 +3353,7 @@ namespace Hd2Qd.HD2Music.Verify
                 return value;
             };
             rows("RecentRows").Add(
-                "1\tA very long recent track title that must not paint over its neighbours\tArtist");
+                "2663583\tA very long recent track title that must not paint over its neighbours\tArtist");
             rows("AudioDeviceRows").Add(
                 "key\tSpeakers (Realtek(R) Audio) with a name long enough to overflow a 22px button");
             rows("ManiaOnlineRows").Add(
@@ -3358,17 +3361,59 @@ namespace Hd2Qd.HD2Music.Verify
             rows("ManiaRows").Add(
                 "2\tA very long local chart title\tArtist\t4K\t5\t1200");
             stateType.GetField("ResumeTitle").SetValue(state, "A very long resumed track title");
+            stateType.GetField("LyricsEnabled").SetValue(state, false);
             try
             {
                 mode.SetValue(null, "zh-CN");
-                foreach (string method in new[] { "RefreshRecent", "RefreshAudio", "RefreshMania" })
-                {
-                    player.GetMethod(method, nf).Invoke(view, new object[] { state });
-                }
+                player.GetMethod("RefreshCore", nf).Invoke(view, new object[] { state });
                 Layout(view);
             }
             finally { mode.SetValue(null, savedMode); }
-            foreach (string panelName in new[] { "_recentPanel", "_maniaPanel" })
+            var systemCard = (FrameworkElement)player.GetField("_systemCard", nf).GetValue(view);
+            var audio = (Panel)player.GetField("_audioPanel", nf).GetValue(view);
+            if (!systemCard.IsAncestorOf(audio))
+            {
+                Fail("audio output is not part of the system card");
+                return;
+            }
+            var rail = (ScrollViewer)player.GetField("_systemRail", nf).GetValue(view);
+            var maniaCard = (FrameworkElement)player.GetField("_maniaCard", nf).GetValue(view);
+            var online = (Panel)player.GetField("_maniaOnlinePanel", nf).GetValue(view);
+            if (maniaCard == null || !rail.IsAncestorOf(maniaCard) || systemCard.IsAncestorOf(maniaCard)
+                || !maniaCard.IsAncestorOf(online))
+            {
+                Fail("the charts are not a card of their own inside the rail");
+                return;
+            }
+            var recentList = player.GetField("_recentList", nf).GetValue(view) as ListBox;
+            if (recentList == null || recentList.Items.Count != 1)
+            {
+                Fail("the recent list is not a ListBox with its rows");
+                return;
+            }
+            foreach (object item in recentList.Items)
+            {
+                if (!(item is ListBoxItem row) || row.Content is Button)
+                {
+                    Fail("a recent track is still rendered as a button");
+                    return;
+                }
+            }
+            var lyricsToggle = player.GetField("_lyricsToggle", nf).GetValue(view) as CheckBox;
+            if (lyricsToggle == null || !systemCard.IsAncestorOf(lyricsToggle) || lyricsToggle.IsChecked != false)
+            {
+                Fail("the lyrics toggle is missing from the system card or out of sync");
+                return;
+            }
+            foreach (UIElement child in audio.Children)
+            {
+                if (child is Button button && button.ActualWidth <= 40.0)
+                {
+                    Fail("_audioPanel: a row button is only " + button.ActualWidth + "px wide");
+                    return;
+                }
+            }
+            foreach (string panelName in new[] { "_maniaPanel" })
             {
                 var panel = (Panel)player.GetField(panelName, nf).GetValue(view);
                 foreach (UIElement child in panel.Children)
@@ -3380,16 +3425,6 @@ namespace Hd2Qd.HD2Music.Verify
                     }
                 }
             }
-            var audio = (Panel)player.GetField("_audioPanel", nf).GetValue(view);
-            foreach (UIElement child in audio.Children)
-            {
-                if (child is Button button && button.ActualWidth <= 40.0)
-                {
-                    Fail("_audioPanel: a row button is only " + button.ActualWidth + "px wide");
-                    return;
-                }
-            }
-            var online = (Panel)player.GetField("_maniaOnlinePanel", nf).GetValue(view);
             if (online.Children.Count == 0 || !(online.Children[0] is Grid))
             {
                 Fail("_maniaOnlinePanel: a row is not a bounded grid, so its title can run over the download button");
@@ -3401,7 +3436,124 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("_continueButton: the label carries the full track title and overflows: " + continueButton.Content);
                 return;
             }
-            Pass("recent-card rows are bounded text rows, not 22px icon buttons");
+            Pass("recent list, audio card and charts card are separate and bounded");
+        }
+
+        static void CheckHistoryIds(Assembly asm)
+        {
+            Type engine = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo ok = engine.GetMethod("PlayableHistoryId", BindingFlags.Static | BindingFlags.NonPublic);
+            if (ok == null)
+            {
+                Fail("Engine.PlayableHistoryId is missing");
+                return;
+            }
+            if (!(bool)ok.Invoke(null, new object[] { "2663583" }))
+            {
+                Fail("a NetEase numeric recent id is not playable");
+                return;
+            }
+            if (!(bool)ok.Invoke(null, new object[] { "0123456789abcdef01234567" }))
+            {
+                Fail("a 24-hex local recent id is not playable");
+                return;
+            }
+            if ((bool)ok.Invoke(null, new object[] { "abc" }) || (bool)ok.Invoke(null, new object[] { "0" }))
+            {
+                Fail("a malformed recent id is accepted");
+                return;
+            }
+            Pass("recent rows accept both local and NetEase ids");
+        }
+
+        static void CheckManiaRedirect(Assembly asm)
+        {
+            Type mania = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            MethodInfo bytes = mania.GetMethod("DownloadBytes", BindingFlags.Static | BindingFlags.NonPublic);
+            if (bytes == null)
+            {
+                Fail("ManiaCatalog.DownloadBytes is missing");
+                return;
+            }
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var server = new Thread(() =>
+            {
+                try
+                {
+                    using (var client = listener.AcceptTcpClient())
+                    using (var stream = client.GetStream())
+                    {
+                        var buffer = new byte[2048];
+                        int read;
+                        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0
+                            && !Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n"))
+                        {
+                        }
+                        byte[] reply = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 302 Found\r\nContent-Length: 4\r\nLocation: https://evil.example/x\r\nConnection: close\r\n\r\nnope");
+                        stream.Write(reply, 0, reply.Length);
+                    }
+                }
+                catch
+                {
+                }
+            })
+            { IsBackground = true };
+            server.Start();
+            string savedHttp = Environment.GetEnvironmentVariable("HTTP_PROXY");
+            string savedHttps = Environment.GetEnvironmentVariable("HTTPS_PROXY");
+            try
+            {
+                Environment.SetEnvironmentVariable("HTTP_PROXY", null);
+                Environment.SetEnvironmentVariable("HTTPS_PROXY", null);
+                try
+                {
+                    bytes.Invoke(null, new object[] { "http://127.0.0.1:" + port + "/chart" });
+                    Fail("a redirect response was accepted as the archive body");
+                }
+                catch (TargetInvocationException e) when (e.InnerException is InvalidDataException)
+                {
+                    Pass("redirects are followed, never read as the archive body");
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("HTTP_PROXY", savedHttp);
+                Environment.SetEnvironmentVariable("HTTPS_PROXY", savedHttps);
+                listener.Stop();
+            }
+        }
+
+        static void CheckHistoryCover(Assembly asm)
+        {
+            Type engine = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo from = engine.GetMethod("TrackFromCheckpoint", BindingFlags.Static | BindingFlags.NonPublic);
+            if (from == null)
+            {
+                Fail("Engine.TrackFromCheckpoint is missing");
+                return;
+            }
+            var row = new Dictionary<string, object>
+            {
+                { "id", "2663583" }, { "title", "T" }, { "artist", "A" }, { "album", "Al" },
+                { "duration", 123.0 }, { "path", "" },
+                { "cover", "https://p1.music.126.net/x.jpg" }
+            };
+            object track = from.Invoke(null, new object[] { row });
+            string cover = track == null ? null : (string)track.GetType().GetField("CoverUrl").GetValue(track);
+            if (cover != "https://p1.music.126.net/x.jpg")
+            {
+                Fail("continue lost the saved cover URL");
+                return;
+            }
+            if (!File.ReadAllText(SourceOf("src", "Engine.cs")).Contains("\"cover\", t.CoverUrl"))
+            {
+                Fail("the history checkpoint does not persist the cover URL");
+                return;
+            }
+            Pass("continue restores the cover URL from the history checkpoint");
         }
 
         static void CheckRecentLanguageRefresh(Assembly asm)
@@ -3556,8 +3708,10 @@ namespace Hd2Qd.HD2Music.Verify
             var root = new Grid();
             var raw = new TextBlock { Text = "播放", Tag = "raw" };
             var normal = new TextBlock { Text = "播放" };
+            var mixed = new TextBlock { Text = "扬声器 Audio", Tag = "raw", FontSize = 9.0 };
             root.Children.Add(raw);
             root.Children.Add(normal);
+            root.Children.Add(mixed);
             root.Measure(new Size(100, 100));
             root.Arrange(new Rect(0, 0, 100, 100));
             string saved = (string)mode.GetValue(null);
@@ -3573,6 +3727,13 @@ namespace Hd2Qd.HD2Music.Verify
                 if (normal.Text != "PLAY")
                 {
                     Fail("a normal TextBlock was not translated");
+                    return;
+                }
+                mode.SetValue(null, "zh-CN");
+                apply.Invoke(null, new object[] { root });
+                if (mixed.Text != "扬声器 Audio" || mixed.FontSize < 12.0)
+                {
+                    Fail("a raw mixed-script label skipped the CJK size floor: " + mixed.FontSize);
                     return;
                 }
             }

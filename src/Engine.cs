@@ -2513,7 +2513,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{ "tracks", _queueTracks.Select(t => new Dictionary<string, object>
 					{
 						{ "id", t.Id }, { "title", t.Title }, { "artist", t.Artist },
-						{ "album", t.Album }, { "duration", t.Duration }, { "path", t.LocalPath }
+						{ "album", t.Album }, { "duration", t.Duration }, { "path", t.LocalPath },
+						{ "cover", t.CoverUrl }
 					}).ToArray() }
 				};
 				recent = _recent.Take(40).Select(x => new Dictionary<string, object>
@@ -2560,6 +2561,25 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 		}
 		WriteHistory();
+	}
+
+	/// <summary>A recent row is either a local track (24 hex characters) or a NetEase numeric
+	/// id. The old 24-hex-only guard silently ignored every online row in the recent list.</summary>
+	internal static bool PlayableHistoryId(string id)
+	{
+		return RoomHex.Hex(id, 24, 24, null) || RoomHex.Hex(id, 1, 18, "[1-9][0-9]{0,17}");
+	}
+
+	static Track TrackFromCheckpoint(Dictionary<string, object> item)
+	{
+		string path = Util.Str(item, "path");
+		return new Track
+		{
+			Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
+			Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
+			Duration = Util.Double(item, "duration"), LocalPath = path,
+			CoverUrl = Util.Str(item, "cover") ?? ""
+		};
 	}
 
 	void HistoryCommand(string text)
@@ -2611,17 +2631,41 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					continue;
 				}
-				string path = Util.Str(item, "path");
-				if (!string.IsNullOrEmpty(path) && !File.Exists(path))
+				Track track = TrackFromCheckpoint(item);
+				if (!string.IsNullOrEmpty(track.LocalPath) && !File.Exists(track.LocalPath))
 				{
 					continue;
 				}
-				tracks.Add(new Track
+				tracks.Add(track);
+			}
+			// Older history files carry no cover. One lookup fills the art the checkpoint could
+			// not provide, so a resumed online queue does not lose its covers.
+			if (tracks.Any(t => string.IsNullOrEmpty(t.CoverUrl) && string.IsNullOrEmpty(t.LocalPath)))
+			{
+				try
 				{
-					Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
-					Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
-					Duration = Util.Double(item, "duration"), LocalPath = path
-				});
+					string[] ids = tracks.Where(t => string.IsNullOrEmpty(t.CoverUrl)
+						&& string.IsNullOrEmpty(t.LocalPath) && PlayableHistoryId(t.Id))
+						.Select(t => t.Id).Distinct().ToArray();
+					if (ids.Length > 0)
+					{
+						Dictionary<string, Track> names = Api.TrackNames(ids);
+						foreach (Track track in tracks)
+						{
+							if (!string.IsNullOrEmpty(track.CoverUrl)
+								|| !names.TryGetValue(track.Id ?? "", out Track full))
+							{
+								continue;
+							}
+							track.CoverUrl = full.CoverUrl ?? "";
+							if (string.IsNullOrEmpty(track.Album)) track.Album = full.Album;
+							if (track.Duration <= 0.0) track.Duration = full.Duration;
+						}
+					}
+				}
+				catch
+				{
+				}
 			}
 			if (tracks.Count == 0)
 			{
@@ -2640,7 +2684,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			StartPlayAt(index, Math.Max(0.0, _resumePos));
 			return;
 		}
-		if (action == "play" && RoomHex.Hex(arg, 24, 24, null))
+		if (action == "play" && PlayableHistoryId(arg))
 		{
 			LoadHistory();
 			RecentEntry item = _recent.FirstOrDefault(x => x.Id == arg);

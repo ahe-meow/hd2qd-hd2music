@@ -661,6 +661,19 @@ public sealed class ManiaCatalog
 			{
 				using (WebResponse response = request.GetResponse())
 				{
+					// AllowAutoRedirect=false makes .NET return the 3xx as a normal response, so
+					// the redirect must be read from the response itself; reading its body
+					// handed the download a 93-byte "Found. Redirecting to ..." page.
+					if (response is HttpWebResponse http && IsSayoRedirect(http))
+					{
+						string location = http.Headers[HttpResponseHeader.Location];
+						if (!AllowedRedirect(location))
+						{
+							throw new InvalidDataException("unsafe redirect target");
+						}
+						uri = new Uri(location);
+						continue;
+					}
 					return ReadArchive(response);
 				}
 			}

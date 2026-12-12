@@ -151,7 +151,9 @@ namespace Hd2Qd.HD2Music
 
         Grid _libraryDetail;
 
-        StackPanel _recentPanel;
+        ListBox _recentList;
+        CheckBox _lyricsToggle;
+        Border _maniaCard;
         Button _continueButton;
         string _recentSignature = "";
         TextBlock _faultBar;
@@ -1789,6 +1791,24 @@ namespace Hd2Qd.HD2Music
             _sysTrack = SysRow(body, "TRACK");
             _sysFfmpeg = SysRow(body, "FFMPEG");
             _sysHelper = SysRow(body, "HELPER");
+            _lyricsToggle = new CheckBox
+            {
+                Content = "显示歌词",
+                Style = Theme.S("Tick"),
+                Foreground = Theme.Ink,
+                Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
+            };
+            // Click, not Checked/Unchecked: RefreshCore syncs IsChecked from the engine, and a
+            // programmatic sync must not be mistaken for a user toggle.
+            _lyricsToggle.Click += delegate { _engine.SetLyrics(_lyricsToggle.IsChecked == true); };
+            body.Children.Add(_lyricsToggle);
+
+            StackPanel audioHeader = SectionLabel("音频输出");
+            audioHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
+            body.Children.Add(audioHeader);
+            _audioPanel = new StackPanel();
+            body.Children.Add(_audioPanel);
+
             Button diagnostics = GhostButton("导出诊断", delegate { _engine.ExportDiagnostics(); });
             diagnostics.Height = 26.0;
             diagnostics.MinHeight = 26.0;
@@ -1815,21 +1835,37 @@ namespace Hd2Qd.HD2Music
             _faultRetry = GhostButton("重试播放", delegate { LocalCmd("play_retry"); });
             _faultRetry.Visibility = Visibility.Collapsed;
             recent.Children.Add(_faultRetry);
-            _recentPanel = new StackPanel();
-            recent.Children.Add(_recentPanel);
+            // A list row, not a button: the recent tracks read like the queue, and a click
+            // anywhere on the row plays that track.
+            _recentList = new ListBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0.0),
+                ItemContainerStyle = Theme.S("Row"),
+                Margin = new Thickness(0.0, 4.0, 0.0, 0.0)
+            };
+            ScrollViewer.SetVerticalScrollBarVisibility(_recentList, ScrollBarVisibility.Disabled);
+            ScrollViewer.SetHorizontalScrollBarVisibility(_recentList, ScrollBarVisibility.Disabled);
+            _recentList.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if ((e.Key == Key.Enter || e.Key == Key.Space)
+                    && _recentList.SelectedItem is ListBoxItem item && item.Tag is string id)
+                {
+                    LocalCmd("history_play " + id);
+                    e.Handled = true;
+                }
+            };
+            recent.Children.Add(_recentList);
+            recentCard.Child = recent;
 
-            StackPanel audioHeader = SectionLabel("音频输出");
-            audioHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
-            recent.Children.Add(audioHeader);
-            _audioPanel = new StackPanel();
-            recent.Children.Add(_audioPanel);
-
-            StackPanel maniaHeader = SectionLabel("Mania 谱面");
-            maniaHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
-            recent.Children.Add(maniaHeader);
+            // The charts are their own card: a chart catalog is not "recent playback".
+            Border maniaCard = Card(null);
+            _maniaCard = maniaCard;
+            StackPanel mania = new StackPanel { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
+            mania.Children.Add(SectionLabel("Mania 谱面"));
             _maniaNotice = Mono("", 8.5, Theme.Muted);
-            _maniaNotice.Margin = new Thickness(0.0, 0.0, 0.0, 4.0);
-            recent.Children.Add(_maniaNotice);
+            _maniaNotice.Margin = new Thickness(0.0, 6.0, 0.0, 4.0);
+            mania.Children.Add(_maniaNotice);
             StackPanel maniaActions = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -1843,15 +1879,15 @@ namespace Hd2Qd.HD2Music
                 RefreshManiaMode();
             });
             maniaActions.Children.Add(_maniaModeButton);
-            recent.Children.Add(maniaActions);
+            mania.Children.Add(maniaActions);
             _maniaPanel = new StackPanel();
-            recent.Children.Add(_maniaPanel);
+            mania.Children.Add(_maniaPanel);
 
             // The 1.3.9 F7 page has an online tab; the PC window mirrors the same catalog
             // transport so a chart can be found and downloaded before F7 is opened.
             StackPanel onlineHeader = SectionLabel("在线谱面");
             onlineHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
-            recent.Children.Add(onlineHeader);
+            mania.Children.Add(onlineHeader);
             _maniaSearch = new TextBox
             {
                 Style = Theme.S("Input"), FontSize = 11.0,
@@ -1867,7 +1903,7 @@ namespace Hd2Qd.HD2Music
                     maniaSearch();
                 }
             };
-            recent.Children.Add(_maniaSearch);
+            mania.Children.Add(_maniaSearch);
             StackPanel searchActions = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -1876,18 +1912,23 @@ namespace Hd2Qd.HD2Music
             searchActions.Children.Add(UiComponents.ActionButton("搜索", maniaSearch, "Ghost", 24.0));
             searchActions.Children.Add(UiComponents.ActionButton("粘贴", delegate { LocalCmd("mania paste"); }, "Ghost", 24.0));
             searchActions.Children.Add(UiComponents.ActionButton("更多结果", delegate { LocalCmd("mania more"); }, "Ghost", 24.0));
-            recent.Children.Add(searchActions);
+            mania.Children.Add(searchActions);
             _maniaOnlinePanel = new StackPanel();
-            recent.Children.Add(_maniaOnlinePanel);
+            mania.Children.Add(_maniaOnlinePanel);
             RefreshManiaMode();
-            recentCard.Child = recent;
+            maniaCard.Child = mania;
+
             var host = new Grid();
+            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             host.Children.Add(card);
             Grid.SetRow(recentCard, 1);
             recentCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
             host.Children.Add(recentCard);
+            Grid.SetRow(maniaCard, 2);
+            maniaCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
+            host.Children.Add(maniaCard);
             return host;
         }
 
@@ -1909,16 +1950,42 @@ namespace Hd2Qd.HD2Music
             // The title belongs in the tooltip.
             _continueButton.Content = I18n.Text("继续上次播放");
             _continueButton.ToolTip = string.IsNullOrEmpty(state.ResumeTitle) ? null : state.ResumeTitle;
-            _recentPanel.Children.Clear();
+            _recentList.Items.Clear();
             foreach (string row in state.RecentRows)
             {
                 string[] parts = row.Split('\t');
                 string id = parts.Length > 0 ? parts[0] : "";
                 string text = parts.Length > 1 ? parts[1] : id;
                 string artist = parts.Length > 2 ? parts[2] : "";
-                Button button = TextRow(text, artist.Length > 0 ? text + " - " + artist : text,
-                    delegate { LocalCmd("history_play " + id); });
-                _recentPanel.Children.Add(button);
+                StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                words.Children.Add(new TextBlock
+                {
+                    Text = text,
+                    FontSize = 11.5,
+                    Foreground = Theme.Ink,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
+                });
+                if (artist.Length > 0)
+                {
+                    words.Children.Add(new TextBlock
+                    {
+                        Text = artist,
+                        FontSize = 9.5,
+                        Foreground = Theme.Muted,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Tag = "raw"
+                    });
+                }
+                ListBoxItem item = new ListBoxItem
+                {
+                    Tag = id,
+                    Content = words,
+                    Height = 38.0,
+                    MinHeight = 38.0
+                };
+                item.MouseLeftButtonUp += delegate { LocalCmd("history_play " + id); };
+                _recentList.Items.Add(item);
             }
         }
 
@@ -3863,6 +3930,7 @@ namespace Hd2Qd.HD2Music
             MarkSegments(_qualitySegments, state.Quality);
             MarkSegments(_orderSegments, state.Order);
             _lyricsTick.IsChecked = state.LyricsEnabled;
+            _lyricsToggle.IsChecked = state.LyricsEnabled;
             _automixTick.IsChecked = state.Automix;
             if (_lyricOffsetText != null)
             {

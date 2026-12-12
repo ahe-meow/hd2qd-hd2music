@@ -76,7 +76,7 @@ namespace Hd2Qd.HD2Music
         {
             if (root != null)
             {
-                Walk(root);
+                Walk(root, false);
             }
         }
 
@@ -135,20 +135,23 @@ namespace Hd2Qd.HD2Music
             return next;
         }
 
-        static void Walk(DependencyObject node)
+        static void Walk(DependencyObject node, bool inheritedRaw)
         {
             // Song titles, playlist names, chat lines and room names are data, not UI keys.
-            // A title that happens to read "播放" must survive an English pass.
-            if (node is FrameworkElement marked && string.Equals(marked.Tag as string, "raw", StringComparison.Ordinal))
-            {
-                return;
-            }
+            // A title that happens to read "播放" must survive an English pass. Raw data still
+            // gets the CJK size floor, or a mixed-script device name renders smaller than the
+            // Chinese labels around it.
+            bool raw = inheritedRaw
+                || (node is FrameworkElement marked && string.Equals(marked.Tag as string, "raw", StringComparison.Ordinal));
             if (node is TextBlock block)
             {
-                string next = Translate(block, "text", block.Text);
-                if (!string.Equals(next, block.Text, StringComparison.Ordinal))
+                if (!raw)
                 {
-                    block.Text = next;
+                    string next = Translate(block, "text", block.Text);
+                    if (!string.Equals(next, block.Text, StringComparison.Ordinal))
+                    {
+                        block.Text = next;
+                    }
                 }
                 Readable(block, block.Text);
             }
@@ -156,7 +159,7 @@ namespace Hd2Qd.HD2Music
             {
                 // the transport's label is owned by UpdatePlayButton; a second pass here
                 // could translate "暂停"/"播放" again and fight the click handler
-                if (!string.Equals(button.Tag as string, "transport", StringComparison.Ordinal))
+                if (!raw && !string.Equals(button.Tag as string, "transport", StringComparison.Ordinal))
                 {
                     string next = Translate(button, "content", buttonText);
                     if (!string.Equals(next, buttonText, StringComparison.Ordinal))
@@ -165,7 +168,11 @@ namespace Hd2Qd.HD2Music
                     }
                     Readable(button, next);
                 }
-                if (button.ToolTip is string tip)
+                else
+                {
+                    Readable(button, buttonText);
+                }
+                if (!raw && button.ToolTip is string tip)
                 {
                     string nextTip = Translate(button, "tip", tip);
                     if (!string.Equals(nextTip, tip, StringComparison.Ordinal))
@@ -176,32 +183,41 @@ namespace Hd2Qd.HD2Music
             }
             else if (node is CheckBox check && check.Content is string checkText)
             {
-                string next = Translate(check, "content", checkText);
-                if (!string.Equals(next, checkText, StringComparison.Ordinal))
+                if (!raw)
                 {
-                    check.Content = next;
+                    string next = Translate(check, "content", checkText);
+                    if (!string.Equals(next, checkText, StringComparison.Ordinal))
+                    {
+                        check.Content = next;
+                    }
                 }
-                Readable(check, next);
+                Readable(check, checkText);
             }
             else if (node is TabItem tab && tab.Header is string tabText)
             {
-                string next = Translate(tab, "header", tabText);
-                if (!string.Equals(next, tabText, StringComparison.Ordinal))
+                if (!raw)
                 {
-                    tab.Header = next;
+                    string next = Translate(tab, "header", tabText);
+                    if (!string.Equals(next, tabText, StringComparison.Ordinal))
+                    {
+                        tab.Header = next;
+                    }
                 }
-                Readable(tab, next);
+                Readable(tab, tabText);
             }
             else if (node is ComboBoxItem item && item.Content is string itemText)
             {
-                string next = Translate(item, "content", itemText);
-                if (!string.Equals(next, itemText, StringComparison.Ordinal))
+                if (!raw)
                 {
-                    item.Content = next;
+                    string next = Translate(item, "content", itemText);
+                    if (!string.Equals(next, itemText, StringComparison.Ordinal))
+                    {
+                        item.Content = next;
+                    }
                 }
-                Readable(item, next);
+                Readable(item, itemText);
             }
-            else if (node is TextBox box)
+            else if (node is TextBox box && !raw)
             {
                 if (box.ToolTip is string tip)
                 {
@@ -223,7 +239,7 @@ namespace Hd2Qd.HD2Music
             int count = VisualTreeHelper.GetChildrenCount(node);
             for (int i = 0; i < count; i++)
             {
-                Walk(VisualTreeHelper.GetChild(node, i));
+                Walk(VisualTreeHelper.GetChild(node, i), raw);
             }
         }
     }
