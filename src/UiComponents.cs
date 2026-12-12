@@ -294,7 +294,7 @@ namespace Hd2Qd.HD2Music
         {
             var cell = new TextBlock
             {
-                Text = text,
+                Text = I18n.Text(text),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 8.5,
                 Foreground = Theme.Muted,

@@ -217,6 +217,7 @@ namespace Hd2Qd.HD2Music
         StackPanel _languageMode;
 
         string _appliedLang = "";
+        bool _langWalked;
 
         Dictionary<string, object> _host;
         ListBox _results;
@@ -2698,7 +2699,7 @@ namespace Hd2Qd.HD2Music
             playAll.MinHeight = 28.0;
             playAll.Margin = new Thickness(0.0);
             queueActions.Children.Add(playAll);
-            _stopButton = GhostButton("STOP", delegate { _engine.StopPlayback(); });
+            _stopButton = GhostButton(I18n.Text("STOP"), delegate { _engine.StopPlayback(); });
             _stopButton.Height = 28.0;
             _stopButton.MinHeight = 28.0;
             _stopButton.Margin = new Thickness(6.0, 0.0, 0.0, 0.0);
@@ -2886,7 +2887,7 @@ namespace Hd2Qd.HD2Music
             Border channelsHead = new Border { Padding = new Thickness(14.0, 0.0, 14.0, 0.0), BorderBrush = Theme.Grid, BorderThickness = new Thickness(0.0, 0.0, 0.0, 1.0) };
             channelsHead.Child = new TextBlock
             {
-                Text = "CHANNELS",
+                Text = I18n.Text("CHANNELS"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 8.5,
                 Foreground = Theme.Muted,
@@ -2980,7 +2981,7 @@ namespace Hd2Qd.HD2Music
             episodesBar.Children.Add(sortActions);
             episodesBar.Children.Add(new TextBlock
             {
-                Text = "EPISODES",
+                Text = I18n.Text("EPISODES"),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 8.5,
                 Foreground = Theme.Muted,
@@ -3673,6 +3674,7 @@ namespace Hd2Qd.HD2Music
         {
             _overlay.Visibility = Visibility.Visible;
             Refresh();
+            TranslateWhenLaidOut(_overlay);
         }
 
         void CloseSheet()
@@ -3716,6 +3718,30 @@ namespace Hd2Qd.HD2Music
                 }
             }
             Refresh();
+            Refresh();
+            int shown = _tabs.IndexOf(page);
+            if (shown >= 0 && shown < _pages.Children.Count)
+            {
+                TranslateWhenLaidOut(_pages.Children[shown] as FrameworkElement);
+            }
+        }
+
+        /// <summary>A collapsed page has no visual children until it is measured, so a tree
+        /// walk done while it is hidden leaves its literals in the source language. Apply the
+        /// dictionary once the layout pass has materialised it.</summary>
+        void TranslateWhenLaidOut(FrameworkElement target)
+        {
+            if (target == null)
+            {
+                return;
+            }
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
+            {
+                if (target.IsVisible)
+                {
+                    I18n.Apply(target);
+                }
+            }));
         }
 
         // ---------------------------------------------------------------- refresh
@@ -3778,18 +3804,26 @@ namespace Hd2Qd.HD2Music
             }
             // a refresh timer must never take the manager down: a half-started engine, a
             // network reply already gone, an item list changed under it
+            // Translation runs in its own guarded step: a page refresh that throws must never
+            // leave the window half translated. The walk itself only runs on the first tick and
+            // on a real language change, so the 300 ms heartbeat stays cheap.
             try
             {
-                RefreshCore(state);
-                // Translating the whole visual tree every 300 ms was the periodic hitch: the
-                // walk now runs only when the language actually changes. Rows built later are
-                // translated by ReadyRow, and the sheet's dynamic labels use I18n.Text.
                 string currentLang = I18n.CurrentLang;
-                if (!string.Equals(currentLang, _appliedLang, StringComparison.Ordinal))
+                if (!_langWalked || !string.Equals(currentLang, _appliedLang, StringComparison.Ordinal))
                 {
                     I18n.Apply(this);
                     _appliedLang = currentLang;
+                    _langWalked = true;
                 }
+            }
+            catch (Exception e)
+            {
+                Util.Log("ui lang walk error: " + e.Message);
+            }
+            try
+            {
+                RefreshCore(state);
                 // I18n.Apply raises any CJK TextBlock above the Mono 9px baseline. Keep every
                 // status part at the same size/weight after each translation pass; syncing only
                 // the last two columns left them mismatched with the Chinese status/account rows.
@@ -4155,7 +4189,7 @@ namespace Hd2Qd.HD2Music
         void RefreshPeek(UiState state)
         {
             _peekCount.Text = state.Count.ToString();
-            string signature = string.Join(",", state.Upcoming) + "|" + state.Index;
+            string signature = string.Join(",", state.Upcoming) + "|" + state.Index + "|" + I18n.CurrentLang;
             if (_peek.Tag as string == signature)
             {
                 return;
@@ -4204,7 +4238,7 @@ namespace Hd2Qd.HD2Music
                 {
                     Content = new TextBlock
                     {
-                        Text = state.Count > 0 ? "已是最后一首" : "队列为空",
+                        Text = I18n.Text(state.Count > 0 ? "已是最后一首" : "队列为空"),
                         FontSize = 11.0,
                         Foreground = Theme.Muted
                     }
@@ -4550,6 +4584,8 @@ namespace Hd2Qd.HD2Music
         {
             string lang = I18n.CurrentLang;
             I18n.Apply(this);
+            // leave _langWalked false: the constructor's walk happens before any template is
+            // applied, so the first tick must translate the materialised tree
             _appliedLang = lang;
         }
 
@@ -5008,7 +5044,9 @@ namespace Hd2Qd.HD2Music
             });
             line.Children.Add(new TextBlock
             {
-                Text = text,
+                // Translated at construction: a section label inside a collapsed page is not
+                // in any visual tree yet, so a later walk would leave it in the source language.
+                Text = I18n.Text(text),
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 9.0,
                 FontWeight = FontWeights.SemiBold,

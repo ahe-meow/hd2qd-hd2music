@@ -178,6 +178,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLoginWindowScroll(asm);
             CheckRecentLanguageRefresh(asm);
             CheckLanguageRoundTrip(asm);
+            CheckFirstTickTranslates(asm);
             CheckRecentCardLayout(asm);
             CheckHistoryIds(asm);
             CheckManiaRedirect(asm);
@@ -3313,6 +3314,62 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckFirstTickTranslates(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+                player.GetMethod("ShowPage", nf).Invoke(view, new object[] { "queue" });
+                Layout(view);
+                player.GetMethod("Refresh", nf).Invoke(view, null);
+                Layout(view);
+                var leftovers = new List<string>();
+                CollectLatin(view, leftovers);
+                leftovers.RemoveAll(x => x == "HD2 MUSIC" || x == "SMTC" || x == "SET" || x == "MF"
+                    || x.StartsWith("HD2 MOD QUICK DEPLOY") || x.StartsWith("0") || x.StartsWith("--")
+                    || x.Contains(":") || x.Contains("/") || x == "IDLE"
+                    || x == "CONSOLE" || x == "LIBRARY" || x == "QUEUE" || x == "SEARCH"
+                    || x == "RADIO" || x == "MANIA" || x == "TOGETHER");
+                if (leftovers.Count > 0)
+                {
+                    Fail("Chinese mode still shows source-language labels after the first tick: "
+                        + string.Join(", ", leftovers.GetRange(0, Math.Min(5, leftovers.Count))));
+                    return;
+                }
+                Pass("the first tick translates headers built before layout");
+            }
+            finally { mode.SetValue(null, saved); }
+        }
+
+        static void CollectLatin(DependencyObject node, List<string> found)
+        {
+            if (node is TextBlock block && !string.IsNullOrWhiteSpace(block.Text)
+                && !string.Equals(block.Tag as string, "raw", StringComparison.Ordinal))
+            {
+                string text = block.Text.Trim();
+                bool latin = true;
+                foreach (char c in text)
+                {
+                    if (c > 127) { latin = false; break; }
+                }
+                if (latin && text.Length > 1 && !found.Contains(text))
+                {
+                    found.Add(text);
+                }
+            }
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                CollectLatin(VisualTreeHelper.GetChild(node, i), found);
+            }
         }
 
         static void CheckLanguageRoundTrip(Assembly asm)
