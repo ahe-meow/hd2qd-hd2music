@@ -4228,14 +4228,14 @@ namespace Hd2Qd.HD2Music
                 card.BorderBrush = Theme.Grid;
                 number.Foreground = Theme.Muted;
             };
-            card.MouseLeftButtonUp += delegate
+            UiComponents.MakeClickable(card, delegate
             {
                 _engine.PreviewPlaylist(playlist);
                 _detailTitle.Text = playlist.Name;
                 _detailSignature = "";
                 _libraryBrowse.Visibility = Visibility.Collapsed;
                 _libraryDetail.Visibility = Visibility.Visible;
-            };
+            });
             return card;
         }
 

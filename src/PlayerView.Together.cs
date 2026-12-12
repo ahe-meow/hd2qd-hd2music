@@ -221,6 +221,15 @@ namespace Hd2Qd.HD2Music
                     _engine.RoomAct("lobby_join", invitation);
                 }
             };
+            _roomLobbyList.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if ((e.Key == Key.Enter || e.Key == Key.Space)
+                    && _roomLobbyList.SelectedItem is ListBoxItem item && item.Tag is string invitation)
+                {
+                    _engine.RoomAct("lobby_join", invitation);
+                    e.Handled = true;
+                }
+            };
             Grid listHost = new Grid();
             listHost.Children.Add(_roomLobbyList);
             _roomLobbyEmpty = new StackPanel

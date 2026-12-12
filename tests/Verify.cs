@@ -169,6 +169,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckVerificationUi(asm);
             CheckI18n(asm);
             CheckFocusVisual(asm);
+            CheckKeyboardTargets(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3284,6 +3285,35 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckKeyboardTargets(Assembly asm)
+        {
+            Type ui = asm.GetType("Hd2Qd.HD2Music.UiComponents", true);
+            MethodInfo make = ui.GetMethod("MakeClickable", BindingFlags.Static | BindingFlags.NonPublic);
+            if (make == null)
+            {
+                Fail("UiComponents.MakeClickable is missing");
+                return;
+            }
+            var border = new Border();
+            int hits = 0;
+            make.Invoke(null, new object[] { border, (Action)delegate { hits++; } });
+            if (!border.Focusable || border.FocusVisualStyle == null
+                || !System.Windows.Input.KeyboardNavigation.GetIsTabStop(border))
+            {
+                Fail("MakeClickable does not make the host focusable with a focus ring");
+                return;
+            }
+            if (!File.ReadAllText(SourceOf("src", "UiComponents.cs")).Contains("MakeClickable(cell")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("MakeClickable(card")
+                || !File.ReadAllText(SourceOf("src", "LoginWindow.cs")).Contains("MakeClickable(host")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.Together.cs")).Contains("PreviewKeyDown"))
+            {
+                Fail("one of nav/card/login/lobby lacks keyboard activation");
+                return;
+            }
+            Pass("navigation cells, playlist cards, login tabs and lobby rows are keyboard reachable");
         }
 
         static void CheckFocusVisual(Assembly asm)

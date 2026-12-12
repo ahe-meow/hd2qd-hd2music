@@ -191,7 +191,7 @@ namespace Hd2Qd.HD2Music
                 Margin = new Thickness(0.0, 0.0, 4.0, 0.0),
                 Child = text
             };
-            host.MouseLeftButtonUp += delegate { ShowTab(page); };
+            UiComponents.MakeClickable(host, delegate { ShowTab(page); });
             host.MouseEnter += delegate
             {
                 if (_tab != page)

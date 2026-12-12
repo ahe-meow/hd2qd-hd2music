@@ -195,6 +195,29 @@ namespace Hd2Qd.HD2Music
             return row;
         }
 
+        /// <summary>Makes a plain Border/Grid a keyboard-reachable action: Tab stop, the Blue
+        /// focus ring, a mouse click, and Enter or Space. Used by the rail, cards, folder list
+        /// and login tabs, which are Borders rather than Buttons.</summary>
+        internal static void MakeClickable(FrameworkElement host, Action action)
+        {
+            if (host == null || action == null) return;
+            host.Focusable = true;
+            KeyboardNavigation.SetIsTabStop(host, true);
+            host.FocusVisualStyle = Theme.S("FocusRing");
+            host.MouseLeftButtonUp += delegate
+            {
+                try { action(); } catch { }
+            };
+            host.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter || e.Key == Key.Space)
+                {
+                    try { action(); } catch { }
+                    e.Handled = true;
+                }
+            };
+        }
+
         /// <summary>A card is header, list and footer; the page-level head never owns a list's
         /// refresh or paging actions.</summary>
         internal static Border CardWithHeaderListFooter(FrameworkElement header, FrameworkElement list, FrameworkElement footer)
@@ -383,11 +406,7 @@ namespace Hd2Qd.HD2Music
                 Child = line
             };
             if (action != null)
-                item.MouseLeftButtonUp += delegate
-                {
-                    try { action(); }
-                    catch { }
-                };
+                MakeClickable(item, action);
             return item;
         }
 
@@ -524,10 +543,10 @@ namespace Hd2Qd.HD2Music
                     Item item = new Item { Page = page, Rule = rule, Label = label };
                     cell.MouseEnter += delegate { cell.Background = Theme.Grid; };
                     cell.MouseLeave += delegate { cell.Background = Brushes.Transparent; };
-                    cell.MouseLeftButtonUp += delegate
+                    UiComponents.MakeClickable(cell, delegate
                     {
                         if (_onSelect != null) _onSelect(item.Page);
-                    };
+                    });
                     _items.Add(item);
                     list.Children.Add(cell);
                 }
