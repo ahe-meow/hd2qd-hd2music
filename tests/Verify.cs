@@ -3365,6 +3365,7 @@ namespace Hd2Qd.HD2Music.Verify
             try
             {
                 mode.SetValue(null, "zh-CN");
+                player.GetMethod("OpenSheet", nf).Invoke(view, null);
                 player.GetMethod("RefreshCore", nf).Invoke(view, new object[] { state });
                 Layout(view);
             }
@@ -3399,10 +3400,10 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
-            var lyricsToggle = player.GetField("_lyricsToggle", nf).GetValue(view) as CheckBox;
+            var lyricsToggle = player.GetField("_lyricsTick", nf).GetValue(view) as CheckBox;
             if (lyricsToggle == null || !systemCard.IsAncestorOf(lyricsToggle) || lyricsToggle.IsChecked != false)
             {
-                Fail("the lyrics toggle is missing from the system card or out of sync");
+                Fail("the lyrics toggle is missing from the system panel or out of sync");
                 return;
             }
             foreach (UIElement child in audio.Children)
@@ -3854,6 +3855,10 @@ namespace Hd2Qd.HD2Music.Verify
             var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
             player.GetMethod("ShowPage", BindingFlags.Instance | BindingFlags.NonPublic)
                 .Invoke(view, new object[] { "console" });
+            // The system panel is inside the settings sheet now; open it or every chip has a
+            // zero size and the fit assertion proves nothing.
+            player.GetMethod("OpenSheet", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(view, null);
             Layout(view);
             var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
             string saved = (string)mode.GetValue(null);

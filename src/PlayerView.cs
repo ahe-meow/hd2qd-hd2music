@@ -152,7 +152,6 @@ namespace Hd2Qd.HD2Music
         Grid _libraryDetail;
 
         ListBox _recentList;
-        CheckBox _lyricsToggle;
         Border _maniaCard;
         Button _continueButton;
         string _recentSignature = "";
@@ -819,7 +818,7 @@ namespace Hd2Qd.HD2Music
             _queueCard = BuildQueueCard();
             _queueCard.Height = 300.0;
             _queueCard.VerticalAlignment = VerticalAlignment.Top;
-            FrameworkElement system = BuildSystemCard();
+            FrameworkElement system = BuildRailCards();
             // One scroll owns the whole rail: a fixed queue card above a scrolling system
             // card read as two different columns and hid the export actions below the dock.
             var stack = new StackPanel();
@@ -1769,11 +1768,13 @@ namespace Hd2Qd.HD2Music
             return card;
         }
 
-        FrameworkElement BuildSystemCard()
+        /// <summary>The console rail keeps only queue, recent and charts; the system panel now
+        /// lives at the top of the settings sheet, where the rest of the options are.</summary>
+        Border BuildSystemSection(UiState initial)
         {
             Border card = Card(null);
             _systemCard = card;
-            StackPanel body = new StackPanel { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
+            StackPanel body = new StackPanel { Margin = new Thickness(14.0, 10.0, 14.0, 12.0) };
             body.Children.Add(SectionLabel("SYSTEM"));
             _sysState = SysRow(body, "STATE");
             body.Children.Add(SysSegmentRow("QUALITY", SegmentRow(Engine.Qualities, QualityName, _qualitySegments, delegate(string value)
@@ -1791,17 +1792,17 @@ namespace Hd2Qd.HD2Music
             _sysTrack = SysRow(body, "TRACK");
             _sysFfmpeg = SysRow(body, "FFMPEG");
             _sysHelper = SysRow(body, "HELPER");
-            _lyricsToggle = new CheckBox
+            _lyricsTick = new CheckBox
             {
                 Content = "显示歌词",
                 Style = Theme.S("Tick"),
                 Foreground = Theme.Ink,
+                IsChecked = initial.LyricsEnabled,
                 Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
             };
-            // Click, not Checked/Unchecked: RefreshCore syncs IsChecked from the engine, and a
-            // programmatic sync must not be mistaken for a user toggle.
-            _lyricsToggle.Click += delegate { _engine.SetLyrics(_lyricsToggle.IsChecked == true); };
-            body.Children.Add(_lyricsToggle);
+            _lyricsTick.Checked += delegate { _engine.SetLyrics(enabled: true); };
+            _lyricsTick.Unchecked += delegate { _engine.SetLyrics(enabled: false); };
+            body.Children.Add(SettingRow("歌词", _lyricsTick));
 
             StackPanel audioHeader = SectionLabel("音频输出");
             audioHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
@@ -1818,7 +1819,11 @@ namespace Hd2Qd.HD2Music
             diagnostics.ToolTip = "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件";
             body.Children.Add(diagnostics);
             card.Child = body;
+            return card;
+        }
 
+        FrameworkElement BuildRailCards()
+        {
             Border recentCard = Card(null);
             StackPanel recent = new StackPanel { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
             recent.Children.Add(SectionLabel("最近播放"));
@@ -1921,12 +1926,8 @@ namespace Hd2Qd.HD2Music
             var host = new Grid();
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            host.Children.Add(card);
-            Grid.SetRow(recentCard, 1);
-            recentCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
             host.Children.Add(recentCard);
-            Grid.SetRow(maniaCard, 2);
+            Grid.SetRow(maniaCard, 1);
             maniaCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
             host.Children.Add(maniaCard);
             return host;
@@ -3201,21 +3202,10 @@ namespace Hd2Qd.HD2Music
                 Foreground = Theme.Ink,
                 Margin = new Thickness(0.0, 2.0, 0.0, 4.0)
             });
-            body.Children.Add(new TextBlock
-            {
-                Text = "音质与播放顺序在控制台的 SYSTEM 面板中切换。",
-                FontSize = 11.0,
-                Foreground = Theme.Muted,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0.0, 0.0, 0.0, 10.0)
-            });
 
-            body.Children.Add(SheetSection("LYRICS"));
             UiState initial = _engine.Snapshot();
-            _lyricsTick = new CheckBox { Content = "显示歌词", Style = Theme.S("Tick"), Foreground = Theme.Ink, IsChecked = initial.LyricsEnabled };
-            _lyricsTick.Checked += delegate { _engine.SetLyrics(enabled: true); };
-            _lyricsTick.Unchecked += delegate { _engine.SetLyrics(enabled: false); };
-            body.Children.Add(SettingRow("歌词", _lyricsTick));
+            body.Children.Add(BuildSystemSection(initial));
+            body.Children.Add(SheetSection("LYRICS"));
             _automixTick = new CheckBox { Content = "无缝顺播", Style = Theme.S("Tick"), Foreground = Theme.Ink, IsChecked = initial.Automix };
             _automixTick.Checked += delegate { _engine.SetAutomix(enabled: true); };
             _automixTick.Unchecked += delegate { _engine.SetAutomix(enabled: false); };
@@ -3930,7 +3920,6 @@ namespace Hd2Qd.HD2Music
             MarkSegments(_qualitySegments, state.Quality);
             MarkSegments(_orderSegments, state.Order);
             _lyricsTick.IsChecked = state.LyricsEnabled;
-            _lyricsToggle.IsChecked = state.LyricsEnabled;
             _automixTick.IsChecked = state.Automix;
             if (_lyricOffsetText != null)
             {
