@@ -952,7 +952,7 @@ namespace Hd2Qd.HD2Music
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0.0, 6.0, 0.0, 0.0)
             };
-            _spectrum = new SpectrumBars { Height = 20.0, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
+            _spectrum = new SpectrumBars { Height = 32.0, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
             spectrumRow.Children.Add(_spectrum);
             Grid.SetRow(spectrumRow, 2);
             left.Children.Add(spectrumRow);
@@ -2117,14 +2117,14 @@ namespace Hd2Qd.HD2Music
                 Padding = new Thickness(10.0, 0.0, 10.0, 0.0),
                 FontSize = 11.0,
                 HorizontalAlignment = HorizontalAlignment.Left,
-                ToolTip = "点击切换输出设备"
+                ToolTip = I18n.Text("点击切换输出设备")
             };
             device.Click += delegate
             {
                 int next = (chosen + 1) % options.Count;
                 LocalCmd("audio_device " + (options[next].Key == "default" ? "default" : options[next].Key));
             };
-            _audioPanel.Children.Add(SettingRow("输出设备", device));
+            _audioPanel.Children.Add(SettingRow(I18n.Text("输出设备"), device));
 
             string[] labels = { "左", "右", "前", "后" };
             string[] tips = { "左声道测试", "右声道测试", "前方测试", "后方测试" };
@@ -2142,27 +2142,27 @@ namespace Hd2Qd.HD2Music
                     Padding = new Thickness(10.0, 0.0, 10.0, 0.0),
                     FontSize = 11.0,
                     Margin = new Thickness(0.0, 0.0, i < labels.Length - 1 ? 6.0 : 0.0, 0.0),
-                    ToolTip = tips[i]
+                    ToolTip = I18n.Text(tips[i])
                 };
                 direction.Click += delegate { LocalCmd("audio_test " + command); };
                 tests.Children.Add(direction);
             }
-            _audioPanel.Children.Add(SettingRow("声道测试", tests));
+            _audioPanel.Children.Add(SettingRow(I18n.Text("声道测试"), tests));
 
             CheckBox spatial = new CheckBox
             {
-                Content = "启用",
+                Content = I18n.Text("启用"),
                 Style = Theme.S("Tick"),
                 Foreground = Theme.Ink,
                 IsChecked = state.SpatialAudio != "off",
                 VerticalAlignment = VerticalAlignment.Center
             };
             spatial.Click += delegate { LocalCmd("spatial " + (spatial.IsChecked == true ? "1" : "0")); };
-            _audioPanel.Children.Add(SettingRow("空间音频", spatial));
+            _audioPanel.Children.Add(SettingRow(I18n.Text("空间音频"), spatial));
 
             TextBlock status = Mono(I18n.Text(state.AudioTest), 11.0, Theme.Muted);
             status.VerticalAlignment = VerticalAlignment.Center;
-            _audioPanel.Children.Add(SettingRow("状态", status));
+            _audioPanel.Children.Add(SettingRow(I18n.Text("状态"), status));
         }
 
         void RefreshManiaMode()
@@ -3781,9 +3781,15 @@ namespace Hd2Qd.HD2Music
             try
             {
                 RefreshCore(state);
-                // page controls and dynamic labels are built/updated during RefreshCore;
-                // translate afterwards so newly added controls are covered too
-                I18n.Apply(this);
+                // Translating the whole visual tree every 300 ms was the periodic hitch: the
+                // walk now runs only when the language actually changes. Rows built later are
+                // translated by ReadyRow, and the sheet's dynamic labels use I18n.Text.
+                string currentLang = I18n.CurrentLang;
+                if (!string.Equals(currentLang, _appliedLang, StringComparison.Ordinal))
+                {
+                    I18n.Apply(this);
+                    _appliedLang = currentLang;
+                }
                 // I18n.Apply raises any CJK TextBlock above the Mono 9px baseline. Keep every
                 // status part at the same size/weight after each translation pass; syncing only
                 // the last two columns left them mismatched with the Chinese status/account rows.
@@ -5067,6 +5073,15 @@ namespace Hd2Qd.HD2Music
         {
             try
             {
+                if (_spectrum == null || _page != "console" || !_spectrum.IsVisible)
+                {
+                    return;
+                }
+                Window host = _window ?? Window.GetWindow(this);
+                if (host != null && !host.IsActive)
+                {
+                    return;
+                }
                 _spectrum.SetSpectrum(_engine.Player?.Spectrum());
             }
             catch
@@ -5161,6 +5176,15 @@ namespace Hd2Qd.HD2Music
 
             void OnFrame(object sender, EventArgs e)
             {
+                if (!IsVisible)
+                {
+                    return;
+                }
+                Window host = Window.GetWindow(this);
+                if (host != null && !host.IsActive)
+                {
+                    return;
+                }
                 bool changed = false;
                 for (int i = 0; i < _levels.Length; i++)
                 {
@@ -5220,7 +5244,8 @@ namespace Hd2Qd.HD2Music
                     dc.DrawRectangle(_empty, null, new Rect(x, height - 3.0, barWidth, 1.0));
                     if (_shown[i] > 0.005)
                     {
-                        double barHeight = Math.Max(2.0, _shown[i] * (height - 2.0));
+                        double level = Math.Min(1.0, _shown[i] * 1.35);
+                        double barHeight = Math.Max(2.0, level * (height - 2.0));
                         dc.DrawRectangle(_fill, null, new Rect(x, height - barHeight, barWidth, barHeight));
                     }
                 }
