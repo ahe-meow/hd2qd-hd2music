@@ -2103,13 +2103,18 @@ namespace Hd2Qd.HD2Music
             int chosen = index;
             Button device = new Button
             {
-                Content = options[chosen].Value,
+                Content = new TextBlock
+                {
+                    Text = options[chosen].Value,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = 220.0
+                },
                 Style = Theme.S("Ghost"),
                 Height = 28.0,
                 MinHeight = 28.0,
                 Padding = new Thickness(10.0, 0.0, 10.0, 0.0),
                 FontSize = 11.0,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 ToolTip = "点击切换输出设备"
             };
             device.Click += delegate
