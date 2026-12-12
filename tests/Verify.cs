@@ -170,6 +170,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckI18n(asm);
             CheckFocusVisual(asm);
             CheckKeyboardTargets(asm);
+            CheckTransportTooltips(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3285,6 +3286,53 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckTransportTooltips(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            Layout(view);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string saved = (string)mode.GetValue(null);
+            Func<string, Button> button = n => (Button)player
+                .GetField(n, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(view);
+            try
+            {
+                mode.SetValue(null, "en");
+                player.GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(view, null);
+                if (button("_prevButton") == null || button("_nextButton") == null)
+                {
+                    Fail("the transport prev/next buttons are not stored for translation");
+                    return;
+                }
+                if (!Same(button("_playButton").ToolTip as string, "PLAY"))
+                {
+                    Fail("play tooltip is not English: " + button("_playButton").ToolTip);
+                    return;
+                }
+                if (!Same(button("_prevButton").ToolTip as string, "PREV")
+                    || !Same(button("_nextButton").ToolTip as string, "NEXT"))
+                {
+                    Fail("prev/next tooltips are not English");
+                    return;
+                }
+                mode.SetValue(null, "zh-CN");
+                player.GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(view, null);
+                if (!Same(button("_playButton").ToolTip as string, "播放"))
+                {
+                    Fail("play tooltip did not return to Chinese: " + button("_playButton").ToolTip);
+                    return;
+                }
+            }
+            finally { mode.SetValue(null, saved); }
+            if (File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("I18n.Text(\"DECODER MF\")"))
+            {
+                Fail("DECODER MF still has no language key");
+                return;
+            }
+            Pass("transport tooltips follow both languages and DECODER MF reuses the DECODER key");
         }
 
         static void CheckKeyboardTargets(Assembly asm)

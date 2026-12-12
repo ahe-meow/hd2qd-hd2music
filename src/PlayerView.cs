@@ -85,6 +85,8 @@ namespace Hd2Qd.HD2Music
         TextBlock _dockArtist;
         TextBlock _dockSource;
         Button _playButton;
+        Button _prevButton;
+        Button _nextButton;
         System.Windows.Shapes.Path _playIcon;
         Button _volumeButton;
         System.Windows.Shapes.Path _volumeIcon;
@@ -1050,7 +1052,8 @@ namespace Hd2Qd.HD2Music
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0.0, 3.0, 0.0, 0.0)
             };
-            controls.Children.Add(IconButton(Icon.Previous, delegate { _engine.Previous(); }, "上一首"));
+            _prevButton = IconButton(Icon.Previous, delegate { _engine.Previous(); }, "上一首");
+            controls.Children.Add(_prevButton);
             _playButton = IconButton(Icon.Play, delegate
             {
                 _engine.Toggle();
@@ -1058,7 +1061,8 @@ namespace Hd2Qd.HD2Music
             }, "播放", primary: true);
             _playIcon = (System.Windows.Shapes.Path)_playButton.Content;
             controls.Children.Add(_playButton);
-            controls.Children.Add(IconButton(Icon.Next, delegate { _engine.Next(); }, "下一首"));
+            _nextButton = IconButton(Icon.Next, delegate { _engine.Next(); }, "下一首");
+            controls.Children.Add(_nextButton);
             centre.Children.Add(controls);
             Grid.SetColumn(centre, 1);
             grid.Children.Add(centre);
@@ -3615,9 +3619,11 @@ namespace Hd2Qd.HD2Music
             {
                 _playingShown = playing;
                 _playIcon.Data = playing ? Icon.Pause : Icon.Play;
-                _playButton.ToolTip = playing ? "暂停" : "播放";
                 Util.Log("transport icon -> " + (playing ? "pause" : "play") + " (state=" + state.State + ")");
             }
+            // Content is a Path, so I18n.Walk never reaches this tooltip: translate it here on
+            // every refresh, which also makes an en→zh switch land correctly.
+            _playButton.ToolTip = I18n.Text(playing ? "暂停" : "播放");
         }
 
         void RefreshDock(UiState state)
@@ -3648,7 +3654,11 @@ namespace Hd2Qd.HD2Music
             }
             _volumeFill.Height = 110.0 * Math.Max(0.0, Math.Min(100.0, state.Volume)) / 100.0;
             _volumeIcon.Data = state.Volume > 0 ? Icon.Volume : Icon.Mute;
-            _volumeButton.ToolTip = state.Volume > 0 ? "静音" : "取消静音 (" + _lastVolume + "%)";
+            _volumeButton.ToolTip = state.Volume > 0
+                ? I18n.Text("静音")
+                : I18n.Text("取消静音 (") + _lastVolume + "%)";
+            _prevButton.ToolTip = I18n.Text("上一首");
+            _nextButton.ToolTip = I18n.Text("下一首");
 
             RefreshQualityLabel(state);
             string order = OrderName(state.Order);
@@ -3659,7 +3669,7 @@ namespace Hd2Qd.HD2Music
                 "repeat" => Icon.RepeatOne,
                 _ => Icon.Order
             };
-            _orderButton.ToolTip = "播放顺序 · " + order;
+            _orderButton.ToolTip = I18n.Text("播放顺序 · ") + I18n.Text(order);
         }
 
         /// <summary>The single source of truth for the status bar's mod column. Returns the raw
@@ -3837,7 +3847,7 @@ namespace Hd2Qd.HD2Music
             _statusQueue.Text = I18n.Text("QUEUE ") + state.Count;
             _statusQuality.Text = I18n.Text("QUALITY ") + I18n.Text(state.Quality.ToUpperInvariant());
             _statusFfmpeg.Text = PcmSource.MfAvailable
-                ? I18n.Text("DECODER MF")
+                ? I18n.Text("DECODER") + " MF"
                 : I18n.Text("FFMPEG ") + I18n.Text(decoderReady ? "OK" : "MISSING");
             _statusFfmpeg.Foreground = decoderReady ? Theme.Muted : Theme.Yellow;
             string modKey = ModStatusKey(state);
