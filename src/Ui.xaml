@@ -22,6 +22,18 @@
   <FontFamily x:Key="Ui">Bahnschrift, Microsoft YaHei UI</FontFamily>
   <FontFamily x:Key="Mono">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
 
+  <!-- keyboard focus: a Blue ring just outside the control, the only non-Yellow accent -->
+  <Style x:Key="FocusRing">
+    <Setter Property="Control.Template">
+      <Setter.Value>
+        <ControlTemplate>
+          <Rectangle Margin="-2" Stroke="{StaticResource Blue}" StrokeThickness="2"
+                     SnapsToDevicePixels="True"/>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <!-- a button: hard edges, a grid line round it; its text yellow under the pointer -->
   <Style x:Key="Ghost" TargetType="Button">
     <Setter Property="FontFamily" Value="{StaticResource Ui}"/>
@@ -76,6 +88,7 @@
     <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="FontWeight" Value="Bold"/>
     <Setter Property="Padding" Value="20,0"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
@@ -105,7 +118,7 @@
     <Setter Property="FontWeight" Value="SemiBold"/>
     <Setter Property="Foreground" Value="{StaticResource Ink}"/>
     <Setter Property="Cursor" Value="Hand"/>
-    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Margin" Value="0,3,6,3"/>
     <Setter Property="Template">
       <Setter.Value>
@@ -134,7 +147,7 @@
     <Setter Property="FontSize" Value="14"/>
     <Setter Property="Foreground" Value="{StaticResource Ink}"/>
     <Setter Property="Cursor" Value="Hand"/>
-    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="CheckBox">
@@ -293,7 +306,7 @@
   <!-- a slider: the covered part yellow, the rest a grid line, a square ink thumb -->
   <Style x:Key="Range" TargetType="Slider">
     <Setter Property="Cursor" Value="Hand"/>
-    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="IsMoveToPointEnabled" Value="True"/>
     <Setter Property="Template">
       <Setter.Value>

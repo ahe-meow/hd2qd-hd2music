@@ -168,6 +168,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
+            CheckFocusVisual(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3283,6 +3284,28 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckFocusVisual(Assembly asm)
+        {
+            string xaml = File.ReadAllText(SourceOf("src", "Ui.xaml"));
+            if (!xaml.Contains("x:Key=\"FocusRing\""))
+            {
+                Fail("FocusRing style is missing");
+                return;
+            }
+            foreach (string key in new[] { "Primary", "Chip", "Tick", "Range" })
+            {
+                int at = xaml.IndexOf("x:Key=\"" + key + "\"", StringComparison.Ordinal);
+                int end = at < 0 ? -1 : xaml.IndexOf("</Style>", at, StringComparison.Ordinal);
+                string block = at < 0 || end < 0 ? "" : xaml.Substring(at, end - at);
+                if (!block.Contains("{StaticResource FocusRing}"))
+                {
+                    Fail(key + " has no keyboard focus visual");
+                    return;
+                }
+            }
+            Pass("focus ring is wired to Primary/Chip/Tick/Range");
         }
 
         static void CheckConsoleRailFits(Assembly asm)
