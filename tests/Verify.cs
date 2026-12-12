@@ -190,6 +190,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckSettingsChoicesPersist(asm);
             CheckExternalQualityGate(asm);
             CheckSyncDoesNotWritePick(asm);
+            CheckShuffleUpcomingMatchesPlayback(asm);
             CheckManiaInfoGuidance(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
@@ -3376,6 +3377,13 @@ namespace Hd2Qd.HD2Music.Verify
             rows("ManiaRows").Add(
                 "2\tA very long local chart title\tArtist\t4K\t5\t1200");
             stateType.GetField("ResumeTitle").SetValue(state, "A very long resumed track title");
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            object queueTrack = Activator.CreateInstance(trackType);
+            trackType.GetField("Id").SetValue(queueTrack, "314159");
+            trackType.GetField("Title").SetValue(queueTrack, "Upcoming title");
+            trackType.GetField("Artist").SetValue(queueTrack, "Upcoming artist");
+            ((System.Collections.IList)stateType.GetField("Queue").GetValue(state)).Add(queueTrack);
+            ((System.Collections.Generic.List<int>)stateType.GetField("Upcoming").GetValue(state)).Add(0);
             stateType.GetField("LyricsEnabled").SetValue(state, false);
             try
             {
@@ -3431,6 +3439,21 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("_audioPanel: the device label is below the 12px floor and would jitter: " + caption.FontSize);
                     return;
                 }
+            }
+            var peek = (ListBox)player.GetField("_peek", nf).GetValue(view);
+            if (peek.Items.Count != 1 || !(peek.Items[0] is ListBoxItem peekRow)
+                || Math.Abs(peekRow.Height - 38.0) > 0.5
+                || !(peekRow.Content is Grid) || ((Grid)peekRow.Content).Children.Count != 1
+                || ((Grid)peekRow.Content).Children[0] is not StackPanel peekWords || peekWords.Children.Count != 2)
+            {
+                Fail("the upcoming list does not use the recent card's two-line row layout: items=" + peek.Items.Count + " first=" + (peek.Items.Count > 0 ? peek.Items[0].GetType().Name : "-") + " h=" + (peek.Items.Count > 0 && peek.Items[0] is ListBoxItem r0 ? r0.Height.ToString() : "-") + " c=" + (peek.Items.Count > 0 && peek.Items[0] is ListBoxItem r1 && r1.Content != null ? r1.Content.GetType().Name : "-"));
+                return;
+            }
+            var spectrum = (FrameworkElement)player.GetField("_spectrum", nf).GetValue(view);
+            if (spectrum.ActualWidth <= 0.0 || spectrum.ActualHeight <= 0.0)
+            {
+                Fail("the spectrum control has zero size and can never draw");
+                return;
             }
             player.GetMethod("ShowPage", nf).Invoke(view, new object[] { "mania" });
             Layout(view);
@@ -3762,6 +3785,59 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 try { playerType.GetMethod("Stop", nf).Invoke(view, null); } catch { }
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void CheckShuffleUpcomingMatchesPlayback(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-shuffle-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                var queue = (System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine);
+                queue.Clear();
+                for (int i = 1; i <= 5; i++)
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, i.ToString());
+                    trackType.GetField("Title").SetValue(track, "t" + i);
+                    queue.Add(track);
+                }
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+                engineType.GetField("_order", nf).SetValue(engine, "shuffle");
+                engineType.GetField("_shufflePlan", nf).SetValue(engine, null);
+                engineType.GetField("_shufflePlanRevision", nf).SetValue(engine, -1);
+                engineType.GetField("_shuffleNext", nf).SetValue(engine, null);
+                var upcoming = (System.Collections.Generic.List<int>)engineType
+                    .GetMethod("UpcomingLocked", nf).Invoke(engine, null);
+                if (upcoming.Count != 4)
+                {
+                    Fail("shuffle upcoming list does not carry every remaining track: " + upcoming.Count);
+                    return;
+                }
+                MethodInfo next = engineType.GetMethod("NextPosition", nf);
+                foreach (int expected in upcoming)
+                {
+                    int got = (int)next.Invoke(engine, new object[] { true, false });
+                    if (got != expected)
+                    {
+                        Fail("upcoming row " + expected + " played as " + got);
+                        return;
+                    }
+                    engineType.GetField("_index", nf).SetValue(engine, got);
+                }
+                Pass("the shuffle preview order is the playback order");
+            }
+            finally
+            {
                 try { ((IDisposable)engine).Dispose(); } catch { }
                 try { Directory.Delete(root, true); } catch { }
             }

@@ -953,7 +953,7 @@ namespace Hd2Qd.HD2Music
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            _spectrum = new SpectrumBars { Height = 20.0, MaxWidth = 520.0, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+            _spectrum = new SpectrumBars { Height = 20.0, MaxWidth = 520.0, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(_spectrum, 1);
             spectrumRow.Children.Add(_spectrum);
             Grid.SetRow(spectrumRow, 1);
@@ -4151,56 +4151,48 @@ namespace Hd2Qd.HD2Music
         void RefreshPeek(UiState state)
         {
             _peekCount.Text = state.Count.ToString();
-            int start = state.Index >= 0 ? state.Index + 1 : 0;
-            List<int> indices = new List<int>();
-            // the card is a scrollable viewport now, so list every upcoming track rather
-            // than the old five-row teaser that had nothing to scroll
-            for (int i = start; i < state.Queue.Count; i++)
-            {
-                indices.Add(i);
-            }
-            string signature = string.Join(",", indices) + "|" + state.Index;
+            string signature = string.Join(",", state.Upcoming) + "|" + state.Index;
             if (_peek.Tag as string == signature)
             {
                 return;
             }
             _peek.Tag = signature;
             _peek.Items.Clear();
-            foreach (int i in indices)
+            foreach (int i in state.Upcoming)
             {
-                Track track = state.Queue[i];
-                Grid row = new Grid();
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22.0) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-                row.Children.Add(new TextBlock
+                if (i < 0 || i >= state.Queue.Count)
                 {
-                    Text = (i + 1).ToString("00"),
-                    FontFamily = Theme.Font("Mono"),
-                    FontSize = 8.5,
-                    Foreground = Theme.Muted,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
+                    continue;
+                }
+                Track track = state.Queue[i];
                 StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 words.Children.Add(new TextBlock
                 {
                     Text = track.Title,
-                    FontSize = 11.5,
+                    FontSize = 12.0,
                     Foreground = Theme.Ink,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
                 });
                 words.Children.Add(new TextBlock
                 {
                     Text = track.Artist,
                     FontSize = 9.5,
                     Foreground = Theme.Muted,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
                 });
-                Grid.SetColumn(words, 1);
+                Grid row = new Grid { VerticalAlignment = VerticalAlignment.Center };
                 row.Children.Add(words);
-                row.Background = Brushes.Transparent;
                 int at = i;
                 row.MouseLeftButtonUp += delegate { PlayQueueAt(at); };
-                _peek.Items.Add(ReadyRow(new ListBoxItem { Tag = i, Content = row }));
+                _peek.Items.Add(ReadyRow(new ListBoxItem
+                {
+                    Tag = i,
+                    Content = row,
+                    Height = 38.0,
+                    MinHeight = 38.0
+                }));
             }
             if (_peek.Items.Count == 0)
             {

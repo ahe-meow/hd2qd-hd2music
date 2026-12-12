@@ -479,6 +479,47 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private readonly HashSet<int> _shufflePlayed = new HashSet<int>();
 
 	private int? _shuffleNext;
+	private List<Track> _shufflePlan;
+	private int _shufflePlanRevision = -1;
+
+	/// <summary>The actual shuffle order, shared by playback and the upcoming list, so the
+	/// console shows the rows in the order they will play. Rebuilt whenever the queue changes.</summary>
+	List<Track> EnsureShufflePlanLocked()
+	{
+		if (_shufflePlan != null && _shufflePlanRevision == _queueRevision)
+		{
+			return _shufflePlan;
+		}
+		Track current = _index >= 0 && _index < _queueTracks.Count ? _queueTracks[_index] : null;
+		Random random = new Random();
+		_shufflePlan = _queueTracks.Where(t => t != null && !ReferenceEquals(t, current))
+			.OrderBy(x => random.Next()).ToList();
+		_shufflePlanRevision = _queueRevision;
+		return _shufflePlan;
+	}
+
+	List<int> UpcomingLocked()
+	{
+		var rows = new List<int>();
+		if (_order != "shuffle")
+		{
+			for (int i = _index + 1; i < _queueTracks.Count; i++)
+			{
+				rows.Add(i);
+			}
+			return rows;
+		}
+		var seen = new HashSet<int>();
+		foreach (Track track in EnsureShufflePlanLocked())
+		{
+			int at = _queueTracks.IndexOf(track);
+			if (at >= 0 && at != _index && seen.Add(at))
+			{
+				rows.Add(at);
+			}
+		}
+		return rows;
+	}
 
 	private readonly List<int> _shuffleHistory = new List<int>();
 
@@ -6967,38 +7008,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				return _queueTracks.Count;
 			}
-			if (!_shuffleNext.HasValue || IsBlocked(_shuffleNext.Value))
+			if (_shuffleNext.HasValue && !IsBlocked(_shuffleNext.Value))
 			{
-				List<int> list = new List<int>();
-				for (int i = 0; i < _queueTracks.Count; i++)
-				{
-					if (i != _index && !IsBlocked(i) && !_shufflePlayed.Contains(i))
-					{
-						list.Add(i);
-					}
-				}
-				if (list.Count == 0)
-				{
-					_shufflePlayed.Clear();
-					if (_index >= 0)
-					{
-						_shufflePlayed.Add(_index);
-					}
-					for (int j = 0; j < _queueTracks.Count; j++)
-					{
-						if (j != _index && !IsBlocked(j))
-						{
-							list.Add(j);
-						}
-					}
-				}
-				if (list.Count == 0)
-				{
-					return _queueTracks.Count;
-				}
-				_shuffleNext = list[new Random().Next(list.Count)];
+				return _shuffleNext.Value;
 			}
-			return _shuffleNext.Value;
+			for (int pass = 0; pass < 2; pass++)
+			{
+				List<Track> plan = EnsureShufflePlanLocked();
+				while (plan.Count > 0)
+				{
+					Track next = plan[0];
+					plan.RemoveAt(0);
+					int at = _queueTracks.IndexOf(next);
+					if (at >= 0 && at != _index && !IsBlocked(at))
+					{
+						return at;
+					}
+				}
+				// one full shuffled round is used up: start another
+				_shufflePlan = null;
+				_shufflePlanRevision = -1;
+			}
+			return _queueTracks.Count;
 		}
 
 		bool IsBlocked(int i)
@@ -7366,6 +7397,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			_order = order;
+			_shufflePlan = null;
+			_shufflePlanRevision = -1;
 			_shufflePlayed.Clear();
 			_shuffleNext = null;
 			_shuffleHistory.Clear();

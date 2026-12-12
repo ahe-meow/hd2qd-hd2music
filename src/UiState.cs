@@ -152,6 +152,7 @@ public sealed class UiState
 	public List<Playlist> Recommended = new List<Playlist>();
 
 	public List<Track> Queue = new List<Track>();
+	public List<int> Upcoming = new List<int>();
 
 	/// <summary>Tracks of the playlist currently being browsed; browsing never touches Queue.</summary>
 	public List<Track> PlaylistTracks = new List<Track>();
