@@ -182,6 +182,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckHistoryIds(asm);
             CheckManiaRedirect(asm);
             CheckHistoryCover(asm);
+            CheckSongDetailPayload(asm);
+            CheckHistoryRecordsOnline(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3377,13 +3379,11 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("audio output is not part of the system card");
                 return;
             }
-            var rail = (ScrollViewer)player.GetField("_systemRail", nf).GetValue(view);
-            var maniaCard = (FrameworkElement)player.GetField("_maniaCard", nf).GetValue(view);
+            var maniaPage = (FrameworkElement)player.GetField("_maniaPage", nf).GetValue(view);
             var online = (Panel)player.GetField("_maniaOnlinePanel", nf).GetValue(view);
-            if (maniaCard == null || !rail.IsAncestorOf(maniaCard) || systemCard.IsAncestorOf(maniaCard)
-                || !maniaCard.IsAncestorOf(online))
+            if (maniaPage == null || !maniaPage.IsAncestorOf(online))
             {
-                Fail("the charts are not a card of their own inside the rail");
+                Fail("the charts are not on their own tab");
                 return;
             }
             var recentList = player.GetField("_recentList", nf).GetValue(view) as ListBox;
@@ -3414,6 +3414,11 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
+            player.GetMethod("ShowPage", nf).Invoke(view, new object[] { "mania" });
+            Layout(view);
+            // ShowPage refreshed with real (empty) state; paint the state under test again.
+            player.GetMethod("RefreshMania", nf).Invoke(view, new object[] { state });
+            Layout(view);
             foreach (string panelName in new[] { "_maniaPanel" })
             {
                 var panel = (Panel)player.GetField(panelName, nf).GetValue(view);
@@ -3524,6 +3529,59 @@ namespace Hd2Qd.HD2Music.Verify
                 Environment.SetEnvironmentVariable("HTTP_PROXY", savedHttp);
                 Environment.SetEnvironmentVariable("HTTPS_PROXY", savedHttps);
                 listener.Stop();
+            }
+        }
+
+        static void CheckSongDetailPayload(Assembly asm)
+        {
+            Type client = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            MethodInfo payload = client.GetMethod("SongDetailPayload", BindingFlags.Static | BindingFlags.NonPublic);
+            if (payload == null)
+            {
+                Fail("NeteaseClient.SongDetailPayload is missing");
+                return;
+            }
+            var list = (System.Collections.IEnumerable)payload.Invoke(null, new object[] { new[] { "3463596882" } });
+            object first = null;
+            foreach (object item in list) { first = item; break; }
+            var map = first as IDictionary<string, object>;
+            if (map == null || !map.ContainsKey("id"))
+            {
+                Fail("the song-detail payload sends bare ids, which the endpoint rejects with 400");
+                return;
+            }
+            Pass("song-detail payload wraps ids in objects, as /api/v3/song/detail requires");
+        }
+
+        static void CheckHistoryRecordsOnline(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo record = engineType.GetMethod("RecordHistory", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo recent = engineType.GetField("_recent", BindingFlags.Instance | BindingFlags.NonPublic);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-hist-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "3463596882");
+                trackType.GetField("Title").SetValue(track, "Online track");
+                trackType.GetField("LocalPath").SetValue(track, "");
+                record.Invoke(engine, new object[] { track });
+                var rows = (System.Collections.IList)recent.GetValue(engine);
+                if (rows == null || rows.Count == 0
+                    || (string)rows[0].GetType().GetField("Id").GetValue(rows[0]) != "3463596882")
+                {
+                    Fail("an online track did not enter the recent history");
+                    return;
+                }
+                Pass("online tracks are recorded in the recent history");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
             }
         }
 
@@ -3846,10 +3904,14 @@ namespace Hd2Qd.HD2Music.Verify
             Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
             Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
             FieldInfo cardField = player.GetField("_systemCard", nf);
-            FieldInfo railField = player.GetField("_systemRail", nf);
-            if (cardField == null || railField == null)
+            FieldInfo sheetField = player.GetField("_sheet", nf);
+            FieldInfo queueField = player.GetField("_queueCard", nf);
+            FieldInfo recentCardField = player.GetField("_recentCard", nf);
+            FieldInfo recentListField = player.GetField("_recentList", nf);
+            if (cardField == null || sheetField == null || queueField == null
+                || recentCardField == null || recentListField == null)
             {
-                Fail("console rail: _systemCard or _systemRail is missing");
+                Fail("console: _systemCard/_sheet/_queueCard/_recentCard/_recentList is missing");
                 return;
             }
             var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
@@ -3889,13 +3951,6 @@ namespace Hd2Qd.HD2Music.Verify
                         }
                     }
                 }
-                var rail = railField.GetValue(view) as ScrollViewer;
-                if (rail == null || ScrollViewer.GetVerticalScrollBarVisibility(rail) != ScrollBarVisibility.Auto
-                    || rail.ScrollableHeight <= 0.0 || rail.ExtentHeight <= rail.ViewportHeight)
-                {
-                    Fail("console: the system rail is not a scrollable ScrollViewer");
-                    return;
-                }
                 foreach (string field in new[] { "_qualitySegments", "_orderSegments" })
                 {
                     var segments = (System.Collections.IEnumerable)player.GetField(field, nf).GetValue(view);
@@ -3914,13 +3969,33 @@ namespace Hd2Qd.HD2Music.Verify
                         }
                     }
                 }
-                var queueCard = (FrameworkElement)player.GetField("_queueCard", nf)?.GetValue(view);
-                if (queueCard == null || !rail.IsAncestorOf(queueCard))
+                var queueCard = (FrameworkElement)queueField.GetValue(view);
+                var recentCard = (FrameworkElement)recentCardField.GetValue(view);
+                var recentList = (ListBox)recentListField.GetValue(view);
+                var sheet = (FrameworkElement)sheetField.GetValue(view);
+                if (!sheet.IsAncestorOf((FrameworkElement)cardField.GetValue(view)))
                 {
-                    Fail("console: the queue card is outside the rail's scroll container");
+                    Fail("console: the system panel is still inside the console instead of the sheet");
                     return;
                 }
-                Pass("console: segment chips fit the system card and the system rail scrolls");
+                if (queueCard == null || recentCard == null || queueCard.Parent == null
+                    || !ReferenceEquals(queueCard.Parent, recentCard.Parent))
+                {
+                    Fail("console: queue and recent cards are not siblings in the fixed rail");
+                    return;
+                }
+                if (Math.Abs(queueCard.ActualHeight - 300.0) > 0.5)
+                {
+                    Fail("console: the queue card is not fixed at 300px: " + queueCard.ActualHeight);
+                    return;
+                }
+                if (recentList == null
+                    || ScrollViewer.GetVerticalScrollBarVisibility(recentList) != ScrollBarVisibility.Auto)
+                {
+                    Fail("console: the recent list does not scroll inside its card");
+                    return;
+                }
+                Pass("console: the rail is two fixed cards with internal lists");
             }
             finally { mode.SetValue(null, saved); }
         }
@@ -8242,9 +8317,9 @@ namespace Hd2Qd.HD2Music.Verify
                 .Invoke(view, new object[] { "together" });
             Layout(view);
             var tabs = (System.Collections.IList)tabsField.GetValue(view);
-            if (tabs == null || tabs.Count != 6)
+            if (tabs == null || tabs.Count != 7)
             {
-                Fail("the tab strip does not carry six pages: " + (tabs == null ? "none" : tabs.Count.ToString()));
+                Fail("the tab strip does not carry seven pages: " + (tabs == null ? "none" : tabs.Count.ToString()));
                 return;
             }
             object state = Activator.CreateInstance(stateType);

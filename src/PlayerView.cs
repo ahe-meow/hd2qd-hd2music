@@ -31,7 +31,7 @@ namespace Hd2Qd.HD2Music
         // The six page IDs feed the left rail; ShowPage is their one selection source.
         readonly List<string> _tabs = new List<string>
         {
-            "console", "library", "queue", "search", "radio", "together"
+            "console", "library", "queue", "search", "radio", "mania", "together"
         };
         readonly NavRail NavRail;
 
@@ -245,8 +245,9 @@ namespace Hd2Qd.HD2Music
         TextBlock _decoderActive;
         readonly List<Segment> _qualitySegments = new List<Segment>();
         readonly List<Segment> _orderSegments = new List<Segment>();
-        Border _systemCard;
-        ScrollViewer _systemRail;
+        FrameworkElement _systemCard;
+        FrameworkElement _maniaPage;
+        Border _recentCard;
         FrameworkElement _queueCard;
         CheckBox _lyricsTick;
         CheckBox _automixTick;
@@ -801,6 +802,7 @@ namespace Hd2Qd.HD2Music
             pages.Children.Add(QueuePage());
             pages.Children.Add(SearchPage());
             pages.Children.Add(RadioPage());
+            pages.Children.Add(ManiaPage());
             pages.Children.Add(TogetherPage());
             return pages;
         }
@@ -817,22 +819,18 @@ namespace Hd2Qd.HD2Music
 
             _queueCard = BuildQueueCard();
             _queueCard.Height = 300.0;
-            _queueCard.VerticalAlignment = VerticalAlignment.Top;
-            FrameworkElement system = BuildRailCards();
-            // One scroll owns the whole rail: a fixed queue card above a scrolling system
-            // card read as two different columns and hid the export actions below the dock.
-            var stack = new StackPanel();
-            stack.Children.Add(_queueCard);
-            stack.Children.Add(new Border { Height = 16.0 });
-            stack.Children.Add(system);
-            _systemRail = new ScrollViewer
-            {
-                Content = stack,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            };
-            Grid.SetColumn(_systemRail, 2);
-            page.Children.Add(_systemRail);
+            _recentCard = BuildRecentCard();
+            // Two fixed cards, no rail scroll: the queue keeps its 300px box and the recent
+            // card takes the rest; each list scrolls inside its own card.
+            Grid rail = new Grid();
+            rail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(300.0) });
+            rail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16.0) });
+            rail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            rail.Children.Add(_queueCard);
+            Grid.SetRow(_recentCard, 2);
+            rail.Children.Add(_recentCard);
+            Grid.SetColumn(rail, 2);
+            page.Children.Add(rail);
             return page;
         }
 
@@ -1768,14 +1766,13 @@ namespace Hd2Qd.HD2Music
             return card;
         }
 
-        /// <summary>The console rail keeps only queue, recent and charts; the system panel now
-        /// lives at the top of the settings sheet, where the rest of the options are.</summary>
-        Border BuildSystemSection(UiState initial)
+        /// <summary>The console rail keeps only queue and recent; the system panel now lives at
+        /// the top of the settings sheet, as plain sheet rows rather than a card inside a card.</summary>
+        FrameworkElement BuildSystemSection(UiState initial)
         {
-            Border card = Card(null);
-            _systemCard = card;
-            StackPanel body = new StackPanel { Margin = new Thickness(14.0, 10.0, 14.0, 12.0) };
-            body.Children.Add(SectionLabel("SYSTEM"));
+            StackPanel body = new StackPanel();
+            _systemCard = body;
+            body.Children.Add(SheetSection("SYSTEM"));
             _sysState = SysRow(body, "STATE");
             body.Children.Add(SysSegmentRow("QUALITY", SegmentRow(Engine.Qualities, QualityName, _qualitySegments, delegate(string value)
             {
@@ -1818,30 +1815,39 @@ namespace Hd2Qd.HD2Music
             diagnostics.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
             diagnostics.ToolTip = "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件";
             body.Children.Add(diagnostics);
-            card.Child = body;
-            return card;
+            return body;
         }
 
-        FrameworkElement BuildRailCards()
+        Border BuildRecentCard()
         {
             Border recentCard = Card(null);
-            StackPanel recent = new StackPanel { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
+            _recentCard = recentCard;
+            Grid recent = new Grid { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
+            recent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            recent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            recent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            recent.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             recent.Children.Add(SectionLabel("最近播放"));
             _continueButton = GhostButton("继续上次播放", delegate { LocalCmd("history_continue"); });
             _continueButton.Margin = new Thickness(0.0, 8.0, 0.0, 6.0);
+            Grid.SetRow(_continueButton, 1);
             recent.Children.Add(_continueButton);
+            StackPanel fault = new StackPanel();
             _faultBar = new TextBlock
             {
                 Text = "", FontSize = 10.0, Foreground = Theme.Yellow,
                 Margin = new Thickness(0.0, 0.0, 0.0, 6.0), Visibility = Visibility.Collapsed,
                 TextWrapping = TextWrapping.Wrap
             };
-            recent.Children.Add(_faultBar);
+            fault.Children.Add(_faultBar);
             _faultRetry = GhostButton("重试播放", delegate { LocalCmd("play_retry"); });
             _faultRetry.Visibility = Visibility.Collapsed;
-            recent.Children.Add(_faultRetry);
+            fault.Children.Add(_faultRetry);
+            Grid.SetRow(fault, 2);
+            recent.Children.Add(fault);
             // A list row, not a button: the recent tracks read like the queue, and a click
-            // anywhere on the row plays that track.
+            // anywhere on the row plays that track. The list owns the card's free height and
+            // scrolls inside it.
             _recentList = new ListBox
             {
                 Background = Brushes.Transparent,
@@ -1849,7 +1855,7 @@ namespace Hd2Qd.HD2Music
                 ItemContainerStyle = Theme.S("Row"),
                 Margin = new Thickness(0.0, 4.0, 0.0, 0.0)
             };
-            ScrollViewer.SetVerticalScrollBarVisibility(_recentList, ScrollBarVisibility.Disabled);
+            ScrollViewer.SetVerticalScrollBarVisibility(_recentList, ScrollBarVisibility.Auto);
             ScrollViewer.SetHorizontalScrollBarVisibility(_recentList, ScrollBarVisibility.Disabled);
             _recentList.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -1860,17 +1866,35 @@ namespace Hd2Qd.HD2Music
                     e.Handled = true;
                 }
             };
+            Grid.SetRow(_recentList, 3);
             recent.Children.Add(_recentList);
             recentCard.Child = recent;
+            return recentCard;
+        }
 
-            // The charts are their own card: a chart catalog is not "recent playback".
-            Border maniaCard = Card(null);
-            _maniaCard = maniaCard;
-            StackPanel mania = new StackPanel { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
-            mania.Children.Add(SectionLabel("Mania 谱面"));
+        /// <summary>The chart catalog is its own page, not a card under the console. Local and
+        /// online charts sit in two equal columns; each list scrolls inside its card.</summary>
+        FrameworkElement ManiaPage()
+        {
+            Grid page = new Grid();
+            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16.0) });
+            page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            _maniaPage = page;
+
+            Border localCard = Card(null);
+            Grid local = new Grid { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
+            local.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            local.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            local.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            local.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            StackPanel localHeader = SectionLabel("Mania 谱面");
+            localHeader.Margin = new Thickness(0.0, 0.0, 0.0, 6.0);
+            local.Children.Add(localHeader);
             _maniaNotice = Mono("", 8.5, Theme.Muted);
-            _maniaNotice.Margin = new Thickness(0.0, 6.0, 0.0, 4.0);
-            mania.Children.Add(_maniaNotice);
+            _maniaNotice.Margin = new Thickness(0.0, 0.0, 0.0, 6.0);
+            Grid.SetRow(_maniaNotice, 1);
+            local.Children.Add(_maniaNotice);
             StackPanel maniaActions = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -1884,15 +1908,29 @@ namespace Hd2Qd.HD2Music
                 RefreshManiaMode();
             });
             maniaActions.Children.Add(_maniaModeButton);
-            mania.Children.Add(maniaActions);
+            Grid.SetRow(maniaActions, 2);
+            local.Children.Add(maniaActions);
             _maniaPanel = new StackPanel();
-            mania.Children.Add(_maniaPanel);
+            ScrollViewer localList = new ScrollViewer
+            {
+                Content = _maniaPanel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Grid.SetRow(localList, 3);
+            local.Children.Add(localList);
+            localCard.Child = local;
+            page.Children.Add(localCard);
 
-            // The 1.3.9 F7 page has an online tab; the PC window mirrors the same catalog
-            // transport so a chart can be found and downloaded before F7 is opened.
+            Border onlineCard = Card(null);
+            Grid online = new Grid { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
+            online.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            online.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            online.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            online.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             StackPanel onlineHeader = SectionLabel("在线谱面");
-            onlineHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
-            mania.Children.Add(onlineHeader);
+            onlineHeader.Margin = new Thickness(0.0, 0.0, 0.0, 6.0);
+            online.Children.Add(onlineHeader);
             _maniaSearch = new TextBox
             {
                 Style = Theme.S("Input"), FontSize = 11.0,
@@ -1908,29 +1946,32 @@ namespace Hd2Qd.HD2Music
                     maniaSearch();
                 }
             };
-            mania.Children.Add(_maniaSearch);
+            Grid.SetRow(_maniaSearch, 1);
+            online.Children.Add(_maniaSearch);
             StackPanel searchActions = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
+                Margin = new Thickness(0.0, 0.0, 0.0, 6.0)
             };
             searchActions.Children.Add(UiComponents.ActionButton("搜索", maniaSearch, "Ghost", 24.0));
             searchActions.Children.Add(UiComponents.ActionButton("粘贴", delegate { LocalCmd("mania paste"); }, "Ghost", 24.0));
             searchActions.Children.Add(UiComponents.ActionButton("更多结果", delegate { LocalCmd("mania more"); }, "Ghost", 24.0));
-            mania.Children.Add(searchActions);
+            Grid.SetRow(searchActions, 2);
+            online.Children.Add(searchActions);
             _maniaOnlinePanel = new StackPanel();
-            mania.Children.Add(_maniaOnlinePanel);
+            ScrollViewer onlineList = new ScrollViewer
+            {
+                Content = _maniaOnlinePanel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Grid.SetRow(onlineList, 3);
+            online.Children.Add(onlineList);
+            onlineCard.Child = online;
+            Grid.SetColumn(onlineCard, 2);
+            page.Children.Add(onlineCard);
             RefreshManiaMode();
-            maniaCard.Child = mania;
-
-            var host = new Grid();
-            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            host.Children.Add(recentCard);
-            Grid.SetRow(maniaCard, 1);
-            maniaCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
-            host.Children.Add(maniaCard);
-            return host;
+            return page;
         }
 
         void RefreshRecent(UiState state)

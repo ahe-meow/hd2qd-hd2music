@@ -804,18 +804,27 @@ public sealed class NeteaseClient
 		return Lyrics.Build(obj2, text, text2);
 	}
 
-	public Dictionary<string, Track> TrackNames(IEnumerable<string> ids)
+	/// <summary>/api/v3/song/detail takes <c>c=[{"id":…}]</c>; bare numbers answer HTTP 400,
+	/// which is why every online recent row failed with "没有这首歌".</summary>
+	internal static List<object> SongDetailPayload(IEnumerable<string> ids)
 	{
-		Session session = SideSession("ncm_public_lyrics.json");
 		List<object> list = new List<object>();
 		foreach (string id in ids)
 		{
-			list.Add(long.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var result) ? ((object)result) : id);
+			object value = long.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out long number)
+				? (object)number : id;
+			list.Add(new Dictionary<string, object> { { "id", value } });
 		}
+		return list;
+	}
+
+	public Dictionary<string, Track> TrackNames(IEnumerable<string> ids)
+	{
+		Session session = SideSession("ncm_public_lyrics.json");
 		Dictionary<string, object> dictionary = ApiCallOn(session, "/api/v3/song/detail", new Dictionary<string, object> { 
 		{
 			"c",
-			Util.Serialize(list)
+			Util.Serialize(SongDetailPayload(ids))
 		} });
 		Dictionary<string, Track> dictionary2 = new Dictionary<string, Track>(StringComparer.Ordinal);
 		foreach (object item in Util.List(dictionary.ContainsKey("songs") ? dictionary["songs"] : null))
