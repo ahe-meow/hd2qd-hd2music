@@ -246,6 +246,7 @@ namespace Hd2Qd.HD2Music
         readonly List<Segment> _orderSegments = new List<Segment>();
         Border _systemCard;
         ScrollViewer _systemRail;
+        FrameworkElement _queueCard;
         CheckBox _lyricsTick;
         CheckBox _automixTick;
         Button _smtcButton;
@@ -813,16 +814,24 @@ namespace Hd2Qd.HD2Music
             heroCard.Padding = new Thickness(18.0);
             page.Children.Add(heroCard);
 
-            Grid rail = new Grid();
-            rail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(300.0) });
-            rail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16.0) });
-            rail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
-            rail.Children.Add(BuildQueueCard());
+            _queueCard = BuildQueueCard();
+            _queueCard.Height = 300.0;
+            _queueCard.VerticalAlignment = VerticalAlignment.Top;
             FrameworkElement system = BuildSystemCard();
-            Grid.SetRow(system, 2);
-            rail.Children.Add(system);
-            Grid.SetColumn(rail, 2);
-            page.Children.Add(rail);
+            // One scroll owns the whole rail: a fixed queue card above a scrolling system
+            // card read as two different columns and hid the export actions below the dock.
+            var stack = new StackPanel();
+            stack.Children.Add(_queueCard);
+            stack.Children.Add(new Border { Height = 16.0 });
+            stack.Children.Add(system);
+            _systemRail = new ScrollViewer
+            {
+                Content = stack,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Grid.SetColumn(_systemRail, 2);
+            page.Children.Add(_systemRail);
             return page;
         }
 
@@ -1794,28 +1803,41 @@ namespace Hd2Qd.HD2Music
             StackPanel recent = new StackPanel { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
             recent.Children.Add(SectionLabel("最近播放"));
             _continueButton = GhostButton("继续上次播放", delegate { LocalCmd("history_continue"); });
-            _continueButton.Margin = new Thickness(0.0, 8.0, 0.0, 0.0);
+            _continueButton.Margin = new Thickness(0.0, 8.0, 0.0, 6.0);
             recent.Children.Add(_continueButton);
             _faultBar = new TextBlock
             {
                 Text = "", FontSize = 10.0, Foreground = Theme.Yellow,
-                Margin = new Thickness(0.0, 8.0, 0.0, 0.0), Visibility = Visibility.Collapsed,
+                Margin = new Thickness(0.0, 0.0, 0.0, 6.0), Visibility = Visibility.Collapsed,
                 TextWrapping = TextWrapping.Wrap
             };
             recent.Children.Add(_faultBar);
             _faultRetry = GhostButton("重试播放", delegate { LocalCmd("play_retry"); });
             _faultRetry.Visibility = Visibility.Collapsed;
             recent.Children.Add(_faultRetry);
-            recent.Children.Add(SectionLabel("音频输出"));
+            _recentPanel = new StackPanel();
+            recent.Children.Add(_recentPanel);
+
+            StackPanel audioHeader = SectionLabel("音频输出");
+            audioHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
+            recent.Children.Add(audioHeader);
             _audioPanel = new StackPanel();
             recent.Children.Add(_audioPanel);
-            recent.Children.Add(SectionLabel("Mania 谱面"));
+
+            StackPanel maniaHeader = SectionLabel("Mania 谱面");
+            maniaHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
+            recent.Children.Add(maniaHeader);
             _maniaNotice = Mono("", 8.5, Theme.Muted);
+            _maniaNotice.Margin = new Thickness(0.0, 0.0, 0.0, 4.0);
             recent.Children.Add(_maniaNotice);
-            StackPanel maniaActions = new StackPanel { Orientation = Orientation.Horizontal };
-            maniaActions.Children.Add(TinyButton("扫描", "扫描本地谱面", delegate { LocalCmd("mania scan"); }));
-            maniaActions.Children.Add(TinyButton("打开目录", "打开谱面目录", delegate { LocalCmd("mania folder"); }));
-            _maniaModeButton = TinyButton("演奏模式", "手动 / 自动演奏", delegate
+            StackPanel maniaActions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0.0, 0.0, 0.0, 6.0)
+            };
+            maniaActions.Children.Add(MiniAction("扫描", "扫描本地谱面", delegate { LocalCmd("mania scan"); }));
+            maniaActions.Children.Add(MiniAction("打开目录", "打开谱面目录", delegate { LocalCmd("mania folder"); }));
+            _maniaModeButton = MiniAction("演奏模式", "手动 / 自动演奏", delegate
             {
                 _maniaAuto = !_maniaAuto;
                 RefreshManiaMode();
@@ -1827,11 +1849,15 @@ namespace Hd2Qd.HD2Music
 
             // The 1.3.9 F7 page has an online tab; the PC window mirrors the same catalog
             // transport so a chart can be found and downloaded before F7 is opened.
-            recent.Children.Add(SectionLabel("在线谱面"));
+            StackPanel onlineHeader = SectionLabel("在线谱面");
+            onlineHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
+            recent.Children.Add(onlineHeader);
             _maniaSearch = new TextBox
             {
                 Style = Theme.S("Input"), FontSize = 11.0,
-                Tag = "歌名、歌手或谱师", ToolTip = "歌名、歌手或谱师"
+                Tag = "歌名、歌手或谱师", ToolTip = "歌名、歌手或谱师",
+                Height = 28.0, MinHeight = 28.0,
+                Margin = new Thickness(0.0, 0.0, 0.0, 6.0)
             };
             Action maniaSearch = delegate { LocalCmd("mania search " + HexText(_maniaSearch.Text ?? "")); };
             _maniaSearch.KeyDown += delegate(object sender, KeyEventArgs e)
@@ -1841,15 +1867,19 @@ namespace Hd2Qd.HD2Music
                     maniaSearch();
                 }
             };
-            recent.Children.Add(UiComponents.InputActionRow(_maniaSearch,
-                UiComponents.ActionButton("搜索", maniaSearch),
-                UiComponents.ActionButton("粘贴", delegate { LocalCmd("mania paste"); }),
-                UiComponents.ActionButton("更多结果", delegate { LocalCmd("mania more"); })));
+            recent.Children.Add(_maniaSearch);
+            StackPanel searchActions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
+            };
+            searchActions.Children.Add(UiComponents.ActionButton("搜索", maniaSearch, "Ghost", 24.0));
+            searchActions.Children.Add(UiComponents.ActionButton("粘贴", delegate { LocalCmd("mania paste"); }, "Ghost", 24.0));
+            searchActions.Children.Add(UiComponents.ActionButton("更多结果", delegate { LocalCmd("mania more"); }, "Ghost", 24.0));
+            recent.Children.Add(searchActions);
             _maniaOnlinePanel = new StackPanel();
             recent.Children.Add(_maniaOnlinePanel);
             RefreshManiaMode();
-            _recentPanel = new StackPanel();
-            recent.Children.Add(_recentPanel);
             recentCard.Child = recent;
             var host = new Grid();
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -1858,16 +1888,7 @@ namespace Hd2Qd.HD2Music
             Grid.SetRow(recentCard, 1);
             recentCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
             host.Children.Add(recentCard);
-            // The console rail is shorter than the two cards it holds at the default window
-            // size; without this scroll the export button and the whole recent card sat under
-            // the floating transport.
-            _systemRail = new ScrollViewer
-            {
-                Content = host,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            };
-            return _systemRail;
+            return host;
         }
 
         void RefreshRecent(UiState state)
@@ -1884,9 +1905,10 @@ namespace Hd2Qd.HD2Music
             _faultBar.Text = fault ? I18n.Text("播放失败") + "：" + I18n.Text(state.PlaybackFault) : "";
             _faultRetry.Visibility = fault ? Visibility.Visible : Visibility.Collapsed;
             _continueButton.IsEnabled = !string.IsNullOrEmpty(state.ResumeTitle);
-            _continueButton.Content = string.IsNullOrEmpty(state.ResumeTitle)
-                ? I18n.Text("继续上次播放")
-                : I18n.Text("继续播放") + " " + state.ResumeTitle;
+            // A fixed label: a long track title painted into the button ran past the card.
+            // The title belongs in the tooltip.
+            _continueButton.Content = I18n.Text("继续上次播放");
+            _continueButton.ToolTip = string.IsNullOrEmpty(state.ResumeTitle) ? null : state.ResumeTitle;
             _recentPanel.Children.Clear();
             foreach (string row in state.RecentRows)
             {
@@ -1894,44 +1916,86 @@ namespace Hd2Qd.HD2Music
                 string id = parts.Length > 0 ? parts[0] : "";
                 string text = parts.Length > 1 ? parts[1] : id;
                 string artist = parts.Length > 2 ? parts[2] : "";
-                Button button = TinyButton(text, text + " - " + artist, delegate { LocalCmd("history_play " + id); });
-                button.Tag = "raw";
-                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                Button button = TextRow(text, artist.Length > 0 ? text + " - " + artist : text,
+                    delegate { LocalCmd("history_play " + id); });
                 _recentPanel.Children.Add(button);
             }
         }
 
         void RefreshAudio(UiState state)
         {
-            string signature = state.AudioPreference + "|" + state.AudioTest + "|" + state.SpatialAudio + "|" + string.Join("|", state.AudioDeviceRows);
+            string signature = state.AudioPreference + "|" + state.AudioTest + "|" + state.SpatialAudio
+                + "|" + string.Join("|", state.AudioDeviceRows) + "|" + I18n.CurrentLang;
             if (signature == _audioSignature)
             {
                 return;
             }
             _audioSignature = signature;
             _audioPanel.Children.Clear();
-            _audioPanel.Children.Add(TinyButton("跟随系统默认", "跟随系统默认", delegate { LocalCmd("audio_device default"); }));
+            Button follow = new Button
+            {
+                Content = "跟随系统默认",
+                Style = Theme.S("Ghost"),
+                Height = 24.0,
+                MinHeight = 24.0,
+                Padding = new Thickness(8.0, 0.0, 8.0, 0.0),
+                FontSize = 10.0,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0.0, 0.0, 0.0, 4.0),
+                ToolTip = "跟随系统默认"
+            };
+            follow.Click += delegate { LocalCmd("audio_device default"); };
+            _audioPanel.Children.Add(follow);
             foreach (string row in state.AudioDeviceRows)
             {
                 string[] parts = row.Split('\t');
                 string key = parts.Length > 0 ? parts[0] : "";
                 string name = parts.Length > 1 ? parts[1] : key;
-                Button device = TinyButton(name, name, delegate { LocalCmd("audio_device " + key); });
-                device.HorizontalAlignment = HorizontalAlignment.Stretch;
-                _audioPanel.Children.Add(device);
+                _audioPanel.Children.Add(TextRow(name, name, delegate { LocalCmd("audio_device " + key); }));
             }
-            StackPanel tests = new StackPanel { Orientation = Orientation.Horizontal };
-            tests.Children.Add(TinyButton("左", "左声道测试", delegate { LocalCmd("audio_test left"); }));
-            tests.Children.Add(TinyButton("右", "右声道测试", delegate { LocalCmd("audio_test right"); }));
-            tests.Children.Add(TinyButton("前", "前方测试", delegate { LocalCmd("audio_test front"); }));
-            tests.Children.Add(TinyButton("后", "后方测试", delegate { LocalCmd("audio_test back"); }));
-            _audioPanel.Children.Add(tests);
-            _spatialButton = TinyButton("空间音频", "Windows 空间音频（managed 近似）", delegate
+            // Four one-character directions share one equal row; the spatial toggle gets its
+            // own line instead of squeezing a fourth Chinese label into the same 22px boxes.
+            string[] labels = { "左", "右", "前", "后" };
+            string[] tips = { "左声道测试", "右声道测试", "前方测试", "后方测试" };
+            string[] commands = { "left", "right", "front", "back" };
+            Grid directions = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 4.0) };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                directions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                string command = commands[i];
+                Button direction = new Button
+                {
+                    Content = labels[i],
+                    Style = Theme.S("Ghost"),
+                    Height = 24.0,
+                    MinHeight = 24.0,
+                    Padding = new Thickness(0.0),
+                    FontSize = 10.0,
+                    Margin = new Thickness(0.0, 0.0, i < labels.Length - 1 ? 4.0 : 0.0, 0.0),
+                    ToolTip = tips[i]
+                };
+                direction.Click += delegate { LocalCmd("audio_test " + command); };
+                Grid.SetColumn(direction, i);
+                directions.Children.Add(direction);
+            }
+            _audioPanel.Children.Add(directions);
+            _spatialButton = new Button
+            {
+                Content = I18n.Text("空间音频") + " · " + I18n.Text(state.SpatialAudio),
+                Style = Theme.S("Ghost"),
+                Height = 24.0,
+                MinHeight = 24.0,
+                Padding = new Thickness(8.0, 0.0, 8.0, 0.0),
+                FontSize = 10.0,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0.0, 0.0, 0.0, 4.0),
+                ToolTip = "Windows 空间音频（managed 近似）"
+            };
+            _spatialButton.Tag = state.SpatialAudio == "off" ? "0" : "1";
+            _spatialButton.Click += delegate
             {
                 LocalCmd("spatial " + (_spatialButton.Tag as string == "1" ? "0" : "1"));
-            });
-            _spatialButton.Tag = state.SpatialAudio == "off" ? "0" : "1";
-            _spatialButton.Content = I18n.Text("空间音频") + " · " + I18n.Text(state.SpatialAudio);
+            };
             _audioPanel.Children.Add(_spatialButton);
             TextBlock status = Mono(I18n.Text(state.AudioTest), 8.5, Theme.Muted);
             _audioPanel.Children.Add(status);
@@ -1981,16 +2045,15 @@ namespace Hd2Qd.HD2Music
                 string difficulty = parts.Length > 3 ? parts[3] : "";
                 string detail = parts.Length > 5 ? parts[4] + " · " + parts[5] + " notes" : "";
                 string label = title + (difficulty.Length > 0 ? " · " + difficulty : "");
-                Button entry = TinyButton(label, title + " - " + artist + " " + difficulty + " " + detail, delegate
+                _maniaPanel.Children.Add(TextRow(label,
+                    title + " - " + artist + " " + difficulty + " " + detail, delegate
                 {
                     // The mod echoes this request in every run frame; a fresh one keeps frames
                     // from a previous chart out of this session.
                     string request = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
                         + (_maniaRequestSeq++ % 10000).ToString("0000", CultureInfo.InvariantCulture);
                     LocalCmd("mania play " + id + " " + request + " " + (_maniaAuto ? "1" : "0"));
-                });
-                entry.HorizontalAlignment = HorizontalAlignment.Stretch;
-                _maniaPanel.Children.Add(entry);
+                }));
             }
             if (_maniaPanel.Children.Count == 0)
             {
@@ -2004,13 +2067,21 @@ namespace Hd2Qd.HD2Music
                 string title = parts.Length > 1 ? parts[1] : sid;
                 string artist = parts.Length > 2 ? parts[2] : "";
                 string creator = parts.Length > 3 ? parts[3] : "";
-                StackPanel line = new StackPanel { Orientation = Orientation.Horizontal };
+                // A star cell plus the download action: the title is width-bounded, so the
+                // ellipsis actually engages instead of running under the button.
+                Grid line = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 4.0) };
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 TextBlock text = Mono(title + (artist.Length > 0 ? " · " + artist : "")
                     + (creator.Length > 0 ? " · " + creator : ""), 9.0, Theme.Ink);
-                text.HorizontalAlignment = HorizontalAlignment.Stretch;
+                text.Tag = "raw";
                 text.TextTrimming = TextTrimming.CharacterEllipsis;
+                text.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
                 line.Children.Add(text);
-                line.Children.Add(TinyButton("下载", "下载", delegate { LocalCmd("mania download " + sid); }));
+                Button download = MiniAction("下载", "下载", delegate { LocalCmd("mania download " + sid); });
+                download.Margin = new Thickness(0.0);
+                Grid.SetColumn(download, 1);
+                line.Children.Add(download);
                 _maniaOnlinePanel.Children.Add(line);
             }
             if (_maniaOnlinePanel.Children.Count == 0)
@@ -4652,8 +4723,72 @@ namespace Hd2Qd.HD2Music
             return button;
         }
 
-        // ---------------------------------------------------------------- small pieces
+        /// <summary>A full-width list row for names that can be longer than the card: the text
+        /// is a trimmed block, never a string painted out of a centered 22px icon button. The
+        /// row is data (a device, a track, a chart), so it stays out of the dictionary.</summary>
+        static Button TextRow(string text, string tip, Action action)
+        {
+            Button button = new Button
+            {
+                Content = new TextBlock
+                {
+                    Text = text,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = 272.0,
+                    HorizontalAlignment = HorizontalAlignment.Left
+                },
+                Style = Theme.S("Ghost"),
+                Height = 24.0,
+                MinHeight = 24.0,
+                Padding = new Thickness(8.0, 0.0, 8.0, 0.0),
+                FontSize = 10.0,
+                Margin = new Thickness(0.0, 0.0, 0.0, 4.0),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                ToolTip = tip,
+                Tag = "raw"
+            };
+            button.Click += delegate
+            {
+                try
+                {
+                    action();
+                }
+                catch
+                {
+                }
+            };
+            return button;
+        }
 
+        /// <summary>A compact text action beside a list, sized to its label instead of the
+        /// 22px icon box the row lists used to borrow.</summary>
+        static Button MiniAction(string text, string tip, Action action)
+        {
+            Button button = new Button
+            {
+                Content = text,
+                Style = Theme.S("Ghost"),
+                Height = 22.0,
+                MinHeight = 22.0,
+                Padding = new Thickness(8.0, 0.0, 8.0, 0.0),
+                FontSize = 10.0,
+                Margin = new Thickness(0.0, 0.0, 4.0, 0.0),
+                ToolTip = tip
+            };
+            button.Click += delegate
+            {
+                try
+                {
+                    action();
+                }
+                catch
+                {
+                }
+            };
+            return button;
+        }
+
+        // ---------------------------------------------------------------- small pieces
         static Border Card(UIElement child) => new Border
         {
             Background = Theme.Ground700,

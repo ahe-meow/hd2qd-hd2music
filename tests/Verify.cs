@@ -177,6 +177,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckVolumePersistence(asm);
             CheckLoginWindowScroll(asm);
             CheckRecentLanguageRefresh(asm);
+            CheckLanguageRoundTrip(asm);
+            CheckRecentCardLayout(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3294,6 +3296,114 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
         }
 
+        static void CheckLanguageRoundTrip(Assembly asm)
+        {
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo apply = i18n.GetMethod("Apply", BindingFlags.Public | BindingFlags.Static);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            var root = new Grid();
+            var button = new Button { Content = "创建房间", ToolTip = "静音" };
+            root.Children.Add(button);
+            root.Measure(new Size(200, 100));
+            root.Arrange(new Rect(0, 0, 200, 100));
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "en");
+                apply.Invoke(null, new object[] { root });
+                if (!Same(button.Content as string, "Create room") || !Same(button.ToolTip as string, "Mute"))
+                {
+                    Fail("language round trip: English pass did not translate: " + button.Content + " / " + button.ToolTip);
+                    return;
+                }
+                mode.SetValue(null, "zh-CN");
+                apply.Invoke(null, new object[] { root });
+                if (!Same(button.Content as string, "创建房间") || !Same(button.ToolTip as string, "静音"))
+                {
+                    Fail("language round trip: switching back kept English: " + button.Content + " / " + button.ToolTip);
+                    return;
+                }
+            }
+            finally { mode.SetValue(null, saved); }
+            Pass("a translated literal returns to its own language after an en→zh round trip");
+        }
+
+        static void CheckRecentCardLayout(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string savedMode = (string)mode.GetValue(null);
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            object state = Activator.CreateInstance(stateType);
+            Func<string, System.Collections.Generic.List<string>> rows = n =>
+            {
+                var f = stateType.GetField(n);
+                var value = (System.Collections.Generic.List<string>)f.GetValue(state);
+                if (value == null)
+                {
+                    value = new System.Collections.Generic.List<string>();
+                    f.SetValue(state, value);
+                }
+                return value;
+            };
+            rows("RecentRows").Add(
+                "1\tA very long recent track title that must not paint over its neighbours\tArtist");
+            rows("AudioDeviceRows").Add(
+                "key\tSpeakers (Realtek(R) Audio) with a name long enough to overflow a 22px button");
+            rows("ManiaOnlineRows").Add(
+                "1\tA very long online chart title\tArtist\tMapper");
+            rows("ManiaRows").Add(
+                "2\tA very long local chart title\tArtist\t4K\t5\t1200");
+            stateType.GetField("ResumeTitle").SetValue(state, "A very long resumed track title");
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                foreach (string method in new[] { "RefreshRecent", "RefreshAudio", "RefreshMania" })
+                {
+                    player.GetMethod(method, nf).Invoke(view, new object[] { state });
+                }
+                Layout(view);
+            }
+            finally { mode.SetValue(null, savedMode); }
+            foreach (string panelName in new[] { "_recentPanel", "_maniaPanel" })
+            {
+                var panel = (Panel)player.GetField(panelName, nf).GetValue(view);
+                foreach (UIElement child in panel.Children)
+                {
+                    if (child is Button button && button.ActualWidth <= 40.0)
+                    {
+                        Fail(panelName + ": a text row is still a 22px icon button (" + button.ActualWidth + "px)");
+                        return;
+                    }
+                }
+            }
+            var audio = (Panel)player.GetField("_audioPanel", nf).GetValue(view);
+            foreach (UIElement child in audio.Children)
+            {
+                if (child is Button button && button.ActualWidth <= 40.0)
+                {
+                    Fail("_audioPanel: a row button is only " + button.ActualWidth + "px wide");
+                    return;
+                }
+            }
+            var online = (Panel)player.GetField("_maniaOnlinePanel", nf).GetValue(view);
+            if (online.Children.Count == 0 || !(online.Children[0] is Grid))
+            {
+                Fail("_maniaOnlinePanel: a row is not a bounded grid, so its title can run over the download button");
+                return;
+            }
+            var continueButton = (Button)player.GetField("_continueButton", nf).GetValue(view);
+            if (!Same(continueButton.Content as string, "继续上次播放"))
+            {
+                Fail("_continueButton: the label carries the full track title and overflows: " + continueButton.Content);
+                return;
+            }
+            Pass("recent-card rows are bounded text rows, not 22px icon buttons");
+        }
+
         static void CheckRecentLanguageRefresh(Assembly asm)
         {
             const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -3637,6 +3747,12 @@ namespace Hd2Qd.HD2Music.Verify
                             return;
                         }
                     }
+                }
+                var queueCard = (FrameworkElement)player.GetField("_queueCard", nf)?.GetValue(view);
+                if (queueCard == null || !rail.IsAncestorOf(queueCard))
+                {
+                    Fail("console: the queue card is outside the rail's scroll container");
+                    return;
                 }
                 Pass("console: segment chips fit the system card and the system rail scrolls");
             }
@@ -6336,7 +6452,7 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Fail("Task 1 fix: the mode button still composes an untranslatable key at runtime");
             }
-            if (!source.Contains("TinyButton(\"下载\", \"下载\""))
+            if (!source.Contains("MiniAction(\"下载\", \"下载\""))
             {
                 Fail("Task 1 fix: the download tooltip must pass the raw key \"下载\"");
             }

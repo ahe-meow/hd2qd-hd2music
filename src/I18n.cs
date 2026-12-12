@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -101,6 +102,39 @@ namespace Hd2Qd.HD2Music
                 size.SetValue(element, CjkMinimumFontSize, null);
         }
 
+        // In-place translation destroys the key: "创建房间" becomes "Create room", which no
+        // dictionary maps back. Remember each element's raw text per channel so a second
+        // language pass translates from the original, not from the previous translation.
+        sealed class RawEntry
+        {
+            internal string Raw;
+            internal string Shown;
+        }
+
+        sealed class RawChannel
+        {
+            internal readonly Dictionary<string, RawEntry> Entries = new Dictionary<string, RawEntry>(StringComparer.Ordinal);
+        }
+
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DependencyObject, RawChannel> RawTexts =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<DependencyObject, RawChannel>();
+
+        static string Translate(DependencyObject owner, string channel, string current)
+        {
+            RawChannel memory = RawTexts.GetValue(owner, delegate { return new RawChannel(); });
+            RawEntry entry;
+            if (!memory.Entries.TryGetValue(channel, out entry)
+                || !string.Equals(entry.Shown, current, StringComparison.Ordinal))
+            {
+                // the visible text changed outside the dictionary pass: that is the new raw
+                entry = new RawEntry { Raw = current };
+                memory.Entries[channel] = entry;
+            }
+            string next = Text(entry.Raw);
+            entry.Shown = next;
+            return next;
+        }
+
         static void Walk(DependencyObject node)
         {
             // Song titles, playlist names, chat lines and room names are data, not UI keys.
@@ -111,7 +145,11 @@ namespace Hd2Qd.HD2Music
             }
             if (node is TextBlock block)
             {
-                block.Text = Text(block.Text);
+                string next = Translate(block, "text", block.Text);
+                if (!string.Equals(next, block.Text, StringComparison.Ordinal))
+                {
+                    block.Text = next;
+                }
                 Readable(block, block.Text);
             }
             else if (node is Button button && button.Content is string buttonText)
@@ -120,30 +158,67 @@ namespace Hd2Qd.HD2Music
                 // could translate "暂停"/"播放" again and fight the click handler
                 if (!string.Equals(button.Tag as string, "transport", StringComparison.Ordinal))
                 {
-                    button.Content = Text(buttonText);
-                    Readable(button, buttonText);
+                    string next = Translate(button, "content", buttonText);
+                    if (!string.Equals(next, buttonText, StringComparison.Ordinal))
+                    {
+                        button.Content = next;
+                    }
+                    Readable(button, next);
                 }
-                if (button.ToolTip is string tip) button.ToolTip = Text(tip);
+                if (button.ToolTip is string tip)
+                {
+                    string nextTip = Translate(button, "tip", tip);
+                    if (!string.Equals(nextTip, tip, StringComparison.Ordinal))
+                    {
+                        button.ToolTip = nextTip;
+                    }
+                }
             }
             else if (node is CheckBox check && check.Content is string checkText)
             {
-                check.Content = Text(checkText);
-                Readable(check, checkText);
+                string next = Translate(check, "content", checkText);
+                if (!string.Equals(next, checkText, StringComparison.Ordinal))
+                {
+                    check.Content = next;
+                }
+                Readable(check, next);
             }
             else if (node is TabItem tab && tab.Header is string tabText)
             {
-                tab.Header = Text(tabText);
-                Readable(tab, tabText);
+                string next = Translate(tab, "header", tabText);
+                if (!string.Equals(next, tabText, StringComparison.Ordinal))
+                {
+                    tab.Header = next;
+                }
+                Readable(tab, next);
             }
             else if (node is ComboBoxItem item && item.Content is string itemText)
             {
-                item.Content = Text(itemText);
-                Readable(item, itemText);
+                string next = Translate(item, "content", itemText);
+                if (!string.Equals(next, itemText, StringComparison.Ordinal))
+                {
+                    item.Content = next;
+                }
+                Readable(item, next);
             }
             else if (node is TextBox box)
             {
-                if (box.ToolTip is string tip) box.ToolTip = Text(tip);
-                if (box.Tag is string tag) box.Tag = Text(tag);
+                if (box.ToolTip is string tip)
+                {
+                    string nextTip = Translate(box, "tip", tip);
+                    if (!string.Equals(nextTip, tip, StringComparison.Ordinal))
+                    {
+                        box.ToolTip = nextTip;
+                    }
+                }
+                if (box.Tag is string tag)
+                {
+                    string nextTag = Translate(box, "tag", tag);
+                    if (!string.Equals(nextTag, tag, StringComparison.Ordinal))
+                    {
+                        box.Tag = nextTag;
+                    }
+                }
             }
             int count = VisualTreeHelper.GetChildrenCount(node);
             for (int i = 0; i < count; i++)
