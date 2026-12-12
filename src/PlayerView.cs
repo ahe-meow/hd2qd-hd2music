@@ -160,7 +160,6 @@ namespace Hd2Qd.HD2Music
         TextBox _queueFilter;
         StackPanel _audioPanel;
         string _audioSignature = "";
-        Button _spatialButton;
         StackPanel _localRootsPanel;
         TextBlock _maniaNotice;
         string _maniaSignature = "";
@@ -2080,73 +2079,85 @@ namespace Hd2Qd.HD2Music
             }
             _audioSignature = signature;
             _audioPanel.Children.Clear();
-            Button follow = new Button
+
+            // Output device: a right-side option that cycles through the mixer and every
+            // device, like the other sheet rows (label left, choice right).
+            List<KeyValuePair<string, string>> options = new List<KeyValuePair<string, string>>
             {
-                Content = "跟随系统默认",
+                new KeyValuePair<string, string>("default", I18n.Text("跟随系统默认"))
+            };
+            foreach (string row in state.AudioDeviceRows)
+            {
+                string[] parts = row.Split('	');
+                string key = parts.Length > 0 ? parts[0] : "";
+                string name = parts.Length > 1 ? parts[1] : key;
+                if (!string.IsNullOrEmpty(key))
+                {
+                    options.Add(new KeyValuePair<string, string>(key, name));
+                }
+            }
+            string current = string.IsNullOrEmpty(state.AudioPreference) ? "default" : state.AudioPreference;
+            int index = options.FindIndex(x => x.Key == current);
+            if (index < 0)
+            {
+                index = 0;
+            }
+            int chosen = index;
+            Button device = new Button
+            {
+                Content = options[chosen].Value,
                 Style = Theme.S("Ghost"),
                 Height = 28.0,
                 MinHeight = 28.0,
                 Padding = new Thickness(10.0, 0.0, 10.0, 0.0),
                 FontSize = 11.0,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0.0, 0.0, 0.0, 6.0),
-                ToolTip = "跟随系统默认"
+                ToolTip = "点击切换输出设备"
             };
-            follow.Click += delegate { LocalCmd("audio_device default"); };
-            _audioPanel.Children.Add(follow);
-            foreach (string row in state.AudioDeviceRows)
+            device.Click += delegate
             {
-                string[] parts = row.Split('\t');
-                string key = parts.Length > 0 ? parts[0] : "";
-                string name = parts.Length > 1 ? parts[1] : key;
-                _audioPanel.Children.Add(TextRow(name, name, delegate { LocalCmd("audio_device " + key); }));
-            }
-            // Four one-character directions share one equal row; the spatial toggle gets its
-            // own line instead of squeezing a fourth Chinese label into the same 22px boxes.
+                int next = (chosen + 1) % options.Count;
+                LocalCmd("audio_device " + (options[next].Key == "default" ? "default" : options[next].Key));
+            };
+            _audioPanel.Children.Add(SettingRow("输出设备", device));
+
             string[] labels = { "左", "右", "前", "后" };
             string[] tips = { "左声道测试", "右声道测试", "前方测试", "后方测试" };
             string[] commands = { "left", "right", "front", "back" };
-            Grid directions = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 4.0) };
+            StackPanel tests = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             for (int i = 0; i < labels.Length; i++)
             {
-                directions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
                 string command = commands[i];
                 Button direction = new Button
                 {
                     Content = labels[i],
                     Style = Theme.S("Ghost"),
-                    Height = 28.0,
-                    MinHeight = 28.0,
-                    Padding = new Thickness(0.0),
+                    Height = 26.0,
+                    MinHeight = 26.0,
+                    Padding = new Thickness(10.0, 0.0, 10.0, 0.0),
                     FontSize = 11.0,
-                    Margin = new Thickness(0.0, 0.0, i < labels.Length - 1 ? 4.0 : 0.0, 0.0),
+                    Margin = new Thickness(0.0, 0.0, i < labels.Length - 1 ? 6.0 : 0.0, 0.0),
                     ToolTip = tips[i]
                 };
                 direction.Click += delegate { LocalCmd("audio_test " + command); };
-                Grid.SetColumn(direction, i);
-                directions.Children.Add(direction);
+                tests.Children.Add(direction);
             }
-            _audioPanel.Children.Add(directions);
-            _spatialButton = new Button
+            _audioPanel.Children.Add(SettingRow("声道测试", tests));
+
+            CheckBox spatial = new CheckBox
             {
-                Content = I18n.Text("空间音频") + " · " + I18n.Text(state.SpatialAudio),
-                Style = Theme.S("Ghost"),
-                Height = 28.0,
-                MinHeight = 28.0,
-                Padding = new Thickness(10.0, 0.0, 10.0, 0.0),
-                FontSize = 11.0,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0.0, 0.0, 0.0, 6.0),
-                ToolTip = "Windows 空间音频（managed 近似）"
+                Content = "启用",
+                Style = Theme.S("Tick"),
+                Foreground = Theme.Ink,
+                IsChecked = state.SpatialAudio != "off",
+                VerticalAlignment = VerticalAlignment.Center
             };
-            _spatialButton.Tag = state.SpatialAudio == "off" ? "0" : "1";
-            _spatialButton.Click += delegate
-            {
-                LocalCmd("spatial " + (_spatialButton.Tag as string == "1" ? "0" : "1"));
-            };
-            _audioPanel.Children.Add(_spatialButton);
-            TextBlock status = Mono(I18n.Text(state.AudioTest), 8.5, Theme.Muted);
-            _audioPanel.Children.Add(status);
+            spatial.Click += delegate { LocalCmd("spatial " + (spatial.IsChecked == true ? "1" : "0")); };
+            _audioPanel.Children.Add(SettingRow("空间音频", spatial));
+
+            TextBlock status = Mono(I18n.Text(state.AudioTest), 11.0, Theme.Muted);
+            status.VerticalAlignment = VerticalAlignment.Center;
+            _audioPanel.Children.Add(SettingRow("状态", status));
         }
 
         void RefreshManiaMode()
@@ -3521,7 +3532,7 @@ namespace Hd2Qd.HD2Music
 
         static FrameworkElement SettingRow(string label, UIElement control)
         {
-            Grid row = new Grid { Margin = new Thickness(0.0, 5.0, 0.0, 5.0) };
+            Grid row = new Grid { Margin = new Thickness(0.0, 5.0, 0.0, 5.0), MinHeight = 28.0 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92.0) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             row.Children.Add(new TextBlock
@@ -3531,6 +3542,17 @@ namespace Hd2Qd.HD2Music
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             });
+            if (control is FrameworkElement element)
+            {
+                element.VerticalAlignment = VerticalAlignment.Center;
+            }
+            if (control is CheckBox check)
+            {
+                // The Tick template draws a 20px box; stretch it to the row so the box and its
+                // label share one centre with the 12px row label.
+                check.Height = 28.0;
+                check.VerticalContentAlignment = VerticalAlignment.Center;
+            }
             Grid.SetColumn(control, 1);
             row.Children.Add(control);
             return row;

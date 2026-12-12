@@ -3412,9 +3412,9 @@ namespace Hd2Qd.HD2Music.Verify
             }
             foreach (UIElement child in audio.Children)
             {
-                if (child is Button button && button.ActualWidth <= 40.0)
+                if (child is Button button && button.ActualWidth <= 26.0)
                 {
-                    Fail("_audioPanel: a row button is only " + button.ActualWidth + "px wide");
+                    Fail("_audioPanel: a row button is still an icon-sized control: " + button.ActualWidth + "px");
                     return;
                 }
             }
