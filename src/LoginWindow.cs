@@ -33,6 +33,7 @@ namespace Hd2Qd.HD2Music
         string _tab = "qr";
         string _matrix = "";
         bool _closing;
+        string _appliedLang = "";
 
         Button _openWebsiteButton;
 
@@ -462,7 +463,14 @@ namespace Hd2Qd.HD2Music
 
         void Update()
         {
-            I18n.Apply(this);
+            // the walk is O(tree); the 500 ms tick only has to translate when the language
+            // actually changed, not on every poll
+            string lang = I18n.CurrentLang;
+            if (!string.Equals(lang, _appliedLang, StringComparison.Ordinal))
+            {
+                I18n.Apply(this);
+                _appliedLang = lang;
+            }
             UiState state = _engine.Snapshot();
             _status.Text = I18n.Text(state.QrResult == "success"
                 ? "登录成功"

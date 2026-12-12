@@ -41,6 +41,7 @@ namespace Hd2Qd.HD2Music
         Border _led;
         TextBlock _stateText;
         Button _accountButton;
+        Button _settingsButton;
         Border _sheet;
         Grid _overlay;
         ScrollViewer _sheetScroll;
@@ -579,6 +580,7 @@ namespace Hd2Qd.HD2Music
                 ToolTip = "设置"
             };
             gear.Click += delegate { OpenSheet(); };
+            _settingsButton = gear;
             right.Children.Add(gear);
             _smtcButton = new Button
             {
@@ -1568,6 +1570,8 @@ namespace Hd2Qd.HD2Music
             {
                 _engine.SetVolume(_lastVolume > 0 ? _lastVolume : 65);
             }
+            // the throttle may have swallowed this change; a mute is a final value
+            _engine.FlushVolume();
             Refresh();
         }
 
@@ -1638,6 +1642,8 @@ namespace Hd2Qd.HD2Music
             {
                 _volumeDragging = false;
                 _volumeTrack.ReleaseMouseCapture();
+                // releasing between throttle windows must persist the level the user stopped on
+                _engine.FlushVolume();
                 HideVolumePopupSoon();
             };
             box.Child = _volumeTrack;
@@ -2016,7 +2022,7 @@ namespace Hd2Qd.HD2Music
                 words.Children.Add(new TextBlock
                 {
                     Text = text,
-                    FontSize = 11.5,
+                    FontSize = I18n.Size(text, 11.5),
                     Foreground = Theme.Ink,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
@@ -2026,7 +2032,7 @@ namespace Hd2Qd.HD2Music
                     words.Children.Add(new TextBlock
                     {
                         Text = artist,
-                        FontSize = 9.5,
+                        FontSize = I18n.Size(artist, 9.5),
                         Foreground = Theme.Muted,
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         Tag = "raw"
@@ -2046,8 +2052,10 @@ namespace Hd2Qd.HD2Music
                     MinHeight = 22.0,
                     Padding = new Thickness(0.0),
                     FontSize = 10.0,
-                    ToolTip = "从最近播放中移除",
+                    // the tooltip is composed from an I18n.Text key on every refresh; the
+                    // walk must not translate the visible result as if it were a new key
                     Tag = "raw",
+                    ToolTip = I18n.Text("从最近播放中移除"),
                     Margin = new Thickness(8.0, 0.0, 0.0, 0.0)
                 };
                 remove.Click += delegate { LocalCmd("history_remove " + id); };
@@ -2136,7 +2144,9 @@ namespace Hd2Qd.HD2Music
                 string command = commands[i];
                 Button direction = new Button
                 {
-                    Content = labels[i],
+                    // the panel is rebuilt when the language changes (the signature carries it),
+                    // so this row has to resolve its own label instead of keeping the literal
+                    Content = I18n.Text(labels[i]),
                     Style = Theme.S("Ghost"),
                     Height = 26.0,
                     MinHeight = 26.0,
@@ -2215,7 +2225,7 @@ namespace Hd2Qd.HD2Music
                 words.Children.Add(new TextBlock
                 {
                     Text = title,
-                    FontSize = 12.0,
+                    FontSize = I18n.Size(title, 12.0),
                     Foreground = Theme.Ink,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
@@ -2227,7 +2237,7 @@ namespace Hd2Qd.HD2Music
                 words.Children.Add(new TextBlock
                 {
                     Text = detail,
-                    FontSize = 9.5,
+                    FontSize = I18n.Size(detail, 9.5),
                     Foreground = Theme.Muted,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
@@ -2265,18 +2275,19 @@ namespace Hd2Qd.HD2Music
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                string detail = (artist.Length > 0 ? artist : "") + (creator.Length > 0 ? " · " + creator : "");
                 words.Children.Add(new TextBlock
                 {
                     Text = title,
-                    FontSize = 12.0,
+                    FontSize = I18n.Size(title, 12.0),
                     Foreground = Theme.Ink,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
                 });
                 words.Children.Add(new TextBlock
                 {
-                    Text = (artist.Length > 0 ? artist : "") + (creator.Length > 0 ? " · " + creator : ""),
-                    FontSize = 9.5,
+                    Text = detail,
+                    FontSize = I18n.Size(detail, 9.5),
                     Foreground = Theme.Muted,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
@@ -2284,6 +2295,8 @@ namespace Hd2Qd.HD2Music
                 words.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
                 line.Children.Add(words);
                 Button download = MiniAction("下载", "下载", delegate { LocalCmd("mania download " + sid); });
+                // the row is rebuilt at runtime, so translate here or an English view shows 下载
+                I18n.Apply(download);
                 download.Margin = new Thickness(0.0);
                 Grid.SetColumn(download, 1);
                 line.Children.Add(download);
@@ -2699,7 +2712,9 @@ namespace Hd2Qd.HD2Music
             playAll.MinHeight = 28.0;
             playAll.Margin = new Thickness(0.0);
             queueActions.Children.Add(playAll);
-            _stopButton = GhostButton(I18n.Text("STOP"), delegate { _engine.StopPlayback(); });
+            _stopButton = GhostButton("STOP", delegate { _engine.StopPlayback(); });
+            // translate from the literal once, keeping it as the element's raw key
+            I18n.Apply(_stopButton);
             _stopButton.Height = 28.0;
             _stopButton.MinHeight = 28.0;
             _stopButton.Margin = new Thickness(6.0, 0.0, 0.0, 0.0);
@@ -2772,7 +2787,7 @@ namespace Hd2Qd.HD2Music
             _searchHint = new TextBlock
             {
                 Text = "输入关键词后回车；结果会按歌曲列出。",
-                FontSize = 11.0,
+                FontSize = I18n.Size("输入关键词后回车；结果会按歌曲列出。", 11.0),
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -2885,14 +2900,16 @@ namespace Hd2Qd.HD2Music
             channelsInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             channelsInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(28.0) });
             Border channelsHead = new Border { Padding = new Thickness(14.0, 0.0, 14.0, 0.0), BorderBrush = Theme.Grid, BorderThickness = new Thickness(0.0, 0.0, 0.0, 1.0) };
-            channelsHead.Child = new TextBlock
+            var channelsLabel = new TextBlock
             {
-                Text = I18n.Text("CHANNELS"),
+                Text = "CHANNELS",
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 8.5,
+                FontSize = I18n.Size(I18n.Text("CHANNELS"), 8.5),
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            I18n.Apply(channelsLabel);
+            channelsHead.Child = channelsLabel;
             channelsInner.Children.Add(channelsHead);
 
             Grid channelsBody = new Grid();
@@ -2970,27 +2987,29 @@ namespace Hd2Qd.HD2Music
             DockPanel.SetDock(sortActions, Dock.Right);
             _radioTimeSort = UiComponents.ActionButton("时间 ↑", delegate { _engine.SetPodcastSort("time"); });
             _radioTimeSort.Padding = new Thickness(10.0, 0.0, 10.0, 0.0);
-            _radioTimeSort.FontSize = 10.0;
+            _radioTimeSort.FontSize = I18n.Size("时间 ↑", 10.0);
             _radioTimeSort.MinWidth = 52.0;
             sortActions.Children.Add(_radioTimeSort);
             _radioTitleSort = UiComponents.ActionButton("标题 ↑", delegate { _engine.SetPodcastSort("title"); });
             _radioTitleSort.Padding = new Thickness(10.0, 0.0, 10.0, 0.0);
-            _radioTitleSort.FontSize = 10.0;
+            _radioTitleSort.FontSize = I18n.Size("标题 ↑", 10.0);
             _radioTitleSort.MinWidth = 52.0;
             sortActions.Children.Add(_radioTitleSort);
             episodesBar.Children.Add(sortActions);
-            episodesBar.Children.Add(new TextBlock
+            var episodesLabel = new TextBlock
             {
-                Text = I18n.Text("EPISODES"),
+                Text = "EPISODES",
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 8.5,
+                FontSize = I18n.Size(I18n.Text("EPISODES"), 8.5),
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            I18n.Apply(episodesLabel);
+            episodesBar.Children.Add(episodesLabel);
             _episodeTitle = new TextBlock
             {
                 Text = "",
-                FontSize = 10.0,
+                FontSize = I18n.Size("期", 10.0),
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -3362,7 +3381,9 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(SettingRow("试听", auditionRow));
             body.Children.Add(new TextBlock
             {
-                Text = I18n.Text("偏移说明"),
+                // the raw key, not I18n.Text: pre-translating makes the visible value the
+                // element's recorded source, and a later switch can never find the key again
+                Text = "偏移说明",
                 FontSize = 10.0,
                 Foreground = Theme.Muted,
                 Margin = new Thickness(92.0, 0.0, 0.0, 6.0)
@@ -3505,21 +3526,34 @@ namespace Hd2Qd.HD2Music
             links.Children.Add(_modCloudButton);
             links.Children.Add(GhostButton("本项目仓库", delegate { OpenUrl("https://github.com/ahe-meow/hd2qd-hd2music"); }));
             body.Children.Add(links);
-            body.Children.Add(new TextBlock
+            // Three parts, each with its own key: the composed string was not a dictionary
+            // entry, so a language switch left the decoder name in the construction language.
+            StackPanel footer = new StackPanel
             {
-                Text = "HD2QD.HD2Music " + typeof(Plugin).Assembly.GetName().Version.ToString(3) + " · "
-                    + I18n.Text(PcmSource.MfAvailable ? "系统解码器 Media Foundation" : "外置解码器") + " · MIT",
-                FontFamily = Theme.Font("Mono"),
-                FontSize = 9.0,
-                Foreground = Theme.Muted,
+                Orientation = Orientation.Horizontal,
                 Margin = new Thickness(0.0, 12.0, 0.0, 0.0)
-            });
+            };
+            footer.Children.Add(FooterPart("HD2QD.HD2Music " + typeof(Plugin).Assembly.GetName().Version.ToString(3) + " · "));
+            footer.Children.Add(FooterPart(PcmSource.MfAvailable ? "系统解码器 Media Foundation" : "外置解码器"));
+            footer.Children.Add(FooterPart(" · MIT"));
+            body.Children.Add(footer);
 
             scroll.Content = body;
             _sheet.Child = scroll;
             overlay.Children.Add(_sheet);
             return overlay;
         }
+
+        /// <summary>One part of the sheet footer. Kept apart so each part is its own
+        /// dictionary key instead of a composed string no language file can map.</summary>
+        static TextBlock FooterPart(string text) => new TextBlock
+        {
+            Text = text,
+            FontFamily = Theme.Font("Mono"),
+            FontSize = 9.0,
+            Foreground = Theme.Muted,
+            VerticalAlignment = VerticalAlignment.Center
+        };
 
         static FrameworkElement SheetSection(string text)
         {
@@ -3590,13 +3624,18 @@ namespace Hd2Qd.HD2Music
             for (int i = 0; i < values.Length; i++)
             {
                 string raw = label(values[i]);
+                // One stable size that also satisfies the 12px CJK floor: the same chip shows
+                // Chinese after a language switch, so sizing from "Hi-Res" (ASCII) and then
+                // rendering "高解析" would resize it. The Viewbox scales a long English label
+                // down instead; the chip's font size never changes with the language.
+                double chipSize = I18n.Size(I18n.Text(raw), 12.0);
                 TextBlock caption = new TextBlock
                 {
                     Text = raw,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     TextAlignment = TextAlignment.Center,
                     ToolTip = new ToolTip { Style = Theme.TipStyle, Content = raw },
-                    FontSize = compact ? 10.0 : 10.5
+                    FontSize = chipSize
                 };
                 Button button = new Button
                 {
@@ -3616,7 +3655,7 @@ namespace Hd2Qd.HD2Music
                     Height = compact ? 26.0 : 30.0,
                     MinHeight = compact ? 26.0 : 30.0,
                     Padding = new Thickness(compact ? 4.0 : 8.0, 0.0, compact ? 4.0 : 8.0, 0.0),
-                    FontSize = compact ? 10.0 : 10.5,
+                    FontSize = chipSize,
                     Margin = new Thickness(0.0, 0.0,
                         compact ? (i == values.Length - 1 ? 0.0 : 2.0) : 6.0, 0.0),
                     HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Left
@@ -3824,24 +3863,9 @@ namespace Hd2Qd.HD2Music
             try
             {
                 RefreshCore(state);
-                // I18n.Apply raises any CJK TextBlock above the Mono 9px baseline. Keep every
-                // status part at the same size/weight after each translation pass; syncing only
-                // the last two columns left them mismatched with the Chinese status/account rows.
-                foreach (TextBlock part in new[]
-                {
-                    _statusNotice, _statusAccount, _statusQueue, _statusQuality, _statusFfmpeg, _statusModVersion
-                })
-                {
-                    part.FontSize = 12.0;
-                    part.FontWeight = FontWeights.Normal;
-                }
-                _statusNotice.FontSize = 12.0;
-                _statusNotice.FontWeight = FontWeights.SemiBold;
-                // Readable raises CJK chip labels to 12px; the compact rows are measured for 9,
-                // so they go back down after the pass or an English session would render them
-                // smaller than the rest of the card.
-                foreach (Segment segment in _qualitySegments) segment.Label.FontSize = 10.0;
-                foreach (Segment segment in _orderSegments) segment.Label.FontSize = 10.0;
+                // Every part keeps the size it was built with (I18n.Size at the creation site);
+                // the old per-tick loop that forced status/segment labels back to 10/12 made
+                // the sheet and the pages oscillate on every navigation.
                 _appliedLang = I18n.CurrentLang;
                 // I18n.Apply walks every Button.Content, including the quality label. Paint it
                 // one last time so no later pass can leave the old level on screen.
@@ -3903,7 +3927,7 @@ namespace Hd2Qd.HD2Music
             {
                 visual.Text = shown;
             }
-            _qualityButton.ToolTip = I18n.Text("音质 · " + raw + "（点击切换）");
+            _qualityButton.ToolTip = I18n.Text("音质 · ") + I18n.Text(raw) + I18n.Text("（点击切换）");
         }
 
         static TextBlock FindText(DependencyObject node)
@@ -4075,15 +4099,23 @@ namespace Hd2Qd.HD2Music
             string tone = state.SmtcFollow
                 ? (string.IsNullOrEmpty(state.SmtcState) ? "idle" : state.SmtcState)
                 : (state.State ?? "idle");
-            _stateText.Text = tone.ToUpperInvariant();
+            // STATE-style tone keys (IDLE, PLAYING, ...) are dictionary entries; painting the
+            // uppercase literal left "IDLE" on screen in Chinese mode on every tick.
+            _stateText.Text = I18n.Text(tone.ToUpperInvariant());
+            // The command bar is built before layout, so the language walk never reaches it.
+            // Repaint its compact label from the dictionary on every tick like the state text;
+            // the literal stays on the element so an I18n.Apply pass cannot poison the key.
+            _settingsButton.Content = I18n.Text("SET");
             bool playing = tone == "playing";
             bool paused = tone == "paused" || tone == "buffering";
             _stateText.Foreground = playing ? Theme.Yellow : (paused ? Theme.Blue : Theme.Muted);
             _led.Background = playing ? Theme.Yellow : (paused ? Theme.Blue : Theme.Muted);
 
-            string account = string.IsNullOrEmpty(state.Account) ? "未登录" : state.Account;
+            string account = string.IsNullOrEmpty(state.Account) ? I18n.Text("未登录") : state.Account;
             _accountButton.Content = account;
-            _accountButton.ToolTip = string.IsNullOrEmpty(state.Account) ? "登录网易云" : "账号：" + state.Account + "（点击切换）";
+            _accountButton.ToolTip = string.IsNullOrEmpty(state.Account)
+                ? I18n.Text("登录网易云")
+                : I18n.Text("账号：") + state.Account + I18n.Text("（点击切换）");
 
             _title.Text = string.IsNullOrEmpty(state.Title) ? I18n.Text("未选歌曲") : state.Title;
             _artist.Text = state.Artist ?? "";
@@ -4207,7 +4239,7 @@ namespace Hd2Qd.HD2Music
                 words.Children.Add(new TextBlock
                 {
                     Text = track.Title,
-                    FontSize = 12.0,
+                    FontSize = I18n.Size(track.Title, 12.0),
                     Foreground = Theme.Ink,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
@@ -4215,7 +4247,7 @@ namespace Hd2Qd.HD2Music
                 words.Children.Add(new TextBlock
                 {
                     Text = track.Artist,
-                    FontSize = 9.5,
+                    FontSize = I18n.Size(track.Artist, 9.5),
                     Foreground = Theme.Muted,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
@@ -4326,7 +4358,7 @@ namespace Hd2Qd.HD2Music
                 ? I18n.Text("全部文件夹")
                 : I18n.Text("已选目录");
             _localFolderCount.Text = string.IsNullOrEmpty(state.LocalFolder)
-                ? "（" + state.LocalFolders.Count + "）"
+                ? I18n.Text("（") + state.LocalFolders.Count + I18n.Text("）")
                 : "";
             string folderSignature = string.Join("|", state.LocalFolders) + "|" + state.LocalFolder + "|" + state.LocalFolders.Count;
             if (folderSignature != _localFolderSignature)
@@ -4688,8 +4720,9 @@ namespace Hd2Qd.HD2Music
         void RefreshSearch(UiState state)
         {
             _searchHint.Text = string.IsNullOrEmpty(state.SearchKeyword)
-                ? "输入关键词后回车；结果会按歌曲列出。"
-                : "关键词：" + state.SearchKeyword + "   ·   " + state.SearchResults.Count + " 首   ·   单击结果开始播放，⇢ 插到当前歌曲之后";
+                ? I18n.Text("输入关键词后回车；结果会按歌曲列出。")
+                : I18n.Text("关键词：") + state.SearchKeyword + "   ·   " + state.SearchResults.Count
+                    + I18n.Text(" 首   ·   单击结果开始播放，⇢ 插到当前歌曲之后");
             string signature = state.SearchSerial + ":" + state.SearchOffset
                 + ":" + state.SearchResults.Count + ":" + state.SearchState;
             if (signature == _searchSignature)
@@ -4706,7 +4739,7 @@ namespace Hd2Qd.HD2Music
                 _results.Items.Add(TrackRow(i, state.SearchResults[i], false, delegate { _engine.SearchPlay(at); }, new FrameworkElement[] { enqueue }, true));
             }
             _searchEmpty.Visibility = state.SearchResults.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            _searchEmpty.Text = state.SearchState == "loading" ? "正在搜索…" : "输入关键词，结果会按歌曲列出。";
+            _searchEmpty.Text = I18n.Text(state.SearchState == "loading" ? "正在搜索…" : "输入关键词，结果会按歌曲列出。");
         }
 
         void EpisodeScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -4731,8 +4764,8 @@ namespace Hd2Qd.HD2Music
             // default (time ascending, title ascending) so both labels stay readable.
             bool timeActive = state.PodcastSortKey == "time";
             bool titleActive = state.PodcastSortKey == "title";
-            _radioTimeSort.Content = timeActive && state.PodcastSortDesc ? "时间 ↓" : "时间 ↑";
-            _radioTitleSort.Content = titleActive && state.PodcastSortDesc ? "标题 ↓" : "标题 ↑";
+            _radioTimeSort.Content = I18n.Text(timeActive && state.PodcastSortDesc ? "时间 ↓" : "时间 ↑");
+            _radioTitleSort.Content = I18n.Text(titleActive && state.PodcastSortDesc ? "标题 ↓" : "标题 ↑");
             _radioTimeSort.Style = Theme.S(timeActive ? "Primary" : "Ghost");
             _radioTitleSort.Style = Theme.S(titleActive ? "Primary" : "Ghost");
             string channelSignature = string.Join("|", state.Radios.Select(channel => channel.Id));
@@ -4829,7 +4862,8 @@ namespace Hd2Qd.HD2Music
                     episodeRow.MouseLeftButtonUp += delegate { _engine.PodcastPlay(at); };
                     _episodes.Items.Add(episodeRow);
                 }
-                _episodeTitle.Text = state.PodcastTracks.Count > 0 ? state.PodcastTracks.Count + " 期" : "";
+                _episodeTitle.Text = state.PodcastTracks.Count > 0
+                    ? state.PodcastTracks.Count + " " + I18n.Text("期") : "";
             }
         }
 
@@ -4851,7 +4885,7 @@ namespace Hd2Qd.HD2Music
             words.Children.Add(new TextBlock
             {
                 Text = track.Title,
-                FontSize = 12.0,
+                FontSize = I18n.Size(track.Title, 12.0),
                 LineHeight = 16.0,
                 FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal,
                 Foreground = current ? Theme.Yellow : Theme.Ink,
@@ -4861,7 +4895,7 @@ namespace Hd2Qd.HD2Music
             words.Children.Add(new TextBlock
             {
                 Text = track.Artist,
-                FontSize = 9.5,
+                FontSize = I18n.Size(track.Artist, 9.5),
                 LineHeight = 16.0,
                 Foreground = Theme.Muted,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -5042,17 +5076,19 @@ namespace Hd2Qd.HD2Music
                 Margin = new Thickness(0.0, 0.0, 8.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center
             });
-            line.Children.Add(new TextBlock
+            var label = new TextBlock
             {
-                // Translated at construction: a section label inside a collapsed page is not
-                // in any visual tree yet, so a later walk would leave it in the source language.
-                Text = I18n.Text(text),
+                // keep the literal as the raw key; the construction pass below translates it
+                // now and remembers the key, so a later language switch still finds it
+                Text = text,
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 9.0,
+                FontSize = I18n.Size(text, 9.0),
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            I18n.Apply(label);
+            line.Children.Add(label);
             return line;
         }
 
@@ -5060,7 +5096,7 @@ namespace Hd2Qd.HD2Music
         {
             Text = text,
             FontFamily = Theme.Font("Mono"),
-            FontSize = size,
+            FontSize = I18n.Size(text, size),
             Foreground = brush,
             VerticalAlignment = VerticalAlignment.Center
         };

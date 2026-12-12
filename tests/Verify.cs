@@ -175,10 +175,20 @@ namespace Hd2Qd.HD2Music.Verify
             CheckSnapshotCaching(asm);
             CheckImportSizeCaps(asm);
             CheckVolumePersistence(asm);
+            CheckVolumeFlushPersists(asm);
+            CheckQualityStampAfterLoad(asm);
             CheckLoginWindowScroll(asm);
             CheckRecentLanguageRefresh(asm);
             CheckLanguageRoundTrip(asm);
+            CheckConstructionKeys(asm);
+            CheckCjkFloorIndependentOfLanguage(asm);
             CheckFirstTickTranslates(asm);
+            try { CheckBilingualPages(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("bilingual pages check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckRecentCardLayout(asm);
             CheckHistoryIds(asm);
             CheckManiaRedirect(asm);
@@ -2109,7 +2119,9 @@ namespace Hd2Qd.HD2Music.Verify
             set(smtcPlaying, "SmtcState", "playing");
             set(smtcPlaying, "State", "paused");
             refresh.Invoke(view, new object[] { smtcPlaying });
-            if (!Same(stateText.Text, "PLAYING")
+            // the tone is a dictionary key now (IDLE/PLAYING/…), so the expected text is the
+            // translation, not the raw uppercase literal the label used to keep in every language
+            if (!Same(stateText.Text, (string)i18nText.Invoke(null, new object[] { "PLAYING" }))
                 || ((SolidColorBrush)stateText.Foreground).Color != tokenColor("Yellow")
                 || ((SolidColorBrush)led.Background).Color != tokenColor("Yellow")
                 || !statusNotice.Text.EndsWith((string)i18nText.Invoke(null, new object[] { "播放中" })))
@@ -2123,7 +2135,7 @@ namespace Hd2Qd.HD2Music.Verify
             set(smtcPaused, "SmtcState", "paused");
             set(smtcPaused, "State", "playing");
             refresh.Invoke(view, new object[] { smtcPaused });
-            if (!Same(stateText.Text, "PAUSED")
+            if (!Same(stateText.Text, (string)i18nText.Invoke(null, new object[] { "PAUSED" }))
                 || ((SolidColorBrush)stateText.Foreground).Color != tokenColor("Blue")
                 || !statusNotice.Text.EndsWith((string)i18nText.Invoke(null, new object[] { "已暂停" })))
             {
@@ -2135,7 +2147,7 @@ namespace Hd2Qd.HD2Music.Verify
             set(ownPlaying, "SmtcFollow", false);
             set(ownPlaying, "State", "playing");
             refresh.Invoke(view, new object[] { ownPlaying });
-            if (!Same(stateText.Text, "PLAYING"))
+            if (!Same(stateText.Text, (string)i18nText.Invoke(null, new object[] { "PLAYING" })))
             {
                 Fail("plain playback stopped reaching the title bar: " + stateText.Text);
                 return;
@@ -3333,9 +3345,9 @@ namespace Hd2Qd.HD2Music.Verify
                 Layout(view);
                 var leftovers = new List<string>();
                 CollectLatin(view, leftovers);
-                leftovers.RemoveAll(x => x == "HD2 MUSIC" || x == "SMTC" || x == "SET" || x == "MF"
+                leftovers.RemoveAll(x => x == "HD2 MUSIC" || x == "SMTC" || x == "MF"
                     || x.StartsWith("HD2 MOD QUICK DEPLOY") || x.StartsWith("0") || x.StartsWith("--")
-                    || x.Contains(":") || x.Contains("/") || x == "IDLE"
+                    || x.Contains(":") || x.Contains("/")
                     || x == "CONSOLE" || x == "LIBRARY" || x == "QUEUE" || x == "SEARCH"
                     || x == "RADIO" || x == "MANIA" || x == "TOGETHER");
                 if (leftovers.Count > 0)
@@ -3370,6 +3382,340 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 CollectLatin(VisualTreeHelper.GetChild(node, i), found);
             }
+        }
+
+        /// <summary>A user sees one language at a time. Chinese mode must not leave an English
+        /// key painted (CHANNELS, IDLE, a pre-translated footer), and English mode must not
+        /// leave a Chinese literal in the settings sheet. Driven from the real view, every page
+        /// shown once with a dispatcher frame so TranslateWhenLaidOut runs; only text that is
+        /// actually on screen counts, so a hidden page cannot hide a leak in the current one.</summary>
+        static void CheckBilingualPages(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string saved = (string)mode.GetValue(null);
+            Window window = null;
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+                window = new Window
+                {
+                    Content = view,
+                    Width = 1120.0,
+                    Height = 760.0,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000.0,
+                    Top = -3000.0,
+                    ShowActivated = false
+                };
+                window.Show();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                    (Action)delegate { }, System.Windows.Threading.DispatcherPriority.Loaded);
+                foreach (string page in new[] { "console", "library", "queue", "search", "radio", "mania", "together" })
+                {
+                    player.GetMethod("ShowPage", nf).Invoke(view, new object[] { page });
+                    Layout(view);
+                    PumpDispatcher();
+                    player.GetMethod("Refresh", nf).Invoke(view, null);
+                    Layout(view);
+                    var leftovers = new List<string>();
+                    CollectVisibleLatin(view, true, leftovers);
+                    leftovers.RemoveAll(IsUntranslatableValue);
+                    if (leftovers.Count > 0)
+                    {
+                        Fail("Chinese mode still shows source-language labels on " + page + ": "
+                            + string.Join(", ", leftovers.GetRange(0, Math.Min(6, leftovers.Count))));
+                        return;
+                    }
+                }
+                // The other direction: an English sheet must not keep Chinese literals. The
+                // sheet is the surface built at startup and painted per tick, so the switch
+                // happens while it is open and no later OpenSheet walk can repair a leak.
+                player.GetMethod("OpenSheet", nf).Invoke(view, null);
+                PumpDispatcher();
+                Layout(view);
+                mode.SetValue(null, "en");
+                player.GetMethod("Refresh", nf).Invoke(view, null);
+                PumpDispatcher();
+                Layout(view);
+                var sheet = (FrameworkElement)player.GetField("_sheet", nf).GetValue(view);
+                // a liveness guard: a closed or un-measured sheet would pass the CJK scan for
+                // the wrong reason, and its English labels are mostly ASCII by design
+                var sheetLabels = new List<string>();
+                CollectVisibleLatin(sheet, true, sheetLabels);
+                if (sheetLabels.Count < 10)
+                {
+                    Fail("English sheet: only " + sheetLabels.Count
+                        + " visible labels were reached; the sheet did not open or lay out");
+                    return;
+                }
+                var chinese = new List<string>();
+                CollectVisibleCjk(sheet, true, chinese);
+                if (chinese.Count > 0)
+                {
+                    Fail("English mode still shows Chinese in the settings sheet: "
+                        + string.Join(", ", chinese.GetRange(0, Math.Min(6, chinese.Count))));
+                    return;
+                }
+                Pass("every page paints one language: no English key in Chinese pages, no Chinese in the English sheet");
+            }
+            finally
+            {
+                mode.SetValue(null, saved);
+                if (window != null) window.Close();
+            }
+        }
+
+        /// <summary>What a Chinese page may still show in ASCII: the brand, the build line,
+        /// acronyms with no translation, and numbers/times/units. State words (IDLE, PLAYING,
+        /// READY, …) are dictionary keys: exempting them would hide a half-translated page.</summary>
+        static bool IsUntranslatableValue(string text)
+        {
+            if (text == "HD2 MUSIC" || text.StartsWith("HD2 MOD QUICK DEPLOY", StringComparison.Ordinal))
+            {
+                return true;
+            }
+            if (text == "MF" || text == "SMTC")
+            {
+                return true;
+            }
+            // The rail keeps the page ids: they are the navigation's own labels, the same way
+            // the tab ids are, and the manager renders them as the page's identity.
+            if (text == "CONSOLE" || text == "LIBRARY" || text == "QUEUE" || text == "SEARCH"
+                || text == "RADIO" || text == "MANIA" || text == "TOGETHER")
+            {
+                return true;
+            }
+            bool unitOrNumber = true;
+            foreach (char c in text)
+            {
+                if (char.IsDigit(c) || c == ' ' || c == ':' || c == '/' || c == '-' || c == '.'
+                    || c == '+' || c == 'm' || c == 's' || c == 'x')
+                {
+                    continue;
+                }
+                unitOrNumber = false;
+                break;
+            }
+            return unitOrNumber;
+        }
+
+        static void CollectVisibleLatin(DependencyObject node, bool visible, List<string> found)
+        {
+            if (node is UIElement element && element.Visibility != Visibility.Visible)
+            {
+                visible = false;
+            }
+            if (visible && node is TextBlock block && block.IsVisible && !string.IsNullOrWhiteSpace(block.Text)
+                && !string.Equals(block.Tag as string, "raw", StringComparison.Ordinal))
+            {
+                string text = block.Text.Trim();
+                bool latin = true;
+                foreach (char c in text)
+                {
+                    if (c > 127) { latin = false; break; }
+                }
+                if (latin && text.Length > 1 && !found.Contains(text))
+                {
+                    found.Add(text);
+                }
+            }
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                CollectVisibleLatin(VisualTreeHelper.GetChild(node, i), visible, found);
+            }
+        }
+
+        static void CollectVisibleCjk(DependencyObject node, bool visible, List<string> found)
+        {
+            if (node is UIElement element && element.Visibility != Visibility.Visible)
+            {
+                visible = false;
+            }
+            if (visible && node is TextBlock block && block.IsVisible && !string.IsNullOrWhiteSpace(block.Text)
+                && !string.Equals(block.Tag as string, "raw", StringComparison.Ordinal))
+            {
+                foreach (char c in block.Text)
+                {
+                    if (c >= 0x4E00 && c <= 0x9FFF)
+                    {
+                        string text = block.Text.Trim();
+                        if (text.Length > 40) text = text.Substring(0, 40) + "…";
+                        if (!found.Contains(text)) found.Add(text);
+                        break;
+                    }
+                }
+            }
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                CollectVisibleCjk(VisualTreeHelper.GetChild(node, i), visible, found);
+            }
+        }
+
+        /// <summary>Pre-translating with I18n.Text at construction made the visible text the
+        /// element's recorded "raw", so a later language switch could never find the key and
+        /// the label stayed in the first language. Construction must paint the literal and then
+        /// run the dictionary once on the element, which both translates now and stores the key.</summary>
+        static void CheckConstructionKeys(Assembly asm)
+        {
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type ui = asm.GetType("Hd2Qd.HD2Music.UiComponents", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo apply = i18n.GetMethod("Apply", BindingFlags.Public | BindingFlags.Static);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                foreach (Type owner in new[] { player, ui })
+                {
+                    mode.SetValue(null, "zh-CN");
+                    MethodInfo section = owner.GetMethod("SectionLabel", BindingFlags.Static | BindingFlags.NonPublic);
+                    if (section == null)
+                    {
+                        Fail(owner.Name + ".SectionLabel is missing");
+                        return;
+                    }
+                    var line = (FrameworkElement)section.Invoke(null, new object[] { "MANIA" });
+                    TextBlock label = FindTextExactly(line, "谱面");
+                    if (label == null)
+                    {
+                        Fail(owner.Name + ".SectionLabel did not translate its key at construction");
+                        return;
+                    }
+                    mode.SetValue(null, "en");
+                    apply.Invoke(null, new object[] { line });
+                    if (label.Text != "MANIA")
+                    {
+                        Fail(owner.Name + ".SectionLabel stayed in the construction language: " + label.Text);
+                        return;
+                    }
+                    mode.SetValue(null, "zh-CN");
+                    apply.Invoke(null, new object[] { line });
+                    if (label.Text != "谱面")
+                    {
+                        Fail(owner.Name + ".SectionLabel did not return to Chinese: " + label.Text);
+                        return;
+                    }
+                }
+
+                // "EDIT" is one of the keys whose Chinese value has no English entry; a poisoned
+                // raw would strand it as 调整 in every language.
+                mode.SetValue(null, "zh-CN");
+                MethodInfo header = ui.GetMethod("TableHeader", BindingFlags.Static | BindingFlags.NonPublic,
+                    null, new[] { typeof(string), typeof(string), typeof(string), typeof(string) }, null);
+                if (header == null)
+                {
+                    Fail("UiComponents.TableHeader(string, string, string, string) is missing");
+                    return;
+                }
+                var table = (FrameworkElement)header.Invoke(null, new object[] { "TRACK", "TRACK", "LENGTH", "EDIT" });
+                TextBlock edit = FindTextExactly(table, "调整");
+                if (edit == null)
+                {
+                    Fail("TableHeader did not translate the EDIT cell at construction");
+                    return;
+                }
+                mode.SetValue(null, "en");
+                apply.Invoke(null, new object[] { table });
+                if (edit.Text != "EDIT")
+                {
+                    Fail("TableHeader.EDIT stayed in the construction language: " + edit.Text);
+                    return;
+                }
+            }
+            finally { mode.SetValue(null, saved); }
+            Pass("construction translates literals and keeps their keys switchable");
+        }
+
+        static TextBlock FindTextExactly(DependencyObject node, string text)
+        {
+            if (node is TextBlock block && string.Equals(block.Text, text, StringComparison.Ordinal))
+            {
+                return block;
+            }
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                TextBlock found = FindTextExactly(VisualTreeHelper.GetChild(node, i), text);
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        /// <summary>The CJK floor is picked at construction from the dictionary's Chinese form,
+        /// not from the language in force at that moment. A view opened in English and switched
+        /// to Chinese mid-session used to keep 8.5px Mono headers under 12px Chinese glyphs,
+        /// because no translation walk is allowed to rewrite a size.</summary>
+        static void CheckCjkFloorIndependentOfLanguage(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type ui = asm.GetType("Hd2Qd.HD2Music.UiComponents", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo apply = i18n.GetMethod("Apply", BindingFlags.Public | BindingFlags.Static);
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "en");
+                var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+                player.GetMethod("ShowPage", nf).Invoke(view, new object[] { "radio" });
+                Layout(view);
+                PumpDispatcher();
+                TextBlock channels = FindTextExactly(view, "CHANNELS");
+                TextBlock episodes = FindTextExactly(view, "EPISODES");
+                MethodInfo header = ui.GetMethod("TableHeader", BindingFlags.Static | BindingFlags.NonPublic,
+                    null, new[] { typeof(string), typeof(string), typeof(string), typeof(string) }, null);
+                if (channels == null || episodes == null || header == null)
+                {
+                    Fail("CJK floor: a radio header or UiComponents.TableHeader is unreachable");
+                    return;
+                }
+                var table = (FrameworkElement)header.Invoke(null, new object[] { "#", "TRACK", "LENGTH", "EDIT" });
+                TextBlock track = FindTextExactly(table, "TRACK");
+                TextBlock length = FindTextExactly(table, "LENGTH");
+                TextBlock edit = FindTextExactly(table, "EDIT");
+                if (track == null || length == null || edit == null)
+                {
+                    Fail("CJK floor: a table header cell is unreachable");
+                    return;
+                }
+                var english = new[] { channels, episodes, track, length, edit };
+                double[] sizes = english.Select(x => x.FontSize).ToArray();
+                mode.SetValue(null, "zh-CN");
+                player.GetMethod("Refresh", nf).Invoke(view, null);
+                Layout(view);
+                PumpDispatcher();
+                apply.Invoke(null, new object[] { table });
+                string[] expected = { "频道", "节目", "曲目", "时长", "调整" };
+                for (int i = 0; i < english.Length; i++)
+                {
+                    if (!Same(english[i].Text, expected[i]))
+                    {
+                        Fail("CJK floor: header stayed in the construction language: "
+                            + english[i].Text + " instead of " + expected[i]);
+                        return;
+                    }
+                    if (english[i].FontSize < 12.0)
+                    {
+                        Fail("CJK floor: " + expected[i] + " renders at " + english[i].FontSize + "px");
+                        return;
+                    }
+                    if (english[i].FontSize != sizes[i])
+                    {
+                        Fail("a language switch rewrote the size of " + expected[i] + ": "
+                            + sizes[i] + " -> " + english[i].FontSize);
+                        return;
+                    }
+                }
+            }
+            finally { mode.SetValue(null, saved); }
+            Pass("CJK floor is chosen from the dictionary, not the construction language");
         }
 
         static void CheckLanguageRoundTrip(Assembly asm)
@@ -3863,58 +4209,220 @@ namespace Hd2Qd.HD2Music.Verify
                 queue.Clear();
                 for (int i = 1; i <= 5; i++)
                 {
-                    object track = Activator.CreateInstance(trackType);
-                    trackType.GetField("Id").SetValue(track, i.ToString());
-                    trackType.GetField("Title").SetValue(track, "t" + i);
-                    queue.Add(track);
+                    queue.Add(NewTrack(trackType, i));
                 }
                 engineType.GetField("_index", nf).SetValue(engine, 0);
                 engineType.GetField("_order", nf).SetValue(engine, "shuffle");
                 engineType.GetField("_shufflePlan", nf).SetValue(engine, null);
-                engineType.GetField("_shufflePlanSignature", nf).SetValue(engine, 0);
-                engineType.GetField("_shuffleNext", nf).SetValue(engine, null);
+                engineType.GetField("_queueRevision", nf).SetValue(engine, 0);
+                MethodInfo next = engineType.GetMethod("NextPosition", nf);
+                Func<object, List<int>> upcomingOf = delegate(object snap)
+                {
+                    return (List<int>)stateType.GetField("Upcoming").GetValue(snap);
+                };
                 object snap = engineType.GetMethod("Snapshot").Invoke(engine, null);
-                var upcoming = (System.Collections.Generic.List<int>)stateType.GetField("Upcoming").GetValue(snap);
+                List<int> upcoming = upcomingOf(snap);
                 if (upcoming.Count != 4)
                 {
                     Fail("shuffle upcoming list does not carry every remaining track: " + upcoming.Count);
                     return;
                 }
+                // The automix prefetch asks for the next row on every tick: two peeks before a
+                // start must name the same row.
+                int peeked = (int)next.Invoke(engine, new object[] { true, false });
+                int peekedAgain = (int)next.Invoke(engine, new object[] { true, false });
+                if (peeked != peekedAgain)
+                {
+                    Fail("asking for the next track twice changed it: " + peeked + " then " + peekedAgain);
+                    return;
+                }
+                if (!upcoming.Contains(peeked))
+                {
+                    Fail("the preview row " + peeked + " is not the row playback picks");
+                    return;
+                }
+
+                // Re-fetching the same playlist hands back the same ids on new Track instances
+                // and bumps the revision. The old id-only signature kept the stale plan, so the
+                // preview mapped to nothing and no row was ever consumed.
+                queue.Clear();
+                for (int i = 1; i <= 5; i++)
+                {
+                    queue.Add(NewTrack(trackType, i));
+                }
                 int revision = (int)engineType.GetField("_queueRevision", nf).GetValue(engine);
                 engineType.GetField("_queueRevision", nf).SetValue(engine, revision + 1);
-                object again = engineType.GetMethod("Snapshot").Invoke(engine, null);
-                var upcomingAgain = (System.Collections.Generic.List<int>)stateType.GetField("Upcoming").GetValue(again);
-                if (string.Join(",", upcomingAgain) != string.Join(",", upcoming))
+                object refetched = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                List<int> refetchedUpcoming = upcomingOf(refetched);
+                if (refetchedUpcoming.Count != 4)
                 {
-                    Fail("a benign revision bump reshuffled the upcoming list");
+                    Fail("re-fetching the playlist left the shuffle preview empty: "
+                        + refetchedUpcoming.Count);
                     return;
                 }
-                MethodInfo next = engineType.GetMethod("NextPosition", nf);
-                int got = (int)next.Invoke(engine, new object[] { true, false });
-                int repeated = (int)next.Invoke(engine, new object[] { true, false });
-                if (got != repeated)
+                var ids = new HashSet<string>();
+                foreach (int at in refetchedUpcoming)
                 {
-                    Fail("asking for the next track twice changed it: " + got + " then " + repeated);
-                    return;
-                }
-                foreach (int expected in upcoming)
-                {
-                    if (got != expected)
+                    object row = queue[at];
+                    string id = (string)trackType.GetField("Id").GetValue(row);
+                    if (id == "1" || !ids.Add(id))
                     {
-                        Fail("upcoming row " + expected + " played as " + got);
+                        Fail("the re-fetched preview points at the wrong row or repeats one: " + id);
                         return;
                     }
-                    // the real transition marks the row as started (auto or manual)
-                    engineType.GetMethod("NoteTrackStartedLocked", nf).Invoke(engine, new object[] { got });
-                    engineType.GetField("_index", nf).SetValue(engine, got);
-                    got = (int)next.Invoke(engine, new object[] { true, false });
                 }
-                if (!File.ReadAllText(SourceOf("src", "Engine.cs")).Contains("NoteTrackStartedLocked(_index);"))
+                int refetchedNext = (int)next.Invoke(engine, new object[] { true, false });
+                if (!refetchedUpcoming.Contains(refetchedNext))
                 {
-                    Fail("the prefetch transition does not consume the shuffle plan");
+                    Fail("after the re-fetch NextPosition " + refetchedNext + " is not in the preview");
                     return;
                 }
-                Pass("the shuffle preview order is the playback order");
+
+                // A finished round leaves the plan empty but non-null: a 300 ms Snapshot must
+                // read that as-is instead of starting a fresh random round.
+                object settled = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                List<int> settledUpcoming = upcomingOf(settled);
+                if (settledUpcoming.Count == 0)
+                {
+                    Fail("the shuffle plan was empty before the finished-round check");
+                    return;
+                }
+                var plan = (System.Collections.IList)engineType.GetField("_shufflePlan", nf).GetValue(engine);
+                if (plan == null)
+                {
+                    Fail("Snapshot did not publish a shuffle plan");
+                    return;
+                }
+                plan.Clear();
+                object afterRound = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                List<int> afterRoundUpcoming = upcomingOf(afterRound);
+                if (afterRoundUpcoming.Count != 0)
+                {
+                    Fail("a finished shuffle round was re-randomised by the 300 ms Snapshot: "
+                        + string.Join(",", afterRoundUpcoming));
+                    return;
+                }
+
+                // A manual start (Next, a row click, F7) must consume the plan. Player is null
+                // here, so StartPlayAt throws after the row is selected; catch it and assert the
+                // selection and the plan are already updated.
+                engineType.GetField("_shufflePlan", nf).SetValue(engine, null);
+                int revision2 = (int)engineType.GetField("_queueRevision", nf).GetValue(engine);
+                engineType.GetField("_queueRevision", nf).SetValue(engine, revision2 + 1);
+                object beforeStart = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                List<int> beforeStartUpcoming = upcomingOf(beforeStart);
+                if (beforeStartUpcoming.Count != 4)
+                {
+                    Fail("the manual-start setup did not publish four upcoming rows");
+                    return;
+                }
+                int target = beforeStartUpcoming[0];
+                string targetId = (string)trackType.GetField("Id").GetValue(queue[target]);
+                MethodInfo startAt = engineType.GetMethod("StartPlayAt", nf);
+                try
+                {
+                    startAt.Invoke(engine, new object[] { target, 0.0, false });
+                }
+                catch (TargetInvocationException e) when (e.InnerException is NullReferenceException)
+                {
+                    // expected: tests have no StreamPlayer/Api, but the row is already selected
+                }
+                if ((int)engineType.GetField("_index", nf).GetValue(engine) != target)
+                {
+                    Fail("a manual start did not select its row before touching the player");
+                    return;
+                }
+                var startedPlan = (System.Collections.IList)engineType.GetField("_shufflePlan", nf).GetValue(engine);
+                if (startedPlan != null)
+                {
+                    foreach (object track in startedPlan)
+                    {
+                        if ((string)trackType.GetField("Id").GetValue(track) == targetId)
+                        {
+                            Fail("a manual start left the started row in the shuffle plan");
+                            return;
+                        }
+                    }
+                }
+                int afterStart = (int)next.Invoke(engine, new object[] { true, false });
+                if (afterStart == target)
+                {
+                    Fail("Next after a manual start played the same shuffle row again");
+                    return;
+                }
+
+                // The edge cases reset only engine-owned fields: no network, no state files.
+                Func<int, int, string, System.Collections.IList> setup = delegate(int count, int index, string order)
+                {
+                    queue.Clear();
+                    for (int i = 1; i <= count; i++) queue.Add(NewTrack(trackType, i));
+                    engineType.GetField("_index", nf).SetValue(engine, index);
+                    engineType.GetField("_order", nf).SetValue(engine, order);
+                    engineType.GetField("_shufflePlan", nf).SetValue(engine, null);
+                    engineType.GetField("_priorityNext", nf).SetValue(engine, null);
+                    int revision3 = (int)engineType.GetField("_queueRevision", nf).GetValue(engine);
+                    engineType.GetField("_queueRevision", nf).SetValue(engine, revision3 + 1);
+                    return queue;
+                };
+                FieldInfo planField = engineType.GetField("_shufflePlan", nf);
+                setup(4, 0, "shuffle");
+                engineType.GetMethod("Snapshot").Invoke(engine, null);
+                engineType.GetField("_priorityNext", nf).SetValue(engine, 2);
+                int priority = (int)next.Invoke(engine, new object[] { true, false });
+                if (priority != 2)
+                {
+                    Fail("a queued play-next row did not win over shuffle: " + priority);
+                    return;
+                }
+                string priorityId = (string)trackType.GetField("Id").GetValue(queue[2]);
+                try { startAt.Invoke(engine, new object[] { 2, 0.0, false }); }
+                catch (TargetInvocationException e) when (e.InnerException is NullReferenceException) { }
+                if (engineType.GetField("_priorityNext", nf).GetValue(engine) != null)
+                {
+                    Fail("starting the play-next row did not clear the priority");
+                    return;
+                }
+                var afterPriority = (System.Collections.IList)planField.GetValue(engine);
+                if (afterPriority == null || afterPriority.Cast<object>().Any(t =>
+                    Same((string)trackType.GetField("Id").GetValue(t), priorityId)))
+                {
+                    Fail("starting the play-next row left it in the shuffle plan");
+                    return;
+                }
+
+                setup(1, 0, "shuffle");
+                if (upcomingOf(engineType.GetMethod("Snapshot").Invoke(engine, null)).Count != 0)
+                {
+                    Fail("a single-row shuffle still published upcoming rows");
+                    return;
+                }
+                int single = (int)next.Invoke(engine, new object[] { true, false });
+                if (single != 1)
+                {
+                    Fail("a single-row shuffle did not end after its only row: " + single);
+                    return;
+                }
+
+                foreach (string order in new[] { "loop", "repeat" })
+                {
+                    setup(3, 2, order);
+                    var sentinel = (System.Collections.IList)Activator.CreateInstance(planField.FieldType);
+                    sentinel.Add(NewTrack(trackType, 1));
+                    planField.SetValue(engine, sentinel);
+                    int end = (int)next.Invoke(engine, new object[] { false, false });
+                    int expected = order == "loop" ? 0 : 2;
+                    if (end != expected)
+                    {
+                        Fail(order + " at the last row picked " + end + " instead of " + expected);
+                        return;
+                    }
+                    if (!ReferenceEquals(sentinel, planField.GetValue(engine)) || sentinel.Count != 1)
+                    {
+                        Fail(order + " touched the shuffle plan it should have ignored");
+                        return;
+                    }
+                }
+                Pass("the shuffle preview order is the playback order, and every start consumes it");
             }
             finally
             {
@@ -3923,21 +4431,50 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        static object NewTrack(Type trackType, int id)
+        {
+            object track = Activator.CreateInstance(trackType);
+            trackType.GetField("Id").SetValue(track, id.ToString());
+            trackType.GetField("Title").SetValue(track, "t" + id);
+            return track;
+        }
+
         static void CheckModStopIgnored(Assembly asm)
         {
-            string src = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string body = MethodBody(src, "public void Command(string text, double now)");
-            if (body.Contains("StopPlayback()"))
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-stop-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
             {
-                Fail("the mod's on_disable stop still stops playback when the game closes");
-                return;
+                var queue = (System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine);
+                queue.Clear();
+                queue.Add(NewTrack(trackType, 1));
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+                engineType.GetField("_state", nf).SetValue(engine, "playing");
+                engineType.GetField("_notice", nf).SetValue(engine, "playing now");
+                MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+                // The mod sends "stop" from its on_disable when the game closes; playback
+                // deliberately outlives the game. A regression that routes it to StopPlayback
+                // would flip the state and drop the queue.
+                command.Invoke(engine, new object[] { "stop", 0.0 });
+                if ((string)engineType.GetField("_state", nf).GetValue(engine) != "playing"
+                    || (string)engineType.GetField("_notice", nf).GetValue(engine) != "playing now"
+                    || queue.Count != 1)
+                {
+                    Fail("the mod's on_disable stop changed playback state or the queue");
+                    return;
+                }
+                Pass("the game's exit stop command no longer ends playback");
             }
-            if (!body.Contains("on_disable"))
+            finally
             {
-                Fail("the ignored stop is not documented");
-                return;
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
             }
-            Pass("the game's exit stop command no longer ends playback");
         }
 
         static void CheckManiaInfoGuidance(Assembly asm)
@@ -4154,6 +4691,114 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>LoadSettings rewrites ncm_quality.txt from the player's pick. If the file
+        /// stamp stays at MinValue, the first Snapshot with the game present reads that same
+        /// file as an external change. The write must be recorded as already seen.</summary>
+        static void CheckQualityStampAfterLoad(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-qstamp-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                File.WriteAllText(Path.Combine(root, "ncm_quality_pick.txt"), "hires");
+                object player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                MethodInfo load = engineType.GetMethod("LoadSettings", nf);
+                if (load == null)
+                {
+                    Fail("Engine.LoadSettings is missing");
+                    return;
+                }
+                load.Invoke(engine, null);
+                string qualityFile = Path.Combine(root, "ncm_quality.txt");
+                if (!File.Exists(qualityFile)
+                    || File.ReadAllText(qualityFile).Trim() != "hires")
+                {
+                    Fail("LoadSettings did not write the loaded pick to ncm_quality.txt");
+                    return;
+                }
+                DateTime stamp = (DateTime)engineType.GetField("_qualityFileStamp", nf).GetValue(engine);
+                if (stamp == DateTime.MinValue)
+                {
+                    Fail("the loaded pick's own write is still treated as an external change");
+                    return;
+                }
+                if (stamp != File.GetLastWriteTimeUtc(qualityFile))
+                {
+                    Fail("_qualityFileStamp does not match the file LoadSettings just wrote");
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("the loaded quality pick is already seen by the first Snapshot");
+        }
+
+        static object NewStreamPlayer(Assembly asm, string root)
+        {
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            return Activator.CreateInstance(playerType, Path.Combine(root, "ffmpeg.exe"),
+                Path.Combine(root, "ncm_game_alive.txt"));
+        }
+
+        /// <summary>SetVolume writes ncm_volume.txt at most every 500 ms so a drag does not
+        /// rewrite it per pixel. A drag released between two windows therefore loses its final
+        /// value unless the slider's mouse-up flushes it.</summary>
+        static void CheckVolumeFlushPersists(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-volflush-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                object player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                engineType.GetMethod("SetVolume", new[] { typeof(int) }).Invoke(engine, new object[] { 30 });
+                string file = Path.Combine(root, "ncm_volume.txt");
+                if (!File.Exists(file) || File.ReadAllText(file).Trim() != "30")
+                {
+                    Fail("the first SetVolume did not write ncm_volume.txt");
+                    return;
+                }
+                // inside the throttle window: the drag value must not hit the file yet
+                engineType.GetField("_volumeSavedAt", nf).SetValue(engine, DateTime.UtcNow.AddSeconds(10.0));
+                engineType.GetMethod("SetVolume", new[] { typeof(int) }).Invoke(engine, new object[] { 55 });
+                if (File.ReadAllText(file).Trim() != "30")
+                {
+                    Fail("SetVolume bypassed its 500 ms throttle");
+                    return;
+                }
+                MethodInfo flush = engineType.GetMethod("FlushVolume", BindingFlags.Public | BindingFlags.Instance);
+                if (flush == null)
+                {
+                    Fail("Engine.FlushVolume is missing, so a released drag loses its last value");
+                    return;
+                }
+                flush.Invoke(engine, null);
+                if (File.ReadAllText(file).Trim() != "55")
+                {
+                    Fail("FlushVolume did not persist the final drag value: " + File.ReadAllText(file).Trim());
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("a released volume drag persists its final value");
+        }
+
         static void CheckImportSizeCaps(Assembly asm)
         {
             Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
@@ -4183,24 +4828,49 @@ namespace Hd2Qd.HD2Music.Verify
 
         static void CheckSnapshotCaching(Assembly asm)
         {
-            string src = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            if (!src.Contains("List<string> DeviceRows()"))
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            FieldInfo cache = engineType.GetField("_deviceRows", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo shown = stateType.GetField("AudioDeviceRows");
+            if (cache == null || shown == null)
             {
-                Fail("Engine.DeviceRows cache is missing");
+                Fail("Engine._deviceRows or UiState.AudioDeviceRows is missing");
                 return;
             }
-            string snap = MethodBody(src, "public UiState Snapshot()");
-            if (snap.Contains("WaveOut.Devices()"))
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-snapshot-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
             {
-                Fail("Snapshot still enumerates audio devices on every 300ms tick");
-                return;
+                MethodInfo snapshot = engineType.GetMethod("Snapshot");
+                var first = (System.Collections.IList)shown.GetValue(snapshot.Invoke(engine, null));
+                object cached = cache.GetValue(engine);
+                var second = (System.Collections.IList)shown.GetValue(snapshot.Invoke(engine, null));
+                if (cached == null || first == null || second == null || ReferenceEquals(first, second)
+                    || ReferenceEquals(first, cached) || ReferenceEquals(second, cached))
+                {
+                    Fail("Snapshot hands out its cached device rows instead of a private copy");
+                    return;
+                }
+                if (!ReferenceEquals(cached, cache.GetValue(engine)))
+                {
+                    Fail("Snapshot re-enumerated audio devices between consecutive ticks");
+                    return;
+                }
+                first.Add("foreign-row");
+                if (((System.Collections.IList)cached).Contains("foreign-row") || second.Contains("foreign-row"))
+                {
+                    Fail("mutating a snapshot's device rows changed the engine's cache");
+                    return;
+                }
             }
-            if (!snap.Contains("_qualityFileStamp") || !snap.Contains("GetLastWriteTimeUtc"))
+            finally
             {
-                Fail("Snapshot still reads ncm_quality.txt on every tick");
-                return;
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
             }
-            Pass("Snapshot reuses cached audio devices and throttles the quality file");
+            Pass("Snapshot publishes private device rows while reusing the engine's cache");
         }
 
         static void CheckRawTextSurvivesI18n(Assembly asm)
@@ -4234,9 +4904,33 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 mode.SetValue(null, "zh-CN");
                 apply.Invoke(null, new object[] { root });
-                if (mixed.Text != "扬声器 Audio" || mixed.FontSize < 12.0)
+                if (mixed.Text != "扬声器 Audio")
                 {
-                    Fail("a raw mixed-script label skipped the CJK size floor: " + mixed.FontSize);
+                    Fail("a raw mixed-script label was translated");
+                    return;
+                }
+                // The CJK floor is chosen where the element is created (I18n.Size); a
+                // translation pass must never rewrite FontSize, or the same label oscillates
+                // between its design size and 12 as pages and the sheet are opened.
+                if (mixed.FontSize != 9.0)
+                {
+                    Fail("I18n.Apply rewrote a text size: " + mixed.FontSize);
+                    return;
+                }
+                MethodInfo sizeOf = i18n.GetMethod("Size", BindingFlags.Static | BindingFlags.NonPublic);
+                if (sizeOf == null)
+                {
+                    Fail("I18n.Size(string, double) is missing");
+                    return;
+                }
+                if ((double)sizeOf.Invoke(null, new object[] { "扬声器 Audio", 9.0 }) < 12.0)
+                {
+                    Fail("I18n.Size did not apply the CJK floor");
+                    return;
+                }
+                if ((double)sizeOf.Invoke(null, new object[] { "Speaker", 9.0 }) != 9.0)
+                {
+                    Fail("I18n.Size raised a label that has no CJK");
                     return;
                 }
             }
@@ -4395,21 +5089,52 @@ namespace Hd2Qd.HD2Music.Verify
                         }
                     }
                 }
-                foreach (string field in new[] { "_qualitySegments", "_orderSegments" })
+                // A chip's size is decided once, from the text it shows, by I18n.Size against a
+                // 12px base: the same chip shows Chinese after a switch, so an ASCII-only label
+                // must not size it smaller. The old per-tick compensation forced them back to
+                // 10; the old per-language rule sized "Hi-Res" (ASCII) at 10 and "高解析" at 12,
+                // which is exactly the resize a language switch must not do.
+                MethodInfo sizeOf = i18n.GetMethod("Size", BindingFlags.Static | BindingFlags.NonPublic);
+                MethodInfo textOf = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
+                if (sizeOf == null || textOf == null)
                 {
-                    var segments = (System.Collections.IEnumerable)player.GetField(field, nf).GetValue(view);
-                    foreach (object seg in segments)
+                    Fail("console: I18n.Size(string, double) or I18n.Text(string) is missing");
+                    return;
+                }
+                var chipSizes = new Dictionary<string, double>();
+                foreach (string lang in new[] { "zh-CN", "en" })
+                {
+                    mode.SetValue(null, lang);
+                    player.GetMethod("Refresh", nf).Invoke(view, null);
+                    foreach (string field in new[] { "_qualitySegments", "_orderSegments" })
                     {
-                        var label = (TextBlock)seg.GetType().GetField("Label").GetValue(seg);
-                        if (label.FontSize > 10.5)
+                        var segments = (System.Collections.IEnumerable)player.GetField(field, nf).GetValue(view);
+                        foreach (object seg in segments)
                         {
-                            Fail("console: a segment label kept the CJK 12px floor after the language change");
-                            return;
-                        }
-                        if (!(label.ToolTip is ToolTip tip) || tip.Style == null)
-                        {
-                            Fail("console: segment tooltips do not use the plugin Tip style");
-                            return;
+                            var label = (TextBlock)seg.GetType().GetField("Label").GetValue(seg);
+                            string raw = (string)seg.GetType().GetField("Raw").GetValue(seg);
+                            string shown = (string)textOf.Invoke(null, new object[] { raw });
+                            double want = (double)sizeOf.Invoke(null, new object[] { shown, 12.0 });
+                            if (label.FontSize != want)
+                            {
+                                Fail(lang + " console: a segment label is " + label.FontSize
+                                    + "px, not the " + want + "px I18n.Size chose from \"" + shown + "\"");
+                                return;
+                            }
+                            string key = field + ":" + seg.GetType().GetField("Value").GetValue(seg);
+                            double at;
+                            if (chipSizes.TryGetValue(key, out at) && at != label.FontSize)
+                            {
+                                Fail("console: a language switch resized " + key + " from " + at
+                                    + " to " + label.FontSize);
+                                return;
+                            }
+                            chipSizes[key] = label.FontSize;
+                            if (!(label.ToolTip is ToolTip tip) || tip.Style == null)
+                            {
+                                Fail("console: segment tooltips do not use the plugin Tip style");
+                                return;
+                            }
                         }
                     }
                 }

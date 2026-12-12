@@ -476,31 +476,33 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private bool _lyricsEnabled = true;
 
-	private readonly HashSet<int> _shufflePlayed = new HashSet<int>();
-
-	private int? _shuffleNext;
 	private List<Track> _shufflePlan;
 	private int _shufflePlanSignature = 0;
 
 	/// <summary>The actual shuffle order, shared by playback and the upcoming list, so the
-	/// console shows the rows in the order they will play. Rebuilt whenever the queue changes.</summary>
+	/// console shows the rows in the order they will play. Rebuilt when the queue actually
+	/// changed (its revision) or when there is no plan; an empty plan is a finished round and
+	/// is read as-is, so a 300 ms snapshot never re-randomises what the listener is watching.</summary>
 	List<Track> EnsureShufflePlanLocked()
 	{
-		// Key the plan on the queue's actual membership, not on the revision counter: a benign
-		// bump must never reshuffle an order the listener is watching.
+		// The signature covers membership and the revision: re-fetching a playlist keeps the
+		// same ids but hands us new Track instances, and matching the old plan by reference
+		// then mapped to nothing (empty preview, plan never consumed).
 		int signature = 17;
 		foreach (Track track in _queueTracks)
 		{
 			signature = unchecked(signature * 31 + (track == null || track.Id == null ? 0 : track.Id.GetHashCode()));
 		}
 		signature = unchecked(signature * 31 + _queueTracks.Count);
-		if (_shufflePlan != null && _shufflePlan.Count > 0 && signature == _shufflePlanSignature)
+		signature = unchecked(signature * 31 + _queueRevision);
+		if (_shufflePlan != null && signature == _shufflePlanSignature)
 		{
 			return _shufflePlan;
 		}
 		Track current = _index >= 0 && _index < _queueTracks.Count ? _queueTracks[_index] : null;
+		string currentId = (current == null) ? null : current.Id;
 		Random random = new Random();
-		_shufflePlan = _queueTracks.Where(t => t != null && !ReferenceEquals(t, current))
+		_shufflePlan = _queueTracks.Where(t => t != null && !(currentId != null && t.Id == currentId))
 			.OrderBy(x => random.Next()).ToList();
 		_shufflePlanSignature = signature;
 		return _shufflePlan;
@@ -511,7 +513,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (_order == "shuffle" && _shufflePlan != null
 			&& index >= 0 && index < _queueTracks.Count)
 		{
-			_shufflePlan.RemoveAll(t => ReferenceEquals(t, _queueTracks[index]));
+			string id = _queueTracks[index] == null ? null : _queueTracks[index].Id;
+			if (id != null)
+			{
+				// match by id: the plan may hold instances from an earlier queue load
+				_shufflePlan.RemoveAll(t => t != null && t.Id == id);
+			}
 		}
 	}
 
@@ -526,11 +533,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			return rows;
 		}
+		// One pass builds the id -> index map; IndexOf per plan row was O(n²) and missed
+		// instances from a previous load of the same playlist.
+		var byId = new Dictionary<string, int>(StringComparer.Ordinal);
+		for (int i = 0; i < _queueTracks.Count; i++)
+		{
+			Track track = _queueTracks[i];
+			if (track != null && track.Id != null && !byId.ContainsKey(track.Id))
+			{
+				byId[track.Id] = i;
+			}
+		}
 		var seen = new HashSet<int>();
 		foreach (Track track in EnsureShufflePlanLocked())
 		{
-			int at = _queueTracks.IndexOf(track);
-			if (at >= 0 && at != _index && seen.Add(at))
+			int at;
+			if (track != null && track.Id != null && byId.TryGetValue(track.Id, out at)
+				&& at != _index && seen.Add(at))
 			{
 				rows.Add(at);
 			}
@@ -4317,6 +4336,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (!_lockedOut)
 		{
 			WriteSetting("ncm_quality.txt", _quality);
+			// Remember our own write: leaving the stamp at MinValue made the first Snapshot
+			// with the game present read the file we just wrote and treat it as an external
+			// change, which could undo the pick we had just loaded.
+			try
+			{
+				_qualityFileStamp = File.GetLastWriteTimeUtc(Path.Combine(Root, "ncm_quality.txt"));
+			}
+			catch
+			{
+			}
 		}
 		_order = ReadSetting("ncm_order.txt", "order");
 		if (!Orders.Contains(_order))
@@ -6464,7 +6493,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_currentList = "私人 FM";
 					_trackFirst = 1;
 					_priorityNext = null;
-					_shuffleNext = null;
 				}
 			}
 			Util.Log("fm refill got " + (fresh == null ? 0 : fresh.Count) + " tracks");
@@ -6520,9 +6548,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return;
 			}
 			track = _queueTracks[index];
-			token = Player.GameWatch.Token;
 			RecordPosition(index);
 			_index = index;
+			// a manual start (Next, a row click, F7) must consume the shuffle plan too; only
+			// the seamless prefetch used to, so every Next picked the same plan head again.
+			NoteTrackStartedLocked(_index);
+			token = Player.GameWatch.Token;
 			_state = "loading";
 			_notice = "正在加载音源…";
 			_blocked = null;
@@ -6679,19 +6710,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.AddRange(rows);
 			int moved;
 			_index = remap.TryGetValue(_index, out moved) ? moved : -1;
-			List<int> played = new List<int>();
-			foreach (int old in _shufflePlayed)
-			{
-				if (remap.TryGetValue(old, out moved))
-				{
-					played.Add(moved);
-				}
-			}
-			_shufflePlayed.Clear();
-			foreach (int at in played)
-			{
-				_shufflePlayed.Add(at);
-			}
 			List<int> history = new List<int>();
 			foreach (int old in _shuffleHistory)
 			{
@@ -6702,7 +6720,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			_shuffleHistory.Clear();
 			_shuffleHistory.AddRange(history);
-			_shuffleNext = (_shuffleNext.HasValue && remap.TryGetValue(_shuffleNext.Value, out moved)) ? moved : (int?)null;
 			int priority = remap.TryGetValue(index, out moved) ? moved : -1;
 			_priorityNext = (operation == "next" && priority >= 0) ? priority
 				: ((_priorityNext.HasValue && remap.TryGetValue(_priorityNext.Value, out moved)) ? moved : (int?)null);
@@ -6761,8 +6778,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_currentListId = "search";
 			_currentList = "搜索结果";
 			_trackFirst = 1;
-			_shufflePlayed.Clear();
-			_shuffleNext = null;
 			_shuffleHistory.Clear();
 			_priorityNext = 0;
 			_queueRevision++;
@@ -6975,12 +6990,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void RecordPosition(int index)
 	{
-		_shuffleNext = null;
 		if (_priorityNext.HasValue && index == _priorityNext.Value)
 		{
 			_priorityNext = null;
 		}
-		_shufflePlayed.Add(index);
 		if (_shuffleHistory.Count == 0 || _shuffleHistory[_shuffleHistory.Count - 1] != index)
 		{
 			_shuffleHistory.Add(index);
@@ -7029,17 +7042,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				return _queueTracks.Count;
 			}
-			if (_shuffleNext.HasValue && !IsBlocked(_shuffleNext.Value))
+			// One pass builds the id -> index map: re-fetching a playlist keeps the ids but
+			// hands back new Track instances, so IndexOf(next) matched nothing and the plan
+			// could never advance. Same map as UpcomingLocked.
+			var byId = new Dictionary<string, int>(StringComparer.Ordinal);
+			for (int i = 0; i < _queueTracks.Count; i++)
 			{
-				return _shuffleNext.Value;
+				Track track = _queueTracks[i];
+				if (track != null && track.Id != null && !byId.ContainsKey(track.Id))
+				{
+					byId[track.Id] = i;
+				}
 			}
 			for (int pass = 0; pass < 2; pass++)
 			{
 				List<Track> plan = EnsureShufflePlanLocked();
 				foreach (Track next in plan)
 				{
-					int at = _queueTracks.IndexOf(next);
-					if (at >= 0 && at != _index && !IsBlocked(at))
+					int at;
+					if (next != null && next.Id != null && byId.TryGetValue(next.Id, out at)
+						&& at != _index && !IsBlocked(at))
 					{
 						return at;
 					}
@@ -7378,6 +7400,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Write the current volume now. SetVolume throttles its file write so a drag
+	/// does not rewrite ncm_volume.txt on every pixel; the last value of a drag lands between
+	/// two windows, so the slider's mouse-up and mute call this once to persist it.</summary>
+	public void FlushVolume()
+	{
+		if (_lockedOut || Player == null)
+		{
+			return;
+		}
+		WriteSetting("ncm_volume.txt", Player.Volume.ToString(CultureInfo.InvariantCulture));
+		_volumeSavedAt = DateTime.UtcNow.AddMilliseconds(500);
+	}
+
 	public void SetQuality(string quality)
 	{
 		if (_lockedOut)
@@ -7417,8 +7452,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			_order = order;
 			_shufflePlan = null;
-			_shufflePlayed.Clear();
-			_shuffleNext = null;
 			_shuffleHistory.Clear();
 			if (_index >= 0)
 			{

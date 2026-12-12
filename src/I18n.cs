@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -80,11 +79,12 @@ namespace Hd2Qd.HD2Music
             }
         }
 
-        /// <summary>The Latin UI font renders CJK small. Give translated text a readable floor;
-        /// the operation is idempotent so a 300 ms refresh cannot keep growing the font.</summary>
+        /// <summary>The Latin UI font renders CJK small, so text containing CJK gets a readable
+        /// floor at the moment its size is chosen. Applying it here instead of inside Walk keeps
+        /// an element's size final: a translation pass or a page switch must never rewrite it.</summary>
         const double CjkMinimumFontSize = 12.0;
 
-        static bool HasCjk(string text)
+        internal static bool HasCjk(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
             foreach (char c in text)
@@ -92,14 +92,17 @@ namespace Hd2Qd.HD2Music
             return false;
         }
 
-        static void Readable(FrameworkElement element, string text)
+        /// <summary>The size a text element should be created with: the design size, raised to
+        /// the CJK floor when the text contains CJK. Callers pass either a raw key or the text
+        /// painted in the current language, so consult the Chinese dictionary as well: the size
+        /// must not depend on which language happened to be active at construction. Decided
+        /// once, never per tick.</summary>
+        internal static double Size(string text, double size)
         {
-            if (element == null || !HasCjk(text)) return;
-            PropertyInfo size = element.GetType().GetProperty("FontSize");
-            if (size == null || size.PropertyType != typeof(double)) return;
-            double current = (double)size.GetValue(element, null);
-            if (current > 0.0 && current < CjkMinimumFontSize)
-                size.SetValue(element, CjkMinimumFontSize, null);
+            if (size >= CjkMinimumFontSize) return size;
+            if (HasCjk(text)) return CjkMinimumFontSize;
+            return !string.IsNullOrEmpty(text) && HasCjk(Words.Get(Chinese, text))
+                ? CjkMinimumFontSize : size;
         }
 
         // In-place translation destroys the key: "创建房间" becomes "Create room", which no
@@ -138,9 +141,9 @@ namespace Hd2Qd.HD2Music
         static void Walk(DependencyObject node, bool inheritedRaw)
         {
             // Song titles, playlist names, chat lines and room names are data, not UI keys.
-            // A title that happens to read "播放" must survive an English pass. Raw data still
-            // gets the CJK size floor, or a mixed-script device name renders smaller than the
-            // Chinese labels around it.
+            // A title that happens to read "播放" must survive an English pass. The CJK size
+            // floor is applied where each element is created (I18n.Size), never here: mutating
+            // FontSize on a walk made the sheet and the pages oscillate between 10 and 12.
             bool raw = inheritedRaw
                 || (node is FrameworkElement marked && string.Equals(marked.Tag as string, "raw", StringComparison.Ordinal));
             if (node is TextBlock block)
@@ -153,7 +156,6 @@ namespace Hd2Qd.HD2Music
                         block.Text = next;
                     }
                 }
-                Readable(block, block.Text);
             }
             else if (node is Button button && button.Content is string buttonText)
             {
@@ -166,11 +168,6 @@ namespace Hd2Qd.HD2Music
                     {
                         button.Content = next;
                     }
-                    Readable(button, next);
-                }
-                else
-                {
-                    Readable(button, buttonText);
                 }
                 if (!raw && button.ToolTip is string tip)
                 {
@@ -191,7 +188,6 @@ namespace Hd2Qd.HD2Music
                         check.Content = next;
                     }
                 }
-                Readable(check, checkText);
             }
             else if (node is TabItem tab && tab.Header is string tabText)
             {
@@ -203,7 +199,6 @@ namespace Hd2Qd.HD2Music
                         tab.Header = next;
                     }
                 }
-                Readable(tab, tabText);
             }
             else if (node is ComboBoxItem item && item.Content is string itemText)
             {
@@ -215,7 +210,6 @@ namespace Hd2Qd.HD2Music
                         item.Content = next;
                     }
                 }
-                Readable(item, itemText);
             }
             else if (node is TextBox box && !raw)
             {

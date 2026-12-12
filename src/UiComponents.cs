@@ -294,12 +294,20 @@ namespace Hd2Qd.HD2Music
         {
             var cell = new TextBlock
             {
-                Text = I18n.Text(text),
+                // keep the raw key on the element: translating at construction with I18n.Text
+                // made the visible translation the recorded "raw", so a later switch could
+                // never find the key again. Painting the element once runs the dictionary on
+                // the literal and remembers the key.
+                // The size comes from the text that will actually be painted: "CHANNELS" is
+                // 8.5px in English, but Chinese "频道" needs the 12px CJK floor.
+                // The raw literal stays on the element so a later switch can translate it.
+                Text = text,
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 8.5,
+                FontSize = I18n.Size(I18n.Text(text), 8.5),
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            I18n.Apply(cell);
             Grid.SetColumn(cell, column);
             return cell;
         }
@@ -329,15 +337,19 @@ namespace Hd2Qd.HD2Music
                 Margin = new Thickness(0.0, 0.0, BarGap, 0.0),
                 VerticalAlignment = VerticalAlignment.Center
             });
-            line.Children.Add(new TextBlock
+            var label = new TextBlock
             {
                 Text = text,
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 9.0,
+                // as in HeaderCell: size the text the reader sees, not the English key
+                FontSize = I18n.Size(I18n.Text(text), 9.0),
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            // translate now, but keep the literal as the element's raw key for later switches
+            I18n.Apply(label);
+            line.Children.Add(label);
             return line;
         }
 
@@ -431,7 +443,7 @@ namespace Hd2Qd.HD2Music
         internal static TextBlock EmptyState(string text) => new TextBlock
         {
             Text = text,
-            FontSize = 12.0,
+            FontSize = I18n.Size(text, 12.0),
             Foreground = Theme.Muted,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -466,7 +478,7 @@ namespace Hd2Qd.HD2Music
         {
             Text = text,
             FontFamily = Theme.Font("Mono"),
-            FontSize = size,
+            FontSize = I18n.Size(text, size),
             Foreground = Theme.Ink,
             VerticalAlignment = VerticalAlignment.Center
         };

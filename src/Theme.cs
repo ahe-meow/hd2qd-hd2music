@@ -156,7 +156,7 @@ namespace Hd2Qd.HD2Music
         internal static TextBlock Words(string text, double size, Brush colour, bool bold = false) => new TextBlock
         {
             Text = text,
-            FontSize = size,
+            FontSize = I18n.Size(text, size),
             FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
             Foreground = colour,
             VerticalAlignment = VerticalAlignment.Center,

@@ -728,7 +728,9 @@ namespace Hd2Qd.HD2Music
                 _roomNickInput.Text = _engine.RoomNickname;
             }
             _roomNickHint.Text = I18n.Text("显示为：") + _engine.RoomName;
-            string signature = room.LobbyState + "|" + room.LobbyRooms.Count;
+            // the row text ("N 人", "加入") is composed from I18n.Text, so a language switch
+            // must rebuild the list; the signature alone would keep the old language
+            string signature = room.LobbyState + "|" + room.LobbyRooms.Count + "|" + I18n.CurrentLang;
             if (signature != _roomSignature)
             {
                 _roomSignature = signature;
@@ -747,7 +749,7 @@ namespace Hd2Qd.HD2Music
                 : room.LobbyState == "error"
                     ? ((room.LobbyRooms != null && room.LobbyRooms.Count > 0)
                         ? I18n.Text("大厅暂不可用，显示上次结果。") : I18n.Text("大厅读取失败，请稍后重试。"))
-                    : "还没有公开房间。也可以让好友把邀请码发给你。";
+                    : I18n.Text("还没有公开房间。也可以让好友把邀请码发给你。");
             _roomRejoin.Visibility = string.IsNullOrEmpty(room.LastInvitation)
                 ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -776,11 +778,11 @@ namespace Hd2Qd.HD2Music
                 Tag = "raw"
             });
             row.Children.Add(words);
-            TextBlock people = Mono(entry.Members + " 人", 9.0, Theme.Muted);
+            TextBlock people = Mono(entry.Members + I18n.Text(" 人"), 9.0, Theme.Muted);
             people.TextAlignment = TextAlignment.Right;
             Grid.SetColumn(people, 1);
             row.Children.Add(people);
-            TextBlock join = Mono("加入", 9.0, Theme.Muted);
+            TextBlock join = Mono(I18n.Text("加入"), 9.0, Theme.Muted);
             join.TextAlignment = TextAlignment.Right;
             Grid.SetColumn(join, 2);
             row.Children.Add(join);
@@ -793,8 +795,8 @@ namespace Hd2Qd.HD2Music
             _roomNotice.Text = room.Notice ?? "";
             _roomNotice.Visibility = string.IsNullOrEmpty(room.Notice) ? Visibility.Collapsed : Visibility.Visible;
             _roomInvite.Text = room.IsHost
-                ? (string.IsNullOrEmpty(room.Title) ? "房间未命名" : room.Title)
-                : "已加入房间";
+                ? (string.IsNullOrEmpty(room.Title) ? I18n.Text("房间未命名") : room.Title)
+                : I18n.Text("已加入房间");
             _roomCopy.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
             _hostOnly.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
             _roomSettingsCard.Visibility = room.IsHost ? Visibility.Visible : Visibility.Collapsed;
@@ -844,12 +846,12 @@ namespace Hd2Qd.HD2Music
         void RefreshRoomMembers(RoomView room)
         {
             List<RoomMember> members = room.Members ?? new List<RoomMember>();
-            string signature = room.Role + "|" + members.Count;
+            string signature = room.Role + "|" + members.Count + "|" + I18n.CurrentLang;
             foreach (RoomMember member in members)
             {
                 signature += "|" + member.Role + member.Name + (member.Self ? "1" : "0");
             }
-            _roomMemberHint.Text = members.Count == 0 ? "正在等待成员…" : "";
+            _roomMemberHint.Text = members.Count == 0 ? I18n.Text("正在等待成员…") : "";
             if (_roomMembers.Tag as string == signature)
             {
                 return;
@@ -873,8 +875,10 @@ namespace Hd2Qd.HD2Music
                 row.Children.Add(dot);
                 TextBlock name = new TextBlock
                 {
-                    Text = member.Name + (member.Self ? "（你）" : ""),
-                    FontSize = 11.5,
+                    // the row is Tag=raw (the name is data), so the "(you)" marker is resolved
+                    // here, and the language is part of the signature above
+                    Text = member.Name + (member.Self ? I18n.Text("（你）") : ""),
+                    FontSize = I18n.Size(member.Name, 11.5),
                     Foreground = member.Role == "host" ? Theme.Ink : Theme.Muted,
                     VerticalAlignment = VerticalAlignment.Center,
                     TextTrimming = TextTrimming.CharacterEllipsis,
@@ -913,7 +917,7 @@ namespace Hd2Qd.HD2Music
                 block.Children.Add(new TextBlock
                 {
                     Text = item.Title,
-                    FontSize = 11.5,
+                    FontSize = I18n.Size(item.Title, 11.5),
                     Foreground = Theme.Ink,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
@@ -921,7 +925,7 @@ namespace Hd2Qd.HD2Music
                 block.Children.Add(new TextBlock
                 {
                     Text = item.Name,
-                    FontSize = 9.5,
+                    FontSize = I18n.Size(item.Name, 9.5),
                     Foreground = Theme.Muted,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Tag = "raw"
@@ -931,6 +935,8 @@ namespace Hd2Qd.HD2Music
                 actions.Children.Add(SmallAction("队尾", delegate { _engine.RoomAct("suggest_add", nonce); }));
                 actions.Children.Add(SmallAction("下一首", delegate { _engine.RoomAct("suggest_next", nonce); }));
                 actions.Children.Add(SmallAction("拒绝", delegate { _engine.RoomAct("suggest_deny", nonce); }));
+                // their content is a key: translate now and keep the raw key for the next pass
+                I18n.Apply(actions);
                 block.Children.Add(actions);
                 _roomSuggestions.Children.Add(block);
             }
@@ -1085,7 +1091,7 @@ namespace Hd2Qd.HD2Music
                 TextBlock who = new TextBlock
                 {
                     Text = line.Name,
-                    FontSize = 10.5,
+                    FontSize = I18n.Size(line.Name, 10.5),
                     Foreground = line.Mine ? Theme.Yellow : Theme.Muted,
                     Margin = new Thickness(8.0, 0.0, 8.0, 0.0),
                     VerticalAlignment = VerticalAlignment.Top,
@@ -1097,7 +1103,7 @@ namespace Hd2Qd.HD2Music
                 TextBlock text = new TextBlock
                 {
                     Text = line.Text,
-                    FontSize = 11.5,
+                    FontSize = I18n.Size(line.Text, 11.5),
                     Foreground = Theme.Ink,
                     TextWrapping = TextWrapping.Wrap,
                     Tag = "raw"
