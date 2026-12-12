@@ -602,7 +602,7 @@ public sealed class StreamPlayer
 		}
 		_output.Enqueue(Spatial != null ? Spatial.Apply(pcm) : pcm);
 		LastPcmAt = Now();
-		int num = 8820;
+		int num = 4410;
 		for (int i = 0; i < pcm.Length; i += num)
 		{
 			int num2 = Math.Min(num, pcm.Length - i);
