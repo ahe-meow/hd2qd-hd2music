@@ -189,6 +189,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckModStopIgnored(asm);
             CheckSettingsChoicesPersist(asm);
             CheckExternalQualityGate(asm);
+            CheckSyncDoesNotWritePick(asm);
             CheckManiaInfoGuidance(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
@@ -3425,6 +3426,11 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("_audioPanel: a row button is still an icon-sized control: " + button.ActualWidth + "px");
                     return;
                 }
+                if (child is Button typed && typed.Content is TextBlock caption && caption.FontSize < 12.0)
+                {
+                    Fail("_audioPanel: the device label is below the 12px floor and would jitter: " + caption.FontSize);
+                    return;
+                }
             }
             player.GetMethod("ShowPage", nf).Invoke(view, new object[] { "mania" });
             Layout(view);
@@ -3707,11 +3713,55 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("an in-game quality change was not followed");
                     return;
                 }
-                Pass("quality follows F7 only while the game is present");
+                string pickPath = Path.Combine(root, "ncm_quality_pick.txt");
+                string pick = File.Exists(pickPath) ? File.ReadAllText(pickPath).Trim() : "";
+                if (pick == "hires")
+                {
+                    Fail("an external file change was stored as the player's pick");
+                    return;
+                }
+                Pass("quality follows F7 only while the game is present and never rewrites the pick");
             }
             finally
             {
                 probe.SetValue(null, (Func<bool>)delegate { return true; });
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void CheckSyncDoesNotWritePick(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-sync-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root, "ncm_lyrics_pick.txt"), "1");
+            File.WriteAllText(Path.Combine(root, "ncm_quality_pick.txt"), "hires");
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            object view = null;
+            try
+            {
+                engineType.GetMethod("Start", Type.EmptyTypes).Invoke(engine, null);
+                view = Activator.CreateInstance(playerType, engine);
+                object state = Activator.CreateInstance(stateType);
+                stateType.GetField("LyricsEnabled").SetValue(state, false);
+                stateType.GetField("Quality").SetValue(state, "lossless");
+                playerType.GetMethod("RefreshCore", nf).Invoke(view, new object[] { state });
+                if (File.ReadAllText(Path.Combine(root, "ncm_lyrics_pick.txt")).Trim() != "1"
+                    || File.ReadAllText(Path.Combine(root, "ncm_quality_pick.txt")).Trim() != "hires")
+                {
+                    Fail("a programmatic refresh overwrote the player's pick");
+                    return;
+                }
+                Pass("refreshing the controls never rewrites the player's picks");
+            }
+            finally
+            {
+                try { playerType.GetMethod("Stop", nf).Invoke(view, null); } catch { }
                 try { ((IDisposable)engine).Dispose(); } catch { }
                 try { Directory.Delete(root, true); } catch { }
             }

@@ -1796,8 +1796,9 @@ namespace Hd2Qd.HD2Music
                 IsChecked = initial.LyricsEnabled,
                 Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
             };
-            _lyricsTick.Checked += delegate { _engine.SetLyrics(enabled: true); };
-            _lyricsTick.Unchecked += delegate { _engine.SetLyrics(enabled: false); };
+            // Click, not Checked/Unchecked: RefreshCore syncs IsChecked from the engine, and a
+            // sync must not be mistaken for a player choice (it overwrote the pick file).
+            _lyricsTick.Click += delegate { _engine.SetLyrics(_lyricsTick.IsChecked == true); };
             body.Children.Add(SettingRow("歌词", _lyricsTick));
 
             body.Children.Add(new Border
@@ -2106,6 +2107,9 @@ namespace Hd2Qd.HD2Music
                 Content = new TextBlock
                 {
                     Text = options[chosen].Value,
+                    // A fixed 12px keeps the label from jumping between an English device name
+                    // (11px) and the CJK default (raised to 12 by the readability floor).
+                    FontSize = 12.0,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     MaxWidth = 220.0
                 },
@@ -3339,8 +3343,7 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(BuildSystemSection(initial));
             body.Children.Add(SheetSection("LYRICS"));
             _automixTick = new CheckBox { Content = "无缝顺播", Style = Theme.S("Tick"), Foreground = Theme.Ink, IsChecked = initial.Automix };
-            _automixTick.Checked += delegate { _engine.SetAutomix(enabled: true); };
-            _automixTick.Unchecked += delegate { _engine.SetAutomix(enabled: false); };
+            _automixTick.Click += delegate { _engine.SetAutomix(_automixTick.IsChecked == true); };
             body.Children.Add(SettingRow("顺播", _automixTick));
             _lyricOffsetText = new TextBlock
             {
@@ -3375,8 +3378,7 @@ namespace Hd2Qd.HD2Music
                 Foreground = Theme.Ink,
                 IsChecked = _engine.TranslationEnabled
             };
-            _translationTick.Checked += delegate { _engine.SetTranslation(true); };
-            _translationTick.Unchecked += delegate { _engine.SetTranslation(false); };
+            _translationTick.Click += delegate { _engine.SetTranslation(_translationTick.IsChecked == true); };
             body.Children.Add(SettingRow("译文", _translationTick));
 
             _languageMode = new StackPanel { Orientation = Orientation.Horizontal };

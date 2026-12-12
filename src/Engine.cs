@@ -4375,8 +4375,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						Util.Log("quality external -> " + external + " cached=" + cached);
 					}
-					// an F7 change is the player's choice too; keep it across restarts
-					WriteSetting("ncm_quality_pick.txt", external);
 				}
 			}
 		}
