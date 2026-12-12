@@ -408,6 +408,7 @@ namespace Hd2Qd.HD2Music
             _stopped = true;
             _tick.Stop();
             _spectrumTick.Stop();
+            _spectrum?.Detach();
             _engine.CancelModImport();
             if (_window != null)
             {
@@ -5134,18 +5135,56 @@ namespace Hd2Qd.HD2Music
         sealed class SpectrumBars : FrameworkElement
         {
             readonly double[] _levels = new double[16];
+            readonly double[] _shown = new double[16];
             readonly Brush _fill = Theme.Yellow;
             readonly Brush _empty = Theme.Grid;
+            bool _attached;
 
             public SpectrumBars()
             {
                 SnapsToDevicePixels = true;
                 IsHitTestVisible = false;
+                // The PCM bands arrive at 40 Hz; easing them every display frame makes the
+                // motion continuous instead of stepping. CompositionTarget fires per frame.
+                CompositionTarget.Rendering += OnFrame;
+                _attached = true;
+            }
+
+            public void Detach()
+            {
+                if (_attached)
+                {
+                    CompositionTarget.Rendering -= OnFrame;
+                    _attached = false;
+                }
+            }
+
+            void OnFrame(object sender, EventArgs e)
+            {
+                bool changed = false;
+                for (int i = 0; i < _levels.Length; i++)
+                {
+                    double target = _levels[i];
+                    double current = _shown[i];
+                    double next = current + (target - current) * (target > current ? 0.50 : 0.16);
+                    if (Math.Abs(next - target) < 0.004)
+                    {
+                        next = target;
+                    }
+                    if (Math.Abs(next - current) > 0.001)
+                    {
+                        _shown[i] = next;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                {
+                    InvalidateVisual();
+                }
             }
 
             public void SetSpectrum(string hex)
             {
-                bool changed = false;
                 for (int i = 0; i < _levels.Length; i++)
                 {
                     double value = 0.0;
@@ -5160,15 +5199,7 @@ namespace Hd2Qd.HD2Music
                             value = 0.0;
                         }
                     }
-                    if (Math.Abs(value - _levels[i]) > 0.01)
-                    {
-                        _levels[i] = value;
-                        changed = true;
-                    }
-                }
-                if (changed)
-                {
-                    InvalidateVisual();
+                    _levels[i] = value;
                 }
             }
 
@@ -5187,9 +5218,9 @@ namespace Hd2Qd.HD2Music
                 {
                     double x = i * (barWidth + gap);
                     dc.DrawRectangle(_empty, null, new Rect(x, height - 3.0, barWidth, 1.0));
-                    if (_levels[i] > 0.005)
+                    if (_shown[i] > 0.005)
                     {
-                        double barHeight = Math.Max(2.0, _levels[i] * (height - 2.0));
+                        double barHeight = Math.Max(2.0, _shown[i] * (height - 2.0));
                         dc.DrawRectangle(_fill, null, new Rect(x, height - barHeight, barWidth, barHeight));
                     }
                 }
