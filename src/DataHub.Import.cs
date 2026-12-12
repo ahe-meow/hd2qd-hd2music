@@ -52,6 +52,11 @@ sealed partial class DataHub
 
 	const string StoreName = "hd2_music_unlocks.json";
 
+	// The release ZIP is user-selected (the trust anchor), but a hostile or corrupt archive
+	// must fail like any bad import instead of filling memory or the disk.
+	const long MaxEntryBytes = 64L << 20;
+	const long MaxTotalExtractBytes = 512L << 20;
+
 	const string ProbeScript = @"
 import base64, json, os, sys
 runtime = os.environ['HD2QD_RUNTIME']
@@ -344,13 +349,22 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				List<ZipArchiveEntry> runtimeEntries = entries.FindAll(entry =>
 					Normalize(entry.FullName).StartsWith(runtimePrefix, StringComparison.OrdinalIgnoreCase));
 				int done = 0;
+				long extracted = 0L;
 				foreach (ZipArchiveEntry entry in runtimeEntries)
 				{
 					if (token.IsCancellationRequested)
 					{
 						throw new OperationCanceledException();
 					}
-					SafeExtract(entry, temporary);
+					if (entry.Length > MaxEntryBytes)
+					{
+						throw new InvalidDataException("release ZIP entry is too large");
+					}
+					extracted += SafeExtract(entry, temporary);
+					if (extracted > MaxTotalExtractBytes)
+					{
+						throw new InvalidDataException("release ZIP expands beyond the import size limit");
+					}
 					done++;
 					SetProgress("正在解压发布包…", 10 + (int)(50L * done / Math.Max(1, runtimeEntries.Count)));
 				}
@@ -454,29 +468,45 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		return (name ?? "").Replace('\\', '/');
 	}
 
-	static void SafeExtract(ZipArchiveEntry entry, string temporary)
+	static long SafeExtract(ZipArchiveEntry entry, string temporary)
 	{
 		string name = Normalize(entry.FullName);
 		if (name.Length == 0 || name.StartsWith("/", StringComparison.Ordinal)
 			|| Regex.IsMatch(name, "^[A-Za-z]:") || name.EndsWith("/", StringComparison.Ordinal))
 		{
-			return;
+			return 0L;
 		}
 		foreach (string part in name.Split('/'))
 		{
 			if (part == ".." || part == ".")
 			{
-				return;
+				return 0L;
 			}
 		}
 		string root = Path.GetFullPath(temporary) + Path.DirectorySeparatorChar;
 		string target = Path.GetFullPath(Path.Combine(temporary, name.Replace('/', Path.DirectorySeparatorChar)));
 		if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
 		{
-			return;
+			return 0L;
 		}
 		Directory.CreateDirectory(Path.GetDirectoryName(target));
-		entry.ExtractToFile(target, true);
+		long written = 0L;
+		using (Stream input = entry.Open())
+		using (FileStream output = File.Create(target))
+		{
+			byte[] buffer = new byte[81920];
+			int read;
+			while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+			{
+				written += read;
+				if (written > MaxEntryBytes)
+				{
+					throw new InvalidDataException("release ZIP entry expands beyond the import size limit");
+				}
+				output.Write(buffer, 0, read);
+			}
+		}
+		return written;
 	}
 
 	static string ReadEntry(List<ZipArchiveEntry> entries, string suffix)
@@ -582,7 +612,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 							{
 								continue;
 							}
-							byte[] candidate = ReadAll(entry.Open());
+							byte[] candidate = ReadAll(entry.Open(), MaxPayload);
 							if (candidate.Length == row.Size && string.Equals(Hash(candidate), row.Digest, StringComparison.OrdinalIgnoreCase))
 							{
 								return candidate;
@@ -618,11 +648,20 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		return null;
 	}
 
-	static byte[] ReadAll(Stream stream)
+	internal static byte[] ReadAll(Stream stream, int limit)
 	{
 		using (MemoryStream buffer = new MemoryStream())
 		{
-			stream.CopyTo(buffer);
+			byte[] chunk = new byte[8192];
+			int read;
+			while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+			{
+				if (buffer.Length + read > limit)
+				{
+					throw new InvalidDataException("release ZIP entry exceeds the import size limit");
+				}
+				buffer.Write(chunk, 0, read);
+			}
 			return buffer.ToArray();
 		}
 	}

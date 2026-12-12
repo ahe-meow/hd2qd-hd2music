@@ -173,6 +173,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckTransportTooltips(asm);
             CheckRawTextSurvivesI18n(asm);
             CheckSnapshotCaching(asm);
+            CheckImportSizeCaps(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3288,6 +3289,33 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckImportSizeCaps(Assembly asm)
+        {
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            MethodInfo readAll = hub.GetMethod("ReadAll", BindingFlags.Static | BindingFlags.NonPublic);
+            if (readAll == null || readAll.GetParameters().Length != 2)
+            {
+                Fail("DataHub.ReadAll(Stream,int) is missing");
+                return;
+            }
+            try
+            {
+                readAll.Invoke(null, new object[] { new MemoryStream(new byte[3 * 1024 * 1024]), 2 * 1024 * 1024 });
+                Fail("a 3MB entry was accepted under a 2MB cap");
+                return;
+            }
+            catch (TargetInvocationException e) when (e.InnerException is InvalidDataException)
+            {
+            }
+            byte[] ok = (byte[])readAll.Invoke(null, new object[] { new MemoryStream(new byte[1024]), 4096 });
+            if (ok.Length != 1024)
+            {
+                Fail("a small entry was truncated");
+                return;
+            }
+            Pass("import reads are size-capped");
         }
 
         static void CheckSnapshotCaching(Assembly asm)
