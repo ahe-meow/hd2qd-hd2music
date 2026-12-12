@@ -480,13 +480,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private int? _shuffleNext;
 	private List<Track> _shufflePlan;
-	private int _shufflePlanRevision = -1;
+	private int _shufflePlanSignature = 0;
 
 	/// <summary>The actual shuffle order, shared by playback and the upcoming list, so the
 	/// console shows the rows in the order they will play. Rebuilt whenever the queue changes.</summary>
 	List<Track> EnsureShufflePlanLocked()
 	{
-		if (_shufflePlan != null && _shufflePlanRevision == _queueRevision)
+		// Key the plan on the queue's actual membership, not on the revision counter: a benign
+		// bump must never reshuffle an order the listener is watching.
+		int signature = 17;
+		foreach (Track track in _queueTracks)
+		{
+			signature = unchecked(signature * 31 + (track == null || track.Id == null ? 0 : track.Id.GetHashCode()));
+		}
+		signature = unchecked(signature * 31 + _queueTracks.Count);
+		if (_shufflePlan != null && signature == _shufflePlanSignature)
 		{
 			return _shufflePlan;
 		}
@@ -494,7 +502,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		Random random = new Random();
 		_shufflePlan = _queueTracks.Where(t => t != null && !ReferenceEquals(t, current))
 			.OrderBy(x => random.Next()).ToList();
-		_shufflePlanRevision = _queueRevision;
+		_shufflePlanSignature = signature;
 		return _shufflePlan;
 	}
 
@@ -7028,7 +7036,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				// one full shuffled round is used up: start another
 				_shufflePlan = null;
-				_shufflePlanRevision = -1;
 			}
 			return _queueTracks.Count;
 		}
@@ -7399,7 +7406,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			_order = order;
 			_shufflePlan = null;
-			_shufflePlanRevision = -1;
 			_shufflePlayed.Clear();
 			_shuffleNext = null;
 			_shuffleHistory.Clear();

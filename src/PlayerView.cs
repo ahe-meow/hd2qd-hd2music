@@ -875,7 +875,9 @@ namespace Hd2Qd.HD2Music
             StackPanel info = new StackPanel
             {
                 VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0.0, 16.0, 8.0, 0.0)
+                Width = 302.0,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0.0, 16.0, 0.0, 0.0)
             };
             info.Children.Add(SectionLabel("NOW PLAYING"));
             _title = new TextBlock
@@ -943,7 +945,12 @@ namespace Hd2Qd.HD2Music
             main.Children.Add(sheet);
             hero.Children.Add(main);
 
-            Grid spectrumRow = new Grid { Margin = new Thickness(0.0, 6.0, 0.0, 0.0) };
+            Grid spectrumRow = new Grid
+            {
+                Width = 302.0,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0.0, 6.0, 0.0, 0.0)
+            };
             spectrumRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80.0) });
             spectrumRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             spectrumRow.Children.Add(new TextBlock

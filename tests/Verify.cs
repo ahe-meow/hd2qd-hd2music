@@ -3450,9 +3450,9 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             var spectrum = (FrameworkElement)player.GetField("_spectrum", nf).GetValue(view);
-            if (spectrum.ActualWidth <= 0.0 || spectrum.ActualHeight <= 0.0)
+            if (spectrum.ActualWidth <= 0.0 || spectrum.ActualHeight <= 0.0 || Math.Abs(spectrum.Width - 302.0) > 0.5)
             {
-                Fail("the spectrum control has zero size and can never draw");
+                Fail("the spectrum control is not drawn on the 302px left edge");
                 return;
             }
             player.GetMethod("ShowPage", nf).Invoke(view, new object[] { "mania" });
@@ -3814,13 +3814,22 @@ namespace Hd2Qd.HD2Music.Verify
                 engineType.GetField("_index", nf).SetValue(engine, 0);
                 engineType.GetField("_order", nf).SetValue(engine, "shuffle");
                 engineType.GetField("_shufflePlan", nf).SetValue(engine, null);
-                engineType.GetField("_shufflePlanRevision", nf).SetValue(engine, -1);
+                engineType.GetField("_shufflePlanSignature", nf).SetValue(engine, 0);
                 engineType.GetField("_shuffleNext", nf).SetValue(engine, null);
                 object snap = engineType.GetMethod("Snapshot").Invoke(engine, null);
                 var upcoming = (System.Collections.Generic.List<int>)stateType.GetField("Upcoming").GetValue(snap);
                 if (upcoming.Count != 4)
                 {
                     Fail("shuffle upcoming list does not carry every remaining track: " + upcoming.Count);
+                    return;
+                }
+                int revision = (int)engineType.GetField("_queueRevision", nf).GetValue(engine);
+                engineType.GetField("_queueRevision", nf).SetValue(engine, revision + 1);
+                object again = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                var upcomingAgain = (System.Collections.Generic.List<int>)stateType.GetField("Upcoming").GetValue(again);
+                if (string.Join(",", upcomingAgain) != string.Join(",", upcoming))
+                {
+                    Fail("a benign revision bump reshuffled the upcoming list");
                     return;
                 }
                 MethodInfo next = engineType.GetMethod("NextPosition", nf);
