@@ -4506,6 +4506,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				Lists = new List<Playlist>(_lists),
 				Recommended = new List<Playlist>(_recommended),
 				Queue = new List<Track>(_queueTracks),
+				Upcoming = UpcomingLocked(),
 				SearchResults = new List<Track>(_searchResults),
 				Radios = new List<RadioChannel>(_radios),
 				PodcastTracks = new List<Track>(_podcastTracks),

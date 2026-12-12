@@ -3816,8 +3816,8 @@ namespace Hd2Qd.HD2Music.Verify
                 engineType.GetField("_shufflePlan", nf).SetValue(engine, null);
                 engineType.GetField("_shufflePlanRevision", nf).SetValue(engine, -1);
                 engineType.GetField("_shuffleNext", nf).SetValue(engine, null);
-                var upcoming = (System.Collections.Generic.List<int>)engineType
-                    .GetMethod("UpcomingLocked", nf).Invoke(engine, null);
+                object snap = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                var upcoming = (System.Collections.Generic.List<int>)stateType.GetField("Upcoming").GetValue(snap);
                 if (upcoming.Count != 4)
                 {
                     Fail("shuffle upcoming list does not carry every remaining track: " + upcoming.Count);

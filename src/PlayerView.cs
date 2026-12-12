@@ -368,7 +368,7 @@ namespace Hd2Qd.HD2Music
             // keeps the dock alive while the host is pumping its own work.
             _tick = new DispatcherTimer(TimeSpan.FromMilliseconds(300.0), DispatcherPriority.Normal,
                 delegate { Refresh(); }, Dispatcher);
-            _spectrumTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80.0) };
+            _spectrumTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33.0) };
             _spectrumTick.Tick += delegate { PumpSpectrum(); };
             // The manager hosts this view as a tab and may never raise Loaded. Waiting for
             // that event froze every dynamic label (quality, timer, room state) at the
@@ -848,6 +848,7 @@ namespace Hd2Qd.HD2Music
             Grid left = new Grid();
             left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             Grid coverHost = new Grid { Background = Theme.Ground900, ClipToBounds = true };
             coverHost.Children.Add(new TextBlock
@@ -953,11 +954,11 @@ namespace Hd2Qd.HD2Music
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            _spectrum = new SpectrumBars { Height = 20.0, MaxWidth = 520.0, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
+            _spectrum = new SpectrumBars { Height = 20.0, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(_spectrum, 1);
             spectrumRow.Children.Add(_spectrum);
-            Grid.SetRow(spectrumRow, 1);
-            hero.Children.Add(spectrumRow);
+            Grid.SetRow(spectrumRow, 2);
+            left.Children.Add(spectrumRow);
 
             return hero;
         }
@@ -1738,7 +1739,7 @@ namespace Hd2Qd.HD2Music
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0.0),
                 ItemContainerStyle = Theme.S("Row"),
-                Margin = new Thickness(2.0, 4.0, 2.0, 4.0)
+                Margin = new Thickness(0.0, 4.0, 0.0, 0.0)
             };
             ScrollViewer.SetVerticalScrollBarVisibility(_peek, ScrollBarVisibility.Auto);
             ScrollViewer.SetHorizontalScrollBarVisibility(_peek, ScrollBarVisibility.Disabled);
