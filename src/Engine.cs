@@ -4245,10 +4245,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void LoadSettings()
 	{
-		_quality = ReadSetting("ncm_quality.txt", "standard");
+		// The game/helper may reset the shared file at launch; the plugin's own pick file is
+		// written by every user choice (including while locked out) and wins at startup.
+		_quality = ReadSetting("ncm_quality_pick.txt", null);
+		if (!Qualities.Contains(_quality))
+		{
+			_quality = ReadSetting("ncm_quality.txt", "standard");
+		}
 		if (!Qualities.Contains(_quality))
 		{
 			_quality = "standard";
+		}
+		if (!_lockedOut)
+		{
+			WriteSetting("ncm_quality.txt", _quality);
 		}
 		_order = ReadSetting("ncm_order.txt", "order");
 		if (!Orders.Contains(_order))
@@ -4256,7 +4266,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_order = "order";
 		}
 		_automix = ReadSetting("ncm_automix.txt", "1") != "0";
-		_lyricsEnabled = ReadSetting("ncm_lyrics_enabled.txt", "1") != "0";
+		string lyricsPick = ReadSetting("ncm_lyrics_pick.txt", null);
+		_lyricsEnabled = lyricsPick == "1"
+			|| (lyricsPick != "0" && ReadSetting("ncm_lyrics_enabled.txt", "1") != "0");
+		if (!_lockedOut)
+		{
+			WriteSetting("ncm_lyrics_enabled.txt", _lyricsEnabled ? "1" : "0");
+		}
 		// the helper owns the state file when it holds the lock; never follow from here
 		_smtcFollow = !_lockedOut && ReadSetting("ncm_plugin_smtc.txt", "0") == "1";
 		int savedVolume = 65;
@@ -4299,6 +4315,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	List<string> _deviceRows;
 	DateTime _qualityFileStamp;
 
+	/// <summary>Verify seam: true means "the game is present, so an external ncm_quality.txt
+	/// change is a player action". Production answers from the game pid.</summary>
+	internal static Func<bool> SettingsGameProbe;
+
+	bool ExternalSettingsAllowed()
+	{
+		Func<bool> probe = SettingsGameProbe;
+		if (probe != null)
+		{
+			return probe();
+		}
+		return Player != null && Player.GameWatch.Pid > 0;
+	}
+
 	/// <summary>Audio devices change when the player plugs something in, not every 300 ms.
 	/// The status bar asks on each tick, so the WinMM enumeration is cached for five seconds.</summary>
 	List<string> DeviceRows()
@@ -4317,7 +4347,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// playback the cached _quality is otherwise only set by our own SetQuality, so the
 		// dock label goes stale. The file is read only when its timestamp moves: a stat per
 		// tick is cheap, a read per tick is not.
-		if (!_lockedOut)
+		if (!_lockedOut && ExternalSettingsAllowed())
 		{
 			string qualityPath = Path.Combine(Root, "ncm_quality.txt");
 			DateTime stamp;
@@ -4345,6 +4375,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						Util.Log("quality external -> " + external + " cached=" + cached);
 					}
+					// an F7 change is the player's choice too; keep it across restarts
+					WriteSetting("ncm_quality_pick.txt", external);
 				}
 			}
 		}
@@ -7304,6 +7336,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			if (Qualities.Contains(quality))
 			{
+				// persist the player's own pick even while the helper owns playback
+				WriteSetting("ncm_quality_pick.txt", quality);
 				SendCommand("quality " + quality);
 			}
 			return;
@@ -7315,10 +7349,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				_quality = quality;
 			}
+			WriteSetting("ncm_quality_pick.txt", quality);
 			WriteSetting("ncm_quality.txt", quality);
 		}
 	}
-
 	public void SetOrder(string order)
 	{
 		if (!Orders.Contains(order))
@@ -7513,6 +7547,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		if (_lockedOut)
 		{
+			WriteSetting("ncm_lyrics_pick.txt", enabled ? "1" : "0");
 			SendCommand("lyrics " + (enabled ? "1" : "0"));
 			return;
 		}
@@ -7522,6 +7557,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_lyricsRows.Clear();
 			_lyricsSong = "";
 		}
+		WriteSetting("ncm_lyrics_pick.txt", enabled ? "1" : "0");
 		WriteSetting("ncm_lyrics_enabled.txt", enabled ? "1" : "0");
 		if (enabled && _index >= 0 && _index < _queueTracks.Count && (_state == "playing" || _state == "paused"))
 		{
@@ -7532,7 +7568,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			});
 		}
 	}
-
 	private void Recover()
 	{
 		int index;

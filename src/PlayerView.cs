@@ -1800,20 +1800,18 @@ namespace Hd2Qd.HD2Music
             _lyricsTick.Unchecked += delegate { _engine.SetLyrics(enabled: false); };
             body.Children.Add(SettingRow("歌词", _lyricsTick));
 
+            body.Children.Add(new Border
+            {
+                Height = 1.0,
+                Background = Theme.Grid,
+                Margin = new Thickness(0.0, 10.0, 0.0, 10.0)
+            });
             StackPanel audioHeader = SectionLabel("音频输出");
-            audioHeader.Margin = new Thickness(0.0, 14.0, 0.0, 6.0);
+            audioHeader.Margin = new Thickness(0.0, 0.0, 0.0, 6.0);
             body.Children.Add(audioHeader);
             _audioPanel = new StackPanel();
             body.Children.Add(_audioPanel);
 
-            Button diagnostics = GhostButton("导出诊断", delegate { _engine.ExportDiagnostics(); });
-            diagnostics.Height = 28.0;
-            diagnostics.MinHeight = 28.0;
-            diagnostics.FontSize = 11.0;
-            diagnostics.Padding = new Thickness(0.0);
-            diagnostics.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
-            diagnostics.ToolTip = "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件";
-            body.Children.Add(diagnostics);
             return body;
         }
 

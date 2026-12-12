@@ -187,6 +187,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckHistoryQueueRule(asm);
             CheckRecentLimitAndRemove(asm);
             CheckModStopIgnored(asm);
+            CheckSettingsChoicesPersist(asm);
+            CheckExternalQualityGate(asm);
             CheckManiaInfoGuidance(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
@@ -3169,7 +3171,13 @@ namespace Hd2Qd.HD2Music.Verify
 
         static object engineOf(Assembly asm)
         {
-            return Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.Engine"), Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
+            Type type = asm.GetType("Hd2Qd.HD2Music.Engine");
+            var probe = type.GetField("SettingsGameProbe", BindingFlags.Static | BindingFlags.NonPublic);
+            if (probe != null && probe.GetValue(null) == null)
+            {
+                probe.SetValue(null, (Func<bool>)delegate { return true; });
+            }
+            return Activator.CreateInstance(type, Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
         }
 
         /// <summary>The sheet is rebuilt when a new song's lyrics arrive, and the scroll has to
@@ -3614,6 +3622,97 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void CheckSettingsChoicesPersist(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-pick-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            // the game reset the shared files; the plugin's own picks must win at startup
+            File.WriteAllText(Path.Combine(root, "ncm_quality.txt"), "lossless");
+            File.WriteAllText(Path.Combine(root, "ncm_lyrics_enabled.txt"), "0");
+            File.WriteAllText(Path.Combine(root, "ncm_quality_pick.txt"), "hires");
+            File.WriteAllText(Path.Combine(root, "ncm_lyrics_pick.txt"), "1");
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                engineType.GetMethod("Start", Type.EmptyTypes).Invoke(engine, null);
+                object snap = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                string quality = (string)stateType.GetField("Quality").GetValue(snap);
+                bool lyrics = (bool)stateType.GetField("LyricsEnabled").GetValue(snap);
+                if (quality != "hires" || !lyrics)
+                {
+                    Fail("startup ignored the player's own picks: " + quality + "/" + lyrics);
+                    return;
+                }
+                if (File.ReadAllText(Path.Combine(root, "ncm_quality.txt")).Trim() != "hires")
+                {
+                    Fail("startup did not restore the shared quality file");
+                    return;
+                }
+                ((IDisposable)engine).Dispose();
+                engine = null;
+                object second = engineOf(asm);
+                engineType.GetField("Root").SetValue(second, root);
+                engineType.GetMethod("SetLyrics", new[] { typeof(bool) }).Invoke(second, new object[] { false });
+                if (File.ReadAllText(Path.Combine(root, "ncm_lyrics_pick.txt")).Trim() != "0")
+                {
+                    Fail("a lyrics choice was not written to the pick file");
+                }
+                ((IDisposable)second).Dispose();
+                Pass("the player's quality and lyrics picks survive a reset of the shared files");
+            }
+            finally
+            {
+                try { if (engine != null) ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void CheckExternalQualityGate(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            var probe = engineType.GetField("SettingsGameProbe", BindingFlags.Static | BindingFlags.NonPublic);
+            if (probe == null)
+            {
+                Fail("Engine.SettingsGameProbe is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-gate-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root, "ncm_quality.txt"), "standard");
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                probe.SetValue(null, (Func<bool>)delegate { return false; });
+                engineType.GetMethod("Start", Type.EmptyTypes).Invoke(engine, null);
+                File.WriteAllText(Path.Combine(root, "ncm_quality.txt"), "hires");
+                object snap = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                if ((string)stateType.GetField("Quality").GetValue(snap) != "standard")
+                {
+                    Fail("a quality change with no game running overrode the player's pick");
+                    return;
+                }
+                probe.SetValue(null, (Func<bool>)delegate { return true; });
+                snap = engineType.GetMethod("Snapshot").Invoke(engine, null);
+                if ((string)stateType.GetField("Quality").GetValue(snap) != "hires")
+                {
+                    Fail("an in-game quality change was not followed");
+                    return;
+                }
+                Pass("quality follows F7 only while the game is present");
+            }
+            finally
+            {
+                probe.SetValue(null, (Func<bool>)delegate { return true; });
+                try { ((IDisposable)engine).Dispose(); } catch { }
                 try { Directory.Delete(root, true); } catch { }
             }
         }
