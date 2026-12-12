@@ -3847,11 +3847,15 @@ namespace Hd2Qd.HD2Music.Verify
                         Fail("upcoming row " + expected + " played as " + got);
                         return;
                     }
-                    // mimic the real transition: the started row leaves the plan
-                    var plan = (System.Collections.IList)engineType.GetField("_shufflePlan", nf).GetValue(engine);
-                    plan?.Remove(queue[got]);
+                    // the real transition marks the row as started (auto or manual)
+                    engineType.GetMethod("NoteTrackStartedLocked", nf).Invoke(engine, new object[] { got });
                     engineType.GetField("_index", nf).SetValue(engine, got);
                     got = (int)next.Invoke(engine, new object[] { true, false });
+                }
+                if (!File.ReadAllText(SourceOf("src", "Engine.cs")).Contains("NoteTrackStartedLocked(_index);"))
+                {
+                    Fail("the prefetch transition does not consume the shuffle plan");
+                    return;
                 }
                 Pass("the shuffle preview order is the playback order");
             }

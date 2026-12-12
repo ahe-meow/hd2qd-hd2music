@@ -506,6 +506,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return _shufflePlan;
 	}
 
+	void NoteTrackStartedLocked(int index)
+	{
+		if (_order == "shuffle" && _shufflePlan != null
+			&& index >= 0 && index < _queueTracks.Count)
+		{
+			_shufflePlan.RemoveAll(t => ReferenceEquals(t, _queueTracks[index]));
+		}
+	}
+
 	List<int> UpcomingLocked()
 	{
 		var rows = new List<int>();
@@ -6213,6 +6222,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					RecordPosition(mixMarker.Index);
 					_index = mixMarker.Index;
+					// a seamless prefetch transition never goes through StartPlayAt; it must
+					// consume the shuffle plan too, or the preview loops over the first rows.
+					NoteTrackStartedLocked(_index);
 					_trackFirst = Math.Max(1, Math.Min(_index + 1, Math.Max(1, _queueTracks.Count - 4)));
 					_seekSerial++;
 					_resumePosition = null;
