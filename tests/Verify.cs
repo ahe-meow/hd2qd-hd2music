@@ -176,6 +176,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckImportSizeCaps(asm);
             CheckVolumePersistence(asm);
             CheckLoginWindowScroll(asm);
+            CheckRecentLanguageRefresh(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3293,6 +3294,38 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
         }
 
+        static void CheckRecentLanguageRefresh(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            Layout(view);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            var refresh = player.GetMethod("Refresh", nf);
+            var button = (Button)player.GetField("_continueButton", nf)?.GetValue(view);
+            if (button == null)
+            {
+                Fail("_continueButton is missing");
+                return;
+            }
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "en");
+                refresh.Invoke(view, null);
+                mode.SetValue(null, "zh-CN");
+                refresh.Invoke(view, null);
+                if (!Same(button.Content as string, "继续上次播放"))
+                {
+                    Fail("the recent card stayed in the previous language: " + button.Content);
+                    return;
+                }
+            }
+            finally { mode.SetValue(null, saved); }
+            Pass("the recent card repaints after a language switch");
+        }
+
         static void CheckLoginWindowScroll(Assembly asm)
         {
             Type login = asm.GetType("Hd2Qd.HD2Music.LoginWindow", true);
@@ -3521,7 +3554,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("FocusRing style is missing");
                 return;
             }
-            foreach (string key in new[] { "Primary", "Chip", "Tick", "Range" })
+            foreach (string key in new[] { "Ghost", "Primary", "Chip", "Tick", "Range" })
             {
                 int at = xaml.IndexOf("x:Key=\"" + key + "\"", StringComparison.Ordinal);
                 int end = at < 0 ? -1 : xaml.IndexOf("</Style>", at, StringComparison.Ordinal);
@@ -3586,6 +3619,24 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     Fail("console: the system rail is not a scrollable ScrollViewer");
                     return;
+                }
+                foreach (string field in new[] { "_qualitySegments", "_orderSegments" })
+                {
+                    var segments = (System.Collections.IEnumerable)player.GetField(field, nf).GetValue(view);
+                    foreach (object seg in segments)
+                    {
+                        var label = (TextBlock)seg.GetType().GetField("Label").GetValue(seg);
+                        if (label.FontSize > 9.5)
+                        {
+                            Fail("console: a segment label kept the CJK 12px floor after the language change");
+                            return;
+                        }
+                        if (!(label.ToolTip is ToolTip tip) || tip.Style == null)
+                        {
+                            Fail("console: segment tooltips do not use the plugin Tip style");
+                            return;
+                        }
+                    }
                 }
                 Pass("console: segment chips fit the system card and the system rail scrolls");
             }

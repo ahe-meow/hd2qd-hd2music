@@ -1872,7 +1872,8 @@ namespace Hd2Qd.HD2Music
 
         void RefreshRecent(UiState state)
         {
-            string signature = state.ResumeTitle + "|" + state.PlaybackFault + "|" + string.Join("|", state.RecentRows);
+            string signature = state.ResumeTitle + "|" + state.PlaybackFault + "|" + string.Join("|", state.RecentRows)
+                + "|" + I18n.CurrentLang;
             if (signature == _recentSignature)
             {
                 return;
@@ -3322,7 +3323,7 @@ namespace Hd2Qd.HD2Music
                     Text = raw,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     TextAlignment = TextAlignment.Center,
-                    ToolTip = raw,
+                    ToolTip = new ToolTip { Style = Theme.TipStyle, Content = raw },
                     FontSize = compact ? 9.0 : 10.5
                 };
                 Button button = new Button
@@ -3377,7 +3378,10 @@ namespace Hd2Qd.HD2Music
                 if (segment.Label != null)
                 {
                     segment.Label.Text = I18n.Text(segment.Raw);
-                    segment.Label.ToolTip = segment.Label.Text;
+                    if (segment.Label.ToolTip is ToolTip tip)
+                    {
+                        tip.Content = segment.Label.Text;
+                    }
                 }
                 if (segment.Value == value)
                 {
@@ -3522,6 +3526,11 @@ namespace Hd2Qd.HD2Music
                 }
                 _statusNotice.FontSize = 12.0;
                 _statusNotice.FontWeight = FontWeights.SemiBold;
+                // Readable raises CJK chip labels to 12px; the compact rows are measured for 9,
+                // so they go back down after the pass or an English session would render them
+                // smaller than the rest of the card.
+                foreach (Segment segment in _qualitySegments) segment.Label.FontSize = 9.0;
+                foreach (Segment segment in _orderSegments) segment.Label.FontSize = 9.0;
                 _appliedLang = I18n.CurrentLang;
                 // I18n.Apply walks every Button.Content, including the quality label. Paint it
                 // one last time so no later pass can leave the old level on screen.
