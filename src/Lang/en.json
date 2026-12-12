@@ -598,6 +598,8 @@
   "SMTC": "SMTC",
   "无法读取 SMTC 会话": "Cannot read the SMTC session",
   "SMTC 模式 · 跟随外部播放器": "SMTC mode · following an external player",
+  "退出 SMTC": "Exit SMTC",
+  "退出 SMTC · 外部播放器继续播放": "Exit SMTC · external player keeps playing",
   "播放控制作用于外部播放器；游戏内显示歌曲、歌词与封面": "Playback controls act on the external player; the game shows the song, lyrics and cover",
   "跟随中": "Following",
   "来源": "Source",

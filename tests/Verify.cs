@@ -1716,6 +1716,42 @@ namespace Hd2Qd.HD2Music.Verify
             var progress = (Slider)progressField.GetValue(view);
             var total = (TextBlock)totalField.GetValue(view);
             var current = (TextBlock)timeField.GetValue(view);
+            // The card's top-right × is its local exit: the settings sheet's 32×32 Ghost glyph
+            // with no frame, and the header stays as tall as the label line so the hit box
+            // overhangs into the 16px card padding instead of pushing the label down.
+            FieldInfo exitField = player.GetField("_smtcExit", priv);
+            if (exitField == null)
+            {
+                Fail("PlayerView._smtcExit is missing");
+                return;
+            }
+            var exit = (Button)exitField.GetValue(view);
+            if (!Same(exit.Content as string, "×") || exit.Width != 32.0 || exit.Height != 32.0
+                || exit.FontSize != 18.0 || exit.Padding != new Thickness(0.0)
+                || exit.BorderThickness.Left != 0.0
+                || exit.Margin.Top != -11.5 || exit.Margin.Right != -14.0
+                || exit.VerticalAlignment != VerticalAlignment.Center)
+            {
+                Fail("the SMTC card exit is not a 32×32 frameless × aligned to the content edge:"
+                    + " content=" + exit.Content + " size=" + exit.Width + "×" + exit.Height
+                    + " font=" + exit.FontSize + " border=" + exit.BorderThickness.Left
+                    + " margin=" + exit.Margin + " align=" + exit.VerticalAlignment);
+                return;
+            }
+            if (!(exit.Parent is DockPanel exitHeader) || DockPanel.GetDock(exit) != Dock.Right
+                || exitHeader.Children.Count != 2 || exitHeader.Height != 16.0)
+            {
+                Fail("the SMTC card exit is not docked right in the 16px label header: height="
+                    + (exit.Parent is DockPanel h ? h.Height : -1.0));
+                return;
+            }
+            if (!source.Contains("_smtcExit.Click")
+                || !source.Contains("_engine.SetSmtcFollow(false)")
+                || !source.Contains("_smtcExit.IsEnabled = !_engine.IsLockedOut"))
+            {
+                Fail("the SMTC card exit does not share SetSmtcFollow(false)/the lockout gate");
+                return;
+            }
             Type themeType = asm.GetType("Hd2Qd.HD2Music.Theme", true);
             Func<string, Color> tokenColor = delegate(string name)
             {
@@ -1810,6 +1846,11 @@ namespace Hd2Qd.HD2Music.Verify
                         + " play=" + playTip + " next=" + nextTip);
                     return;
                 }
+                if (!Same(exit.ToolTip as string, "Exit SMTC · external player keeps playing"))
+                {
+                    Fail("the SMTC card exit tooltip is not translated in English mode: " + exit.ToolTip);
+                    return;
+                }
                 object pausedLive = Activator.CreateInstance(stateType);
                 set(pausedLive, "SmtcFollow", true);
                 set(pausedLive, "SmtcState", "paused");
@@ -1830,6 +1871,11 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     Fail("the transport tooltips do not follow the Chinese mode: prev=" + prev.ToolTip
                         + " play=" + playButton.ToolTip + " next=" + next.ToolTip);
+                    return;
+                }
+                if (!Same(exit.ToolTip as string, "退出 SMTC · 外部播放器继续播放"))
+                {
+                    Fail("the SMTC card exit tooltip does not follow the Chinese mode: " + exit.ToolTip);
                     return;
                 }
             }

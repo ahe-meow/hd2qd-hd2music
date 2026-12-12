@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -53,6 +54,7 @@ namespace Hd2Qd.HD2Music
         Button _smtcPrev;
         Button _smtcPlay;
         Button _smtcNext;
+        Button _smtcExit;
         System.Windows.Shapes.Path _smtcPlayIcon;
         TextBlock _smtcTitle;
         TextBlock _smtcArtist;
@@ -1067,9 +1069,52 @@ namespace Hd2Qd.HD2Music
         {
             StackPanel stack = new StackPanel();
 
-            // The header keeps only the source label: follow/play state lives once, in the
-            // title bar, instead of a second badge on the card.
-            stack.Children.Add(SectionLabel("外部播放器"));
+            // The header keeps the source label and the card's own exit: follow/play state lives
+            // once, in the title bar, instead of a second badge on the card. The × is the local
+            // way out; it does not replace the title-bar switch that turns follow on. The header
+            // stays as tall as the label line and the 32px hit box overhangs into the card
+            // padding, so the glyph sits on the same row as the label instead of pushing it down.
+            DockPanel header = new DockPanel { Height = 16.0, LastChildFill = false };
+            StackPanel headerLabel = SectionLabel("外部播放器");
+            // Top-align the label with the ×'s ink line; centring it in the 16px band left the
+            // label visibly lower than the corner control. The 3px lift puts both inks on the
+            // card's 16px top inset.
+            headerLabel.VerticalAlignment = VerticalAlignment.Top;
+            headerLabel.Margin = new Thickness(0.0, -3.0, 0.0, 0.0);
+            header.Children.Add(headerLabel);
+            _smtcExit = new Button
+            {
+                Content = "×",
+                Style = Theme.S("Ghost"),
+                // Ghost's hover only recolours the glyph: no frame appears under the pointer.
+                BorderThickness = new Thickness(0.0),
+                Width = 32.0,
+                Height = 32.0,
+                MinHeight = 32.0,
+                Padding = new Thickness(0.0),
+                FontSize = 18.0,
+                VerticalAlignment = VerticalAlignment.Center,
+                // The 18px glyph leaves slack inside its hit box; pulling the box right puts the
+                // visible × on the card's content edge, like the slider below. The ink also sits
+                // high in Bahnschrift's line box; -11.5px makes the top and right insets equal.
+                Margin = new Thickness(0.0, -11.5, -14.0, 0.0),
+                ToolTip = I18n.Text("退出 SMTC · 外部播放器继续播放")
+            };
+            AutomationProperties.SetName(_smtcExit, I18n.Text("退出 SMTC"));
+            _smtcExit.Click += delegate
+            {
+                try
+                {
+                    _engine.SetSmtcFollow(false);
+                    Refresh();
+                }
+                catch
+                {
+                }
+            };
+            DockPanel.SetDock(_smtcExit, Dock.Right);
+            header.Children.Add(_smtcExit);
+            stack.Children.Add(header);
 
             Grid info = new Grid { Margin = new Thickness(0.0, 14.0, 0.0, 0.0) };
             info.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1299,6 +1344,13 @@ namespace Hd2Qd.HD2Music
                 _smtcOverlay.Visibility = Visibility.Visible;
                 LayoutSmtcOverlay();
             }
+            // The card exit shares the title-bar switch's one gate; when the helper owns SMTC
+            // there is nothing here to turn off.
+            _smtcExit.IsEnabled = !_engine.IsLockedOut;
+            _smtcExit.ToolTip = I18n.Text(_engine.IsLockedOut
+                ? "在线助手已在运行，SMTC 由助手接管"
+                : "退出 SMTC · 外部播放器继续播放");
+            AutomationProperties.SetName(_smtcExit, I18n.Text("退出 SMTC"));
             string title = state.SmtcTitle ?? "";
             _smtcTitle.Text = string.IsNullOrEmpty(title)
                 ? I18n.Text("未检测到正在播放的外部播放器") : title;
