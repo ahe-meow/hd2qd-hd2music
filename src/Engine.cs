@@ -220,6 +220,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _queueSignature = "";
 
 	static readonly string QueueFile = Path.Combine(Util.Root, "ncm_queue.json");
+	const int RecentLimit = 150;
 
 	private string _state = "idle";
 
@@ -2478,7 +2479,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					});
 				}
 			}
-			while (loaded.Count > 40)
+			while (loaded.Count > RecentLimit)
 			{
 				loaded.RemoveAt(loaded.Count - 1);
 			}
@@ -2517,7 +2518,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						{ "cover", t.CoverUrl }
 					}).ToArray() }
 				};
-				recent = _recent.Take(40).Select(x => new Dictionary<string, object>
+				recent = _recent.Take(RecentLimit).Select(x => new Dictionary<string, object>
 				{
 					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path }
 				}).ToArray();
@@ -2555,7 +2556,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath
 			});
-			while (_recent.Count > 40)
+			while (_recent.Count > RecentLimit)
 			{
 				_recent.RemoveAt(_recent.Count - 1);
 			}
@@ -2682,6 +2683,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_queueRevision++;
 			}
 			StartPlayAt(index, Math.Max(0.0, _resumePos));
+			return;
+		}
+		if (action == "remove" && PlayableHistoryId(arg))
+		{
+			bool removed;
+			lock (_lock)
+			{
+				removed = _recent.RemoveAll(x => string.Equals(x.Id, arg, StringComparison.Ordinal)) > 0;
+			}
+			if (removed)
+			{
+				WriteHistory(force: true);
+			}
 			return;
 		}
 		if (action == "play" && PlayableHistoryId(arg))
@@ -3410,6 +3424,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			catch
 			{
 			}
+			break;
+		case "info":
+			// The game-side runner only accepts a run frame whose request equals the one its
+			// own F7 mania page armed, so a PC-initiated prepare was silently ignored. Point
+			// the player at the one entry that works instead of pretending to start.
+			_mania.Notice = "请在游戏内 F7 的谱面页开始演奏";
 			break;
 		case "play":
 			{
@@ -4440,7 +4460,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			obj.LocalRows = LocalRowsView();
 			obj.ResumeTitle = _resumeTitle;
 			obj.ResumePos = _resumePos;
-			obj.RecentRows = _recent.Take(8).Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist).ToList();
+			obj.RecentRows = _recent.Take(RecentLimit).Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist).ToList();
 			obj.RecentMissing = new List<string>(_recentMissing);
 			obj.AudioPreference = string.IsNullOrEmpty(_audioDeviceKey) ? "default" : _audioDeviceKey;
 			obj.AudioOutput = _audioOutput;
@@ -9057,10 +9077,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				break;
 			case 'p':
-				if (text2 == "stop")
-				{
-					StopPlayback();
-				}
+				// The mod sends "stop" from its on_disable when the game closes. Playback
+				// deliberately outlives the game, so this command is ignored; a player's
+				// stop comes from the transport's own StopPlayback.
 				break;
 			}
 			break;

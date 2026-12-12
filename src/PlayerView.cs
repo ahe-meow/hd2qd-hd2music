@@ -162,10 +162,10 @@ namespace Hd2Qd.HD2Music
         string _audioSignature = "";
         Button _spatialButton;
         StackPanel _localRootsPanel;
-        StackPanel _maniaPanel;
         TextBlock _maniaNotice;
         string _maniaSignature = "";
         TextBox _maniaSearch;
+        ListBox _maniaList;
         StackPanel _maniaOnlinePanel;
         Button _maniaModeButton;
         bool _maniaAuto;
@@ -1808,9 +1808,9 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(_audioPanel);
 
             Button diagnostics = GhostButton("导出诊断", delegate { _engine.ExportDiagnostics(); });
-            diagnostics.Height = 26.0;
-            diagnostics.MinHeight = 26.0;
-            diagnostics.FontSize = 10.0;
+            diagnostics.Height = 28.0;
+            diagnostics.MinHeight = 28.0;
+            diagnostics.FontSize = 11.0;
             diagnostics.Padding = new Thickness(0.0);
             diagnostics.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
             diagnostics.ToolTip = "把当前状态写成 ncm_diagnostics.txt，排查问题时附上这个文件";
@@ -1859,11 +1859,18 @@ namespace Hd2Qd.HD2Music
             ScrollViewer.SetHorizontalScrollBarVisibility(_recentList, ScrollBarVisibility.Disabled);
             _recentList.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
             {
-                if ((e.Key == Key.Enter || e.Key == Key.Space)
-                    && _recentList.SelectedItem is ListBoxItem item && item.Tag is string id)
+                if (_recentList.SelectedItem is ListBoxItem item && item.Tag is string id)
                 {
-                    LocalCmd("history_play " + id);
-                    e.Handled = true;
+                    if (e.Key == Key.Enter || e.Key == Key.Space)
+                    {
+                        LocalCmd("history_play " + id);
+                        e.Handled = true;
+                    }
+                    else if (e.Key == Key.Delete)
+                    {
+                        LocalCmd("history_remove " + id);
+                        e.Handled = true;
+                    }
                 }
             };
             Grid.SetRow(_recentList, 3);
@@ -1910,15 +1917,24 @@ namespace Hd2Qd.HD2Music
             maniaActions.Children.Add(_maniaModeButton);
             Grid.SetRow(maniaActions, 2);
             local.Children.Add(maniaActions);
-            _maniaPanel = new StackPanel();
-            ScrollViewer localList = new ScrollViewer
+            _maniaList = new ListBox
             {
-                Content = _maniaPanel,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0.0),
+                ItemContainerStyle = Theme.S("Row")
             };
-            Grid.SetRow(localList, 3);
-            local.Children.Add(localList);
+            ScrollViewer.SetVerticalScrollBarVisibility(_maniaList, ScrollBarVisibility.Auto);
+            ScrollViewer.SetHorizontalScrollBarVisibility(_maniaList, ScrollBarVisibility.Disabled);
+            _maniaList.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter && _maniaList.SelectedItem != null)
+                {
+                    LocalCmd("mania info");
+                    e.Handled = true;
+                }
+            };
+            Grid.SetRow(_maniaList, 3);
+            local.Children.Add(_maniaList);
             localCard.Child = local;
             page.Children.Add(localCard);
 
@@ -2019,10 +2035,33 @@ namespace Hd2Qd.HD2Music
                         Tag = "raw"
                     });
                 }
+                Grid rowBox = new Grid { VerticalAlignment = VerticalAlignment.Center };
+                rowBox.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                rowBox.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rowBox.Children.Add(words);
+                Button remove = new Button
+                {
+                    Content = "✕",
+                    Style = Theme.S("Ghost"),
+                    Width = 22.0,
+                    MinWidth = 22.0,
+                    Height = 22.0,
+                    MinHeight = 22.0,
+                    Padding = new Thickness(0.0),
+                    FontSize = 10.0,
+                    ToolTip = "从最近播放中移除",
+                    Tag = "raw",
+                    Margin = new Thickness(8.0, 0.0, 0.0, 0.0)
+                };
+                remove.Click += delegate { LocalCmd("history_remove " + id); };
+                // the button's mouse-up must not also bubble into the row's play action
+                remove.PreviewMouseLeftButtonUp += delegate(object sender, MouseButtonEventArgs e) { e.Handled = true; };
+                Grid.SetColumn(remove, 1);
+                rowBox.Children.Add(remove);
                 ListBoxItem item = new ListBoxItem
                 {
                     Tag = id,
-                    Content = words,
+                    Content = rowBox,
                     Height = 38.0,
                     MinHeight = 38.0
                 };
@@ -2045,12 +2084,12 @@ namespace Hd2Qd.HD2Music
             {
                 Content = "跟随系统默认",
                 Style = Theme.S("Ghost"),
-                Height = 24.0,
-                MinHeight = 24.0,
-                Padding = new Thickness(8.0, 0.0, 8.0, 0.0),
-                FontSize = 10.0,
+                Height = 28.0,
+                MinHeight = 28.0,
+                Padding = new Thickness(10.0, 0.0, 10.0, 0.0),
+                FontSize = 11.0,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0.0, 0.0, 0.0, 4.0),
+                Margin = new Thickness(0.0, 0.0, 0.0, 6.0),
                 ToolTip = "跟随系统默认"
             };
             follow.Click += delegate { LocalCmd("audio_device default"); };
@@ -2076,10 +2115,10 @@ namespace Hd2Qd.HD2Music
                 {
                     Content = labels[i],
                     Style = Theme.S("Ghost"),
-                    Height = 24.0,
-                    MinHeight = 24.0,
+                    Height = 28.0,
+                    MinHeight = 28.0,
                     Padding = new Thickness(0.0),
-                    FontSize = 10.0,
+                    FontSize = 11.0,
                     Margin = new Thickness(0.0, 0.0, i < labels.Length - 1 ? 4.0 : 0.0, 0.0),
                     ToolTip = tips[i]
                 };
@@ -2092,12 +2131,12 @@ namespace Hd2Qd.HD2Music
             {
                 Content = I18n.Text("空间音频") + " · " + I18n.Text(state.SpatialAudio),
                 Style = Theme.S("Ghost"),
-                Height = 24.0,
-                MinHeight = 24.0,
-                Padding = new Thickness(8.0, 0.0, 8.0, 0.0),
-                FontSize = 10.0,
+                Height = 28.0,
+                MinHeight = 28.0,
+                Padding = new Thickness(10.0, 0.0, 10.0, 0.0),
+                FontSize = 11.0,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0.0, 0.0, 0.0, 4.0),
+                Margin = new Thickness(0.0, 0.0, 0.0, 6.0),
                 ToolTip = "Windows 空间音频（managed 近似）"
             };
             _spatialButton.Tag = state.SpatialAudio == "off" ? "0" : "1";
@@ -2138,35 +2177,62 @@ namespace Hd2Qd.HD2Music
                 return;
             }
             _maniaSignature = signature;
-            _maniaNotice.Text = string.IsNullOrEmpty(state.ManiaNotice) ? I18n.Text(state.ManiaRun) : state.ManiaNotice;
+            _maniaNotice.Text = string.IsNullOrEmpty(state.ManiaNotice)
+                ? I18n.Text(state.ManiaRun) : I18n.Text(state.ManiaNotice);
             if (!string.IsNullOrEmpty(state.ManiaQuery) && _maniaSearch != null
                 && _maniaSearch.Text != state.ManiaQuery && !_maniaSearch.IsFocused)
             {
                 _maniaSearch.Text = state.ManiaQuery;
             }
-            _maniaPanel.Children.Clear();
+            _maniaList.Items.Clear();
             foreach (string row in state.ManiaRows)
             {
-                string[] parts = row.Split('\t');
+                string[] parts = row.Split('	');
                 string id = parts.Length > 0 ? parts[0] : "";
                 string title = parts.Length > 1 ? parts[1] : id;
                 string artist = parts.Length > 2 ? parts[2] : "";
                 string difficulty = parts.Length > 3 ? parts[3] : "";
-                string detail = parts.Length > 5 ? parts[4] + " · " + parts[5] + " notes" : "";
-                string label = title + (difficulty.Length > 0 ? " · " + difficulty : "");
-                _maniaPanel.Children.Add(TextRow(label,
-                    title + " - " + artist + " " + difficulty + " " + detail, delegate
+                string keys = parts.Length > 4 ? parts[4] : "";
+                string notes = parts.Length > 5 ? parts[5] : "";
+                StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                words.Children.Add(new TextBlock
                 {
-                    // The mod echoes this request in every run frame; a fresh one keeps frames
-                    // from a previous chart out of this session.
-                    string request = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
-                        + (_maniaRequestSeq++ % 10000).ToString("0000", CultureInfo.InvariantCulture);
-                    LocalCmd("mania play " + id + " " + request + " " + (_maniaAuto ? "1" : "0"));
-                }));
+                    Text = title,
+                    FontSize = 12.0,
+                    Foreground = Theme.Ink,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
+                });
+                string detail = artist
+                    + (difficulty.Length > 0 ? " · " + difficulty : "")
+                    + (keys.Length > 0 ? " · " + keys : "")
+                    + (notes.Length > 0 ? " · " + notes : "");
+                words.Children.Add(new TextBlock
+                {
+                    Text = detail,
+                    FontSize = 9.5,
+                    Foreground = Theme.Muted,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
+                });
+                ListBoxItem item = new ListBoxItem
+                {
+                    Tag = id,
+                    Content = words,
+                    Height = 44.0,
+                    MinHeight = 44.0,
+                    ToolTip = title + " - " + detail
+                };
+                item.MouseLeftButtonUp += delegate { LocalCmd("mania info"); };
+                _maniaList.Items.Add(item);
             }
-            if (_maniaPanel.Children.Count == 0)
+            if (_maniaList.Items.Count == 0)
             {
-                _maniaPanel.Children.Add(Mono(I18n.Text("暂无结果"), 8.5, Theme.Muted));
+                _maniaList.Items.Add(new ListBoxItem
+                {
+                    Content = Mono(I18n.Text("暂无结果"), 8.5, Theme.Muted),
+                    IsHitTestVisible = false
+                });
             }
             _maniaOnlinePanel.Children.Clear();
             foreach (string row in state.ManiaOnlineRows)
@@ -2181,12 +2247,25 @@ namespace Hd2Qd.HD2Music
                 Grid line = new Grid { Margin = new Thickness(0.0, 0.0, 0.0, 4.0) };
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                TextBlock text = Mono(title + (artist.Length > 0 ? " · " + artist : "")
-                    + (creator.Length > 0 ? " · " + creator : ""), 9.0, Theme.Ink);
-                text.Tag = "raw";
-                text.TextTrimming = TextTrimming.CharacterEllipsis;
-                text.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
-                line.Children.Add(text);
+                StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                words.Children.Add(new TextBlock
+                {
+                    Text = title,
+                    FontSize = 12.0,
+                    Foreground = Theme.Ink,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
+                });
+                words.Children.Add(new TextBlock
+                {
+                    Text = (artist.Length > 0 ? artist : "") + (creator.Length > 0 ? " · " + creator : ""),
+                    FontSize = 9.5,
+                    Foreground = Theme.Muted,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Tag = "raw"
+                });
+                words.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
+                line.Children.Add(words);
                 Button download = MiniAction("下载", "下载", delegate { LocalCmd("mania download " + sid); });
                 download.Margin = new Thickness(0.0);
                 Grid.SetColumn(download, 1);
@@ -2202,13 +2281,12 @@ namespace Hd2Qd.HD2Music
         static FrameworkElement SysSegmentRow(string label, UIElement control)
         {
             Grid row = new Grid { Margin = new Thickness(0.0, 6.0, 0.0, 0.0) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76.0) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92.0) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             row.Children.Add(new TextBlock
             {
                 Text = label,
-                FontFamily = Theme.Font("Mono"),
-                FontSize = 8.5,
+                FontSize = 12.0,
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             });
@@ -2219,14 +2297,13 @@ namespace Hd2Qd.HD2Music
 
         static TextBlock SysRow(StackPanel body, string label)
         {
-            Grid row = new Grid { Margin = new Thickness(0.0, 7.0, 0.0, 0.0) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76.0) });
+            Grid row = new Grid { Margin = new Thickness(0.0, 5.0, 0.0, 0.0) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92.0) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             row.Children.Add(new TextBlock
             {
                 Text = label,
-                FontFamily = Theme.Font("Mono"),
-                FontSize = 8.5,
+                FontSize = 12.0,
                 Foreground = Theme.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             });
@@ -2234,7 +2311,7 @@ namespace Hd2Qd.HD2Music
             {
                 Text = "—",
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 10.0,
+                FontSize = 11.0,
                 Foreground = Theme.Ink,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
@@ -3493,7 +3570,7 @@ namespace Hd2Qd.HD2Music
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     TextAlignment = TextAlignment.Center,
                     ToolTip = new ToolTip { Style = Theme.TipStyle, Content = raw },
-                    FontSize = compact ? 9.0 : 10.5
+                    FontSize = compact ? 10.0 : 10.5
                 };
                 Button button = new Button
                 {
@@ -3510,10 +3587,10 @@ namespace Hd2Qd.HD2Music
                         }
                         : caption,
                     Style = Theme.S("Ghost"),
-                    Height = compact ? 24.0 : 30.0,
-                    MinHeight = compact ? 24.0 : 30.0,
+                    Height = compact ? 26.0 : 30.0,
+                    MinHeight = compact ? 26.0 : 30.0,
                     Padding = new Thickness(compact ? 4.0 : 8.0, 0.0, compact ? 4.0 : 8.0, 0.0),
-                    FontSize = compact ? 9.0 : 10.5,
+                    FontSize = compact ? 10.0 : 10.5,
                     Margin = new Thickness(0.0, 0.0,
                         compact ? (i == values.Length - 1 ? 0.0 : 2.0) : 6.0, 0.0),
                     HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Left
@@ -3698,8 +3775,8 @@ namespace Hd2Qd.HD2Music
                 // Readable raises CJK chip labels to 12px; the compact rows are measured for 9,
                 // so they go back down after the pass or an English session would render them
                 // smaller than the rest of the card.
-                foreach (Segment segment in _qualitySegments) segment.Label.FontSize = 9.0;
-                foreach (Segment segment in _orderSegments) segment.Label.FontSize = 9.0;
+                foreach (Segment segment in _qualitySegments) segment.Label.FontSize = 10.0;
+                foreach (Segment segment in _orderSegments) segment.Label.FontSize = 10.0;
                 _appliedLang = I18n.CurrentLang;
                 // I18n.Apply walks every Button.Content, including the quality label. Paint it
                 // one last time so no later pass can leave the old level on screen.

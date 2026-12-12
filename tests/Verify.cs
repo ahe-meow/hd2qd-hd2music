@@ -185,6 +185,9 @@ namespace Hd2Qd.HD2Music.Verify
             CheckSongDetailPayload(asm);
             CheckHistoryRecordsOnline(asm);
             CheckHistoryQueueRule(asm);
+            CheckRecentLimitAndRemove(asm);
+            CheckModStopIgnored(asm);
+            CheckManiaInfoGuidance(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3420,21 +3423,30 @@ namespace Hd2Qd.HD2Music.Verify
             // ShowPage refreshed with real (empty) state; paint the state under test again.
             player.GetMethod("RefreshMania", nf).Invoke(view, new object[] { state });
             Layout(view);
-            foreach (string panelName in new[] { "_maniaPanel" })
+            var maniaList = player.GetField("_maniaList", nf).GetValue(view) as ListBox;
+            if (maniaList == null || maniaList.Items.Count != 1)
             {
-                var panel = (Panel)player.GetField(panelName, nf).GetValue(view);
-                foreach (UIElement child in panel.Children)
+                Fail("the local charts list is not a ListBox with its rows");
+                return;
+            }
+            foreach (object item in maniaList.Items)
+            {
+                if (!(item is ListBoxItem row) || row.Content is Button)
                 {
-                    if (child is Button button && button.ActualWidth <= 40.0)
-                    {
-                        Fail(panelName + ": a text row is still a 22px icon button (" + button.ActualWidth + "px)");
-                        return;
-                    }
+                    Fail("a local chart is still rendered as a button");
+                    return;
+                }
+                var words = row.Content as StackPanel;
+                if (words == null || words.Children.Count != 2)
+                {
+                    Fail("a local chart row is not two lines");
+                    return;
                 }
             }
-            if (online.Children.Count == 0 || !(online.Children[0] is Grid))
+            if (online.Children.Count == 0 || !(online.Children[0] is Grid onlineRow)
+                || !(onlineRow.Children[0] is StackPanel onlineWords) || onlineWords.Children.Count != 2)
             {
-                Fail("_maniaOnlinePanel: a row is not a bounded grid, so its title can run over the download button");
+                Fail("an online chart row is not a bounded two-line grid");
                 return;
             }
             var continueButton = (Button)player.GetField("_continueButton", nf).GetValue(view);
@@ -3552,6 +3564,97 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("song-detail payload wraps ids in objects, as /api/v3/song/detail requires");
+        }
+
+        static void CheckRecentLimitAndRemove(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type entryType = engineType.GetNestedType("RecentEntry", BindingFlags.NonPublic);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            if (entryType == null)
+            {
+                Fail("RecentEntry is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-recent-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            try
+            {
+                var recent = (System.Collections.IList)engineType.GetField("_recent", nf).GetValue(engine);
+                recent.Clear();
+                for (int i = 1; i <= 150; i++)
+                {
+                    object entry = Activator.CreateInstance(entryType);
+                    entryType.GetField("Id").SetValue(entry, "900000" + i.ToString("0000"));
+                    entryType.GetField("Title").SetValue(entry, "t" + i);
+                    recent.Add(entry);
+                }
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "999999");
+                trackType.GetField("Title").SetValue(track, "newest");
+                engineType.GetMethod("RecordHistory", nf).Invoke(engine, new object[] { track });
+                if (recent.Count != 150 || (string)recent[0].GetType().GetField("Id").GetValue(recent[0]) != "999999")
+                {
+                    Fail("the recent history is not capped at 150: " + recent.Count);
+                    return;
+                }
+                engineType.GetMethod("HistoryCommand", nf).Invoke(engine, new object[] { "remove 999999" });
+                foreach (object row in recent)
+                {
+                    if ((string)row.GetType().GetField("Id").GetValue(row) == "999999")
+                    {
+                        Fail("remove left the track in the recent history");
+                        return;
+                    }
+                }
+                Pass("recent history holds 150 rows and a row can be removed");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        static void CheckModStopIgnored(Assembly asm)
+        {
+            string src = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string body = MethodBody(src, "public void Command(string text, double now)");
+            if (body.Contains("StopPlayback()"))
+            {
+                Fail("the mod's on_disable stop still stops playback when the game closes");
+                return;
+            }
+            if (!body.Contains("on_disable"))
+            {
+                Fail("the ignored stop is not documented");
+                return;
+            }
+            Pass("the game's exit stop command no longer ends playback");
+        }
+
+        static void CheckManiaInfoGuidance(Assembly asm)
+        {
+            string view = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!view.Contains("mania info")
+                || !engine.Contains("请在游戏内 F7 的谱面页开始演奏"))
+            {
+                Fail("the PC charts tab still pretends a run starts in game");
+                return;
+            }
+            foreach (string tag in new[] { "zh-CN", "en" })
+            {
+                string json = File.ReadAllText(SourceOf("src", "Lang", tag + ".json"));
+                if (!json.Contains("请在游戏内 F7 的谱面页开始演奏"))
+                {
+                    Fail("the mania guidance has no " + tag + " key");
+                    return;
+                }
+            }
+            Pass("the charts tab points at the only in-game entry that works");
         }
 
         static void CheckHistoryQueueRule(Assembly asm)
@@ -3993,7 +4096,7 @@ namespace Hd2Qd.HD2Music.Verify
                     foreach (object seg in segments)
                     {
                         var label = (TextBlock)seg.GetType().GetField("Label").GetValue(seg);
-                        if (label.FontSize > 9.5)
+                        if (label.FontSize > 10.5)
                         {
                             Fail("console: a segment label kept the CJK 12px floor after the language change");
                             return;
@@ -6391,7 +6494,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string anchor in new[]
             {
                 "_maniaOnlinePanel", "_maniaSearch", "mania search ", "mania paste", "mania download ", "mania more",
-                "ManiaOnlineRows", "演奏模式", "mania play "
+                "ManiaOnlineRows", "演奏模式", "mania info"
             })
             {
                 if (!source.Contains(anchor))
