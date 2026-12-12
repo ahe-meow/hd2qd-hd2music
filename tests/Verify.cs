@@ -175,6 +175,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckSnapshotCaching(asm);
             CheckImportSizeCaps(asm);
             CheckVolumePersistence(asm);
+            CheckLoginWindowScroll(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3290,6 +3291,29 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckLoginWindowScroll(Assembly asm)
+        {
+            Type login = asm.GetType("Hd2Qd.HD2Music.LoginWindow", true);
+            var window = (Window)Activator.CreateInstance(login, engineOf(asm));
+            try
+            {
+                var viewer = window.Content as ScrollViewer;
+                if (viewer == null || ScrollViewer.GetVerticalScrollBarVisibility(viewer) != ScrollBarVisibility.Auto)
+                {
+                    Fail("the login window content is not vertically scrollable");
+                    return;
+                }
+                double max = System.Windows.SystemParameters.WorkArea.Width - 40.0;
+                if (window.Width > Math.Max(320.0, max))
+                {
+                    Fail("the login window is wider than the work area");
+                    return;
+                }
+                Pass("login window clamps to the work area and scrolls");
+            }
+            finally { window.Close(); }
         }
 
         static void CheckVolumePersistence(Assembly asm)

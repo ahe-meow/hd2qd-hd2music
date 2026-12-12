@@ -47,7 +47,7 @@ namespace Hd2Qd.HD2Music
         {
             _engine = engine;
             Title = "登录 · HD2 音乐";
-            Width = 560.0;
+            Width = Math.Max(320.0, Math.Min(560.0, SystemParameters.WorkArea.Width - 40.0));
             MinHeight = 400.0;
             MaxHeight = SystemParameters.WorkArea.Height - 80.0;
             SizeToContent = SizeToContent.Height;
@@ -138,7 +138,12 @@ namespace Hd2Qd.HD2Music
             Grid.SetRow(footer, 3);
             root.Children.Add(footer);
 
-            Content = root;
+            Content = new ScrollViewer
+            {
+                Content = root,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
             I18n.Apply(this);
 
             _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500.0) };
