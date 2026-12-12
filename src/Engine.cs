@@ -4163,26 +4163,56 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	DateTime _devicesAt;
+	List<string> _deviceRows;
+	DateTime _qualityFileStamp;
+
+	/// <summary>Audio devices change when the player plugs something in, not every 300 ms.
+	/// The status bar asks on each tick, so the WinMM enumeration is cached for five seconds.</summary>
+	List<string> DeviceRows()
+	{
+		if (DateTime.UtcNow >= _devicesAt)
+		{
+			_deviceRows = WaveOut.Devices().Select(x => x.Key + "\t" + x.Value).ToList();
+			_devicesAt = DateTime.UtcNow.AddSeconds(5.0);
+		}
+		return _deviceRows ?? new List<string>();
+	}
+
 	public UiState Snapshot()
 	{
 		// The game's F7 and the helper change ncm_quality.txt behind our back. While we own
 		// playback the cached _quality is otherwise only set by our own SetQuality, so the
-		// dock label goes stale. Mirror the file here, the same way MirrorHelper reads the
-		// state file when the helper owns playback.
+		// dock label goes stale. The file is read only when its timestamp moves: a stat per
+		// tick is cheap, a read per tick is not.
 		if (!_lockedOut)
 		{
-			string external = ReadSetting("ncm_quality.txt", null);
-			if (external != null && Qualities.Contains(external))
+			string qualityPath = Path.Combine(Root, "ncm_quality.txt");
+			DateTime stamp;
+			try
 			{
-				string cached;
-				lock (_lock)
+				stamp = File.GetLastWriteTimeUtc(qualityPath);
+			}
+			catch
+			{
+				stamp = DateTime.MinValue;
+			}
+			if (stamp != _qualityFileStamp)
+			{
+				_qualityFileStamp = stamp;
+				string external = Util.ReadText(qualityPath)?.Trim();
+				if (!string.IsNullOrEmpty(external) && Qualities.Contains(external))
 				{
-					cached = _quality;
-					_quality = external;
-				}
-				if (!string.Equals(cached, external, StringComparison.Ordinal))
-				{
-					Util.Log("quality external -> " + external + " cached=" + cached);
+					string cached;
+					lock (_lock)
+					{
+						cached = _quality;
+						_quality = external;
+					}
+					if (!string.Equals(cached, external, StringComparison.Ordinal))
+					{
+						Util.Log("quality external -> " + external + " cached=" + cached);
+					}
 				}
 			}
 		}
@@ -4305,7 +4335,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			obj.AudioFallback = _audioFallback;
 			obj.AudioTest = _audioTest;
 			obj.AudioTestDirection = _audioTestDirection;
-			obj.AudioDeviceRows = WaveOut.Devices().Select(x => x.Key + "\t" + x.Value).ToList();
+			obj.AudioDeviceRows = new List<string>(DeviceRows());
 			obj.SpatialAudio = _spatialState;
 			if (_mania != null)
 			{

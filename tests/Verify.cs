@@ -172,6 +172,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckKeyboardTargets(asm);
             CheckTransportTooltips(asm);
             CheckRawTextSurvivesI18n(asm);
+            CheckSnapshotCaching(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3287,6 +3288,28 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckSnapshotCaching(Assembly asm)
+        {
+            string src = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!src.Contains("List<string> DeviceRows()"))
+            {
+                Fail("Engine.DeviceRows cache is missing");
+                return;
+            }
+            string snap = MethodBody(src, "public UiState Snapshot()");
+            if (snap.Contains("WaveOut.Devices()"))
+            {
+                Fail("Snapshot still enumerates audio devices on every 300ms tick");
+                return;
+            }
+            if (!snap.Contains("_qualityFileStamp") || !snap.Contains("GetLastWriteTimeUtc"))
+            {
+                Fail("Snapshot still reads ncm_quality.txt on every tick");
+                return;
+            }
+            Pass("Snapshot reuses cached audio devices and throttles the quality file");
         }
 
         static void CheckRawTextSurvivesI18n(Assembly asm)
