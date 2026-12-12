@@ -242,6 +242,8 @@ namespace Hd2Qd.HD2Music
         TextBlock _decoderActive;
         readonly List<Segment> _qualitySegments = new List<Segment>();
         readonly List<Segment> _orderSegments = new List<Segment>();
+        Border _systemCard;
+        ScrollViewer _systemRail;
         CheckBox _lyricsTick;
         CheckBox _automixTick;
         Button _smtcButton;
@@ -1749,6 +1751,7 @@ namespace Hd2Qd.HD2Music
         FrameworkElement BuildSystemCard()
         {
             Border card = Card(null);
+            _systemCard = card;
             StackPanel body = new StackPanel { Margin = new Thickness(14.0, 12.0, 14.0, 12.0) };
             body.Children.Add(SectionLabel("SYSTEM"));
             _sysState = SysRow(body, "STATE");
@@ -1837,13 +1840,7 @@ namespace Hd2Qd.HD2Music
             RefreshManiaMode();
             _recentPanel = new StackPanel();
             recent.Children.Add(_recentPanel);
-            recentCard.Child = new ScrollViewer
-            {
-                Content = recent,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                MaxHeight = 360.0
-            };
+            recentCard.Child = recent;
             var host = new Grid();
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -1851,7 +1848,16 @@ namespace Hd2Qd.HD2Music
             Grid.SetRow(recentCard, 1);
             recentCard.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
             host.Children.Add(recentCard);
-            return host;
+            // The console rail is shorter than the two cards it holds at the default window
+            // size; without this scroll the export button and the whole recent card sat under
+            // the floating transport.
+            _systemRail = new ScrollViewer
+            {
+                Content = host,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            return _systemRail;
         }
 
         void RefreshRecent(UiState state)
@@ -3275,25 +3281,63 @@ namespace Hd2Qd.HD2Music
         sealed class Segment
         {
             public string Value;
+            public string Raw;
             public Button Button;
+            public TextBlock Label;
         }
 
         FrameworkElement SegmentRow(string[] values, Func<string, string> label, List<Segment> store, Action<string> choose, bool compact = false)
         {
-            StackPanel row = new StackPanel { Orientation = Orientation.Horizontal };
-            foreach (string value in values)
+            Panel row;
+            Grid grid = null;
+            if (compact)
             {
+                grid = new Grid();
+                for (int i = 0; i < values.Length; i++)
+                {
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+                }
+                row = grid;
+            }
+            else
+            {
+                row = new StackPanel { Orientation = Orientation.Horizontal };
+            }
+            for (int i = 0; i < values.Length; i++)
+            {
+                string raw = label(values[i]);
+                TextBlock caption = new TextBlock
+                {
+                    Text = raw,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextAlignment = TextAlignment.Center,
+                    ToolTip = raw,
+                    FontSize = compact ? 9.0 : 10.5
+                };
                 Button button = new Button
                 {
-                    Content = label(value),
+                    // A Viewbox keeps a longer translation (LOSSLESS, 单曲循环) inside its
+                    // equal column instead of painting past the card edge.
+                    Content = compact
+                        ? (object)new Viewbox
+                        {
+                            Child = caption,
+                            Stretch = Stretch.Uniform,
+                            StretchDirection = StretchDirection.DownOnly,
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                            VerticalAlignment = VerticalAlignment.Center
+                        }
+                        : caption,
                     Style = Theme.S("Ghost"),
                     Height = compact ? 24.0 : 30.0,
                     MinHeight = compact ? 24.0 : 30.0,
-                    Padding = new Thickness(compact ? 5.0 : 8.0, 0.0, compact ? 5.0 : 8.0, 0.0),
+                    Padding = new Thickness(compact ? 4.0 : 8.0, 0.0, compact ? 4.0 : 8.0, 0.0),
                     FontSize = compact ? 9.0 : 10.5,
-                    Margin = new Thickness(0.0, 0.0, compact ? 4.0 : 6.0, 0.0)
+                    Margin = new Thickness(0.0, 0.0,
+                        compact ? (i == values.Length - 1 ? 0.0 : 2.0) : 6.0, 0.0),
+                    HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Left
                 };
-                string chosen = value;
+                string chosen = values[i];
                 button.Click += delegate
                 {
                     try
@@ -3305,7 +3349,11 @@ namespace Hd2Qd.HD2Music
                     {
                     }
                 };
-                store.Add(new Segment { Value = chosen, Button = button });
+                if (compact)
+                {
+                    Grid.SetColumn(button, i);
+                }
+                store.Add(new Segment { Value = chosen, Raw = raw, Button = button, Label = caption });
                 row.Children.Add(button);
             }
             return row;
@@ -3315,6 +3363,11 @@ namespace Hd2Qd.HD2Music
         {
             foreach (Segment segment in segments)
             {
+                if (segment.Label != null)
+                {
+                    segment.Label.Text = I18n.Text(segment.Raw);
+                    segment.Label.ToolTip = segment.Label.Text;
+                }
                 if (segment.Value == value)
                 {
                     segment.Button.Background = Theme.Yellow;

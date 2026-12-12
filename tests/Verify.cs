@@ -205,6 +205,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRoomToggleFlicker(asm);
             try { CheckLayoutPolish(asm); }
             catch (Exception e) { Fail("layout polish threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
+            CheckConsoleRailFits(asm);
             CheckLocalFolderBar(asm);
             CheckLocalMusicUi(asm);
             CheckLocalMusicEngine(asm);
@@ -3282,6 +3283,63 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckConsoleRailFits(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            FieldInfo cardField = player.GetField("_systemCard", nf);
+            FieldInfo railField = player.GetField("_systemRail", nf);
+            if (cardField == null || railField == null)
+            {
+                Fail("console rail: _systemCard or _systemRail is missing");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            player.GetMethod("ShowPage", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(view, new object[] { "console" });
+            Layout(view);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                foreach (string lang in new[] { "zh-CN", "en" })
+                {
+                    mode.SetValue(null, lang);
+                    player.GetMethod("Refresh", nf).Invoke(view, null);
+                    view.UpdateLayout();
+                    var card = (FrameworkElement)cardField.GetValue(view);
+                    double cardRight = card.TransformToAncestor(view)
+                        .Transform(new Point(card.ActualWidth, 0)).X;
+                    foreach (string field in new[] { "_qualitySegments", "_orderSegments" })
+                    {
+                        var segments = (System.Collections.IEnumerable)player.GetField(field, nf).GetValue(view);
+                        foreach (object seg in segments)
+                        {
+                            var button = (Button)seg.GetType().GetField("Button").GetValue(seg);
+                            double right = button.TransformToAncestor(view)
+                                .Transform(new Point(button.ActualWidth, 0)).X;
+                            if (right > cardRight + 0.5)
+                            {
+                                Fail(lang + " console: " + field + " chip overflows the system card by "
+                                    + (right - cardRight).ToString("0.0") + "px");
+                                return;
+                            }
+                        }
+                    }
+                }
+                var rail = railField.GetValue(view) as ScrollViewer;
+                if (rail == null || ScrollViewer.GetVerticalScrollBarVisibility(rail) != ScrollBarVisibility.Auto
+                    || rail.ScrollableHeight <= 0.0 || rail.ExtentHeight <= rail.ViewportHeight)
+                {
+                    Fail("console: the system rail is not a scrollable ScrollViewer");
+                    return;
+                }
+                Pass("console: segment chips fit the system card and the system rail scrolls");
+            }
+            finally { mode.SetValue(null, saved); }
         }
 
         static void CheckRoomToggleFlicker(Assembly asm)
