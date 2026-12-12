@@ -16,6 +16,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Web.Script.Serialization;
 
 namespace Hd2Qd.HD2Music.Verify
@@ -170,10 +171,16 @@ namespace Hd2Qd.HD2Music.Verify
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
+            CheckModManagerProbe(asm);
             CheckModInstalledProbe(asm);
             CheckUnknownSessionHandshake(asm);
             CheckStaleRequestKeepsVersion(asm);
-            CheckModStatusVisual(asm);
+            try { CheckModStatusVisual(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("mod status visual threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckQueuePersistence(asm);
             try { CheckQueueCoverRestore(asm); }
             catch (Exception e)
@@ -11825,6 +11832,10 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string key in new[]
             {
                 "MODVERSION ", "游戏未启动", "游戏启动中", "Mod未安装",
+                "Mod未启用", "Mod未部署",
+                "点击打开设置 → 关于 → 原模块网盘",
+                "请在管理器库页中启用 HD2 Music",
+                "请在管理器部署页执行部署",
                 "Mod版本未知，点击导入发布文件",
                 "Mod版本未知，完整说明见诊断页",
                 "正在解压发布包…", "正在解密解锁头…", "正在校验解锁头…",
@@ -12076,6 +12087,15 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("UiState.ModHandshaked (bool) is missing for the status bar");
                 return;
             }
+            foreach (string name in new[] { "ModManagerKnown", "ModInLibrary", "ModEnabled", "ModDeployed" })
+            {
+                FieldInfo field = stateType.GetField(name);
+                if (field == null || field.FieldType != typeof(bool))
+                {
+                    Fail("UiState." + name + " (bool) is missing for the manager mod states");
+                    return;
+                }
+            }
             Func<string, bool, bool, bool, bool, string, object> make = (stage, game, mod, beat, handshake, version) =>
             {
                 object s = Activator.CreateInstance(stateType);
@@ -12086,6 +12106,15 @@ namespace Hd2Qd.HD2Music.Verify
                 handshakeField.SetValue(s, handshake);
                 stateType.GetField("ModVersion").SetValue(s, version);
                 stateType.GetField("ModImportPercent").SetValue(s, 45);
+                return s;
+            };
+            Func<bool, bool, bool, bool, bool, string, object> managed = (inLibrary, enabled, deployed, game, beat, version) =>
+            {
+                object s = make("", game, true, beat, false, version);
+                stateType.GetField("ModManagerKnown").SetValue(s, true);
+                stateType.GetField("ModInLibrary").SetValue(s, inLibrary);
+                stateType.GetField("ModEnabled").SetValue(s, enabled);
+                stateType.GetField("ModDeployed").SetValue(s, deployed);
                 return s;
             };
             // later signals are deliberately set on earlier cases: import beats no-game,
@@ -12100,7 +12129,13 @@ namespace Hd2Qd.HD2Music.Verify
                 new { Name = "handshake unknown", State = make("", true, true, false, true, ""), Key = "Mod版本未知，点击导入发布文件" },
                 new { Name = "heartbeat known", State = make("", true, true, true, false, "2.3.7"), Key = "Mod 2.3.7" },
                 new { Name = "handshake known", State = make("", true, true, false, true, "2.3.7"), Key = "Mod 2.3.7" },
-                new { Name = "heartbeat unknown", State = make("", true, true, true, false, ""), Key = "Mod版本未知，点击导入发布文件" }
+                new { Name = "heartbeat unknown", State = make("", true, true, true, false, ""), Key = "Mod版本未知，点击导入发布文件" },
+                new { Name = "manager not installed", State = managed(false, false, true, false, false, "2.3.7"), Key = "Mod未安装" },
+                new { Name = "manager disabled", State = managed(true, false, true, true, false, "2.3.7"), Key = "Mod未启用" },
+                new { Name = "manager not deployed", State = managed(true, true, false, true, false, "2.3.7"), Key = "Mod未部署" },
+                new { Name = "manager deployed, no game", State = managed(true, true, true, false, false, "2.3.7"), Key = "游戏未启动" },
+                new { Name = "manager deployed, starting", State = managed(true, true, true, true, false, "2.3.7"), Key = "游戏启动中" },
+                new { Name = "manager deployed, known", State = managed(true, true, true, true, true, "2.3.7"), Key = "Mod 2.3.7" }
             };
             foreach (var c in cases)
             {
@@ -12123,7 +12158,156 @@ namespace Hd2Qd.HD2Music.Verify
                     + guardKey + "\" key=\"" + unknownKey + "\"");
                 return;
             }
-            Pass("mod status maps importing / no game / no mod / starting / handshake-unknown / known / unknown to distinct keys");
+            MethodInfo actionOf = player.GetMethod("ModStatusActionFor", BindingFlags.Static | BindingFlags.NonPublic);
+            Type actionType = player.GetNestedType("ModStatusAction", BindingFlags.NonPublic);
+            if (actionOf == null || actionType == null)
+            {
+                Fail("PlayerView.ModStatusActionFor(UiState) / ModStatusAction is missing");
+                return;
+            }
+            var actions = new[]
+            {
+                new { Name = "import", State = make("正在解压发布包…", false, false, false, false, ""), Action = "None" },
+                new { Name = "missing", State = managed(false, false, true, true, false, ""), Action = "AboutCloudDrive" },
+                new { Name = "disabled", State = managed(true, false, true, true, false, ""), Action = "EnableHint" },
+                new { Name = "undeployed", State = managed(true, true, false, true, false, ""), Action = "DeployHint" },
+                new { Name = "unknown version", State = managed(true, true, true, true, true, ""), Action = "Import" },
+                new { Name = "plain status", State = managed(true, true, true, true, true, "2.3.7"), Action = "None" }
+            };
+            foreach (var c in actions)
+            {
+                object action = actionOf.Invoke(null, new object[] { c.State });
+                if (action.ToString() != c.Action)
+                {
+                    Fail("ModStatusActionFor " + c.Name + " returned " + action + ", expected " + c.Action);
+                    return;
+                }
+            }
+            Pass("mod status maps importing / no game / no mod / starting / handshake-unknown / known / unknown / manager states to distinct keys and actions");
+        }
+
+        /// <summary>Manager library / deploy probe: the status bar must see a mod that was
+        /// removed, disabled, or left undeployed without reading the player's real library.</summary>
+        static void CheckModManagerProbe(Assembly asm)
+        {
+            Type presence = asm.GetType("Hd2Qd.HD2Music.ModPresence");
+            MethodInfo read = presence?.GetMethod("Read", BindingFlags.Static | BindingFlags.NonPublic,
+                null, new[] { typeof(string), typeof(string) }, null);
+            if (presence == null || read == null)
+            {
+                Fail("ModPresence.Read(string home, string gameData) is missing");
+                return;
+            }
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            foreach (string name in new[] { "ModManagerKnown", "ModInLibrary", "ModEnabled", "ModDeployed" })
+            {
+                PropertyInfo property = hub.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (property == null || property.PropertyType != typeof(bool))
+                {
+                    Fail("DataHub." + name + " (bool) is missing");
+                    return;
+                }
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-modpresence-" + Guid.NewGuid().ToString("N"));
+            string home = Path.Combine(root, "home");
+            string game = Path.Combine(root, "game");
+            string mod = Path.Combine(root, "mods", "mod-1");
+            Directory.CreateDirectory(home);
+            Directory.CreateDirectory(Path.Combine(game, "data"));
+            Directory.CreateDirectory(mod);
+            File.WriteAllText(Path.Combine(mod, "manifest.json"),
+                "{\"Guid\":\"a637fa9f-91d8-5679-9920-f91ddb963def\",\"Name\":\"Renamed Music\"}");
+            File.WriteAllText(Path.Combine(home, "config.json"),
+                "{\"game_dir\":\"" + game.Replace("\\", "\\\\") + "\"}");
+            Action<bool, string, string> library = (enabled, name, path) =>
+                File.WriteAllText(Path.Combine(home, "library.json"),
+                    "{\"mods\":[{\"name\":\"" + name + "\",\"path\":\"" + path.Replace("\\", "\\\\")
+                    + "\",\"enabled\":" + (enabled ? "true" : "false") + "}]}");
+            Action<string> deployed = src =>
+                File.WriteAllText(Path.Combine(home, "deployed.json"),
+                    "{\"files\":{\"9ba626afa44a3aa3.patch_0\":{\"src\":\"" + src.Replace("\\", "\\\\")
+                    + "\",\"mod\":\"whatever\"}}}");
+            Func<object> scan = () => read.Invoke(null, new object[] { home, null });
+            Func<string, bool> flag = key => (bool)presence.GetField(key, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                .GetValue(scan());
+            try
+            {
+                library(true, "HD2 Music", mod);
+                if (!flag("Known") || !flag("InLibrary") || !flag("Enabled") || flag("Deployed"))
+                {
+                    Fail("ModPresence missed an enabled library mod, or claimed it deployed without a patch");
+                    return;
+                }
+                File.WriteAllText(Path.Combine(game, "data", "9ba626afa44a3aa3.patch_0"), "patch");
+                if (flag("Deployed"))
+                {
+                    Fail("a patch with the shared archive hash was counted as HD2 Music deployed");
+                    return;
+                }
+                string patch = Path.Combine(mod, "data", "9ba626afa44a3aa3.patch_0");
+                deployed(patch);
+                if (!flag("Deployed"))
+                {
+                    Fail("ModPresence did not see HD2 Music's own deployed record");
+                    return;
+                }
+                string other = Path.Combine(root, "mods", "other", "data", "9ba626afa44a3aa3.patch_0");
+                deployed(other);
+                if (flag("Deployed"))
+                {
+                    Fail("another mod's deploy record for the same archive was counted as HD2 Music deployed");
+                    return;
+                }
+                File.Delete(Path.Combine(game, "data", "9ba626afa44a3aa3.patch_0"));
+                deployed(patch);
+                if (flag("Deployed"))
+                {
+                    Fail("a deploy record whose game file is missing still counted as deployed");
+                    return;
+                }
+                library(false, "HD2 Music", mod);
+                if (!flag("InLibrary") || flag("Enabled"))
+                {
+                    Fail("ModPresence did not report a disabled library mod");
+                    return;
+                }
+                // a renamed entry and folder still belongs to the mod by its manifest Guid
+                library(true, "Some Other Name", mod);
+                if (!flag("InLibrary") || !flag("Enabled"))
+                {
+                    Fail("ModPresence lost the mod when its library name changed");
+                    return;
+                }
+                library(true, "Some Other Name", Path.Combine(root, "mods", "gone"));
+                if (flag("InLibrary"))
+                {
+                    Fail("ModPresence kept a library entry whose path has no HD2 Music manifest");
+                    return;
+                }
+                File.WriteAllText(Path.Combine(home, "library.json"), "{not json");
+                if (flag("Known"))
+                {
+                    Fail("ModPresence claimed the manager library was readable when it was broken");
+                    return;
+                }
+                string sourceRoot = Directory.GetCurrentDirectory();
+                while (!File.Exists(Path.Combine(sourceRoot, "src", "Engine.cs")) && Directory.GetParent(sourceRoot) != null)
+                    sourceRoot = Directory.GetParent(sourceRoot).FullName;
+                string engineSource = File.ReadAllText(Path.Combine(sourceRoot, "src", "Engine.cs"));
+                if (!engineSource.Contains("ModManagerKnown = _dataHub")
+                    || !engineSource.Contains("ModInLibrary = _dataHub")
+                    || !engineSource.Contains("ModEnabled = _dataHub")
+                    || !engineSource.Contains("ModDeployed = _dataHub"))
+                {
+                    Fail("Engine.Snapshot does not copy the manager mod presence into UiState");
+                    return;
+                }
+                Pass("mod presence distinguishes missing, disabled, enabled and deployed from the manager's own files");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         /// <summary>A library mod is a *HD2 Music* directory, never a file. Point the manager
@@ -12298,6 +12482,15 @@ namespace Hd2Qd.HD2Music.Verify
                 stateType.GetField("ModVersion").SetValue(s, version);
                 return s;
             };
+            Func<bool, bool, bool, bool, bool, string, object> managed = (inLibrary, enabled, deployed, game, beat, version) =>
+            {
+                object s = make("", game, true, beat, false, version);
+                stateType.GetField("ModManagerKnown").SetValue(s, true);
+                stateType.GetField("ModInLibrary").SetValue(s, inLibrary);
+                stateType.GetField("ModEnabled").SetValue(s, enabled);
+                stateType.GetField("ModDeployed").SetValue(s, deployed);
+                return s;
+            };
             var cases = new[]
             {
                 new { Name = "importing", State = make("正在解压发布包…", false, false, false, false, ""), Yellow = true, Hand = false, Tip = false },
@@ -12307,7 +12500,12 @@ namespace Hd2Qd.HD2Music.Verify
                 new { Name = "handshake unknown", State = make("", true, true, false, true, ""), Yellow = true, Hand = true, Tip = true },
                 new { Name = "heartbeat known", State = make("", true, true, true, false, "2.3.7"), Yellow = false, Hand = false, Tip = false },
                 new { Name = "handshake known", State = make("", true, true, false, true, "2.3.7"), Yellow = false, Hand = false, Tip = false },
-                new { Name = "heartbeat unknown", State = make("", true, true, true, false, ""), Yellow = true, Hand = true, Tip = true }
+                new { Name = "heartbeat unknown", State = make("", true, true, true, false, ""), Yellow = true, Hand = true, Tip = true },
+                new { Name = "manager not installed", State = managed(false, false, true, false, false, ""), Yellow = true, Hand = true, Tip = true },
+                new { Name = "manager disabled", State = managed(true, false, true, true, false, ""), Yellow = true, Hand = true, Tip = true },
+                new { Name = "manager not deployed", State = managed(true, true, false, true, false, ""), Yellow = true, Hand = true, Tip = true },
+                new { Name = "manager deployed, no game", State = managed(true, true, true, false, false, ""), Yellow = false, Hand = false, Tip = false },
+                new { Name = "manager deployed, unknown", State = managed(true, true, true, true, true, ""), Yellow = true, Hand = true, Tip = true }
             };
             foreach (var c in cases)
             {
@@ -12339,8 +12537,9 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 object engine = engineOf(asm);
                 asm.GetType("Hd2Qd.HD2Music.Engine", true).GetField("Root").SetValue(engine, root);
+                string told = null;
                 object view = Activator.CreateInstance(player,
-                    new object[] { engine, new Dictionary<string, object> { { "lang", "zh-CN" } } });
+                    new object[] { engine, new Dictionary<string, object> { { "lang", "zh-CN" }, { "tell", (Action<string>)(text => told = text) } } });
                 var window = new Window { Width = 1100.0, Height = 720.0, Content = (UserControl)view };
                 window.Show();
                 window.Hide();
@@ -12374,6 +12573,70 @@ namespace Hd2Qd.HD2Music.Verify
                 if (mod.Text.Any(ch => ch >= 0x4E00 && ch <= 0x9FFF) == false)
                 {
                     Fail("mod status text was not CJK in Chinese mode, so the font bump was never exercised");
+                    return;
+                }
+                MethodInfo openAbout = player.GetMethod("OpenAboutCloudDrive", BindingFlags.Instance | BindingFlags.NonPublic);
+                MethodInfo showHint = player.GetMethod("ShowModHint", BindingFlags.Instance | BindingFlags.NonPublic,
+                    null, new[] { typeof(string) }, null);
+                FieldInfo scrollField = player.GetField("_sheetScroll", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo anchorField = player.GetField("_aboutSection", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo cloudField = player.GetField("_modCloudButton", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (openAbout == null || showHint == null || scrollField == null || anchorField == null || cloudField == null)
+                {
+                    Fail("mod status guidance UI (OpenAboutCloudDrive / ShowModHint / sheet anchors) is missing");
+                    return;
+                }
+                openAbout.Invoke(view, null);
+                var overlay = (Grid)player.GetField("_overlay", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                var scroll = (ScrollViewer)scrollField.GetValue(view);
+                var cloud = (Button)cloudField.GetValue(view);
+                if (overlay.Visibility != Visibility.Visible)
+                {
+                    Fail("clicking an uninstalled mod did not open the settings sheet");
+                    return;
+                }
+                if (scroll.VerticalOffset <= 0.0)
+                {
+                    Fail("the settings sheet did not scroll to the ABOUT section");
+                    return;
+                }
+                if (!cloud.HasAnimatedProperties)
+                {
+                    Fail("the mod cloud drive button did not start its flash animation");
+                    return;
+                }
+                if (!cloud.IsEnabled || !cloud.IsHitTestVisible)
+                {
+                    Fail("the mod cloud drive button cannot be clicked while it flashes");
+                    return;
+                }
+                MethodInfo opacityFactory = player.GetMethod("ModFlashOpacity", BindingFlags.Static | BindingFlags.NonPublic);
+                MethodInfo borderFactory = player.GetMethod("ModFlashBorder", BindingFlags.Static | BindingFlags.NonPublic);
+                if (opacityFactory == null || borderFactory == null)
+                {
+                    Fail("the mod cloud drive flash timelines are missing");
+                    return;
+                }
+                var opacityFlash = (DoubleAnimation)opacityFactory.Invoke(null, null);
+                if (opacityFlash.Duration.TimeSpan.TotalSeconds != 1.5 || !opacityFlash.AutoReverse
+                    || !opacityFlash.RepeatBehavior.Equals(new RepeatBehavior(1.0)))
+                {
+                    Fail("the mod cloud drive button flash is not 3 seconds (1.5 s each way)");
+                    return;
+                }
+                var borderFlash = (ColorAnimation)borderFactory.Invoke(null, null);
+                if (borderFlash.From != ((SolidColorBrush)yellow).Color
+                    || borderFlash.Duration.TimeSpan.TotalSeconds != 1.5 || !borderFlash.AutoReverse)
+                {
+                    Fail("the mod cloud drive button border does not flash in the manager's Yellow for 3 seconds");
+                    return;
+                }
+                showHint.Invoke(view, new object[] { "请在管理器部署页执行部署" });
+                string expected = (string)asm.GetType("Hd2Qd.HD2Music.I18n", true)
+                    .GetMethod("Text", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { "请在管理器部署页执行部署" });
+                if (told != expected)
+                {
+                    Fail("the manager hint did not use the localized text: " + told);
                     return;
                 }
                 Pass("all status parts keep one font baseline after I18n.Apply, including CJK text");

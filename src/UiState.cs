@@ -32,6 +32,16 @@ public sealed class UiState
 
 	public bool ModHandshaked;
 
+	/// <summary>True once the manager's library was read; false while unreadable, so the
+	/// status bar falls back to the disk-only order instead of claiming the mod is missing.</summary>
+	public bool ModManagerKnown;
+
+	public bool ModInLibrary;
+
+	public bool ModEnabled;
+
+	public bool ModDeployed;
+
 	public string State = "idle";
 
 	public string Title = "";

@@ -251,6 +251,10 @@ namespace Hd2Qd.HD2Music
 
         static Engine EnsureEngine(Dictionary<string, object> host)
         {
+            if (host != null && host.TryGetValue("home", out object home) && home is string path && path.Length > 0)
+            {
+                DataHub.HomeOverride = path;
+            }
             if (_engine != null)
             {
                 return _engine;

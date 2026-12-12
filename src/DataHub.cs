@@ -185,6 +185,14 @@ sealed partial class DataHub
 
 	bool _modInstalled;
 
+	/// <summary>The manager's settings folder as its host names it; the default covers a
+	/// plugin opened outside a manager.</summary>
+	internal static string HomeOverride;
+
+	DateTime _nextPresenceScan;
+
+	ModPresence _presence;
+
 	string _note;
 
 	bool _handshaked;
@@ -268,6 +276,31 @@ sealed partial class DataHub
 				_nextModInstalledScan = DateTime.UtcNow.AddSeconds(1.0);
 			}
 			return _modInstalled;
+		}
+	}
+
+	/// <summary>Whether the manager's library holds the mod, has it on, and the game's data
+	/// folder has its patch. Cached for one second because the status bar reads it every
+	/// 300 ms. Known is false while the library is unreadable, so the status bar can keep
+	/// its disk-only fallback instead of claiming the mod is missing.</summary>
+	public bool ModManagerKnown => Presence.Known;
+
+	public bool ModInLibrary => Presence.InLibrary;
+
+	public bool ModEnabled => Presence.Enabled;
+
+	public bool ModDeployed => Presence.Deployed;
+
+	ModPresence Presence
+	{
+		get
+		{
+			if (DateTime.UtcNow >= _nextPresenceScan)
+			{
+				_presence = ModPresence.Read(HomeOverride ?? Util.SettingsHome, GameDataDir(_pid != null ? _pid() : 0));
+				_nextPresenceScan = DateTime.UtcNow.AddSeconds(1.0);
+			}
+			return _presence ?? new ModPresence();
 		}
 	}
 

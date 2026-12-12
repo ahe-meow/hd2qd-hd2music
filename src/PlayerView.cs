@@ -12,6 +12,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
@@ -42,6 +43,9 @@ namespace Hd2Qd.HD2Music
         Button _accountButton;
         Border _sheet;
         Grid _overlay;
+        ScrollViewer _sheetScroll;
+        FrameworkElement _aboutSection;
+        Button _modCloudButton;
 
         // The SMTC follow surface: a scrim over rows 1-2 with one now-playing card, built once
         // and painted from the snapshot. The settings sheet stays above it and the title bar
@@ -254,9 +258,12 @@ namespace Hd2Qd.HD2Music
         TextBlock _statusFfmpeg;
         TextBlock _statusModVersion;
 
-        // The one clickable state. The click guard, the mapping and the painted visuals all
+        // The unknown-version key: the mapping, the painted visuals and the click action all
         // compare against this literal, so the affordance cannot drift from the action.
         internal const string UnknownModKey = "Mod版本未知，点击导入发布文件";
+        internal const string ModMissingTip = "点击打开设置 → 关于 → 原模块网盘";
+        internal const string ModDisabledTip = "请在管理器库页中启用 HD2 Music";
+        internal const string ModUndeployedTip = "请在管理器部署页执行部署";
 
         bool _draggingProgress;
         bool _stopped;
@@ -638,25 +645,119 @@ namespace Hd2Qd.HD2Music
             return bar;
         }
 
+        internal enum ModStatusAction
+        {
+            None,
+            Import,
+            AboutCloudDrive,
+            EnableHint,
+            DeployHint
+        }
+
+        internal static ModStatusAction ModStatusActionFor(UiState state)
+        {
+            if (!string.IsNullOrEmpty(state.ModImportStage))
+            {
+                return ModStatusAction.None;
+            }
+            if (state.ModManagerKnown)
+            {
+                if (!state.ModInLibrary) return ModStatusAction.AboutCloudDrive;
+                if (!state.ModEnabled) return ModStatusAction.EnableHint;
+                if (!state.ModDeployed) return ModStatusAction.DeployHint;
+            }
+            return ModStatusKey(state) == UnknownModKey ? ModStatusAction.Import : ModStatusAction.None;
+        }
+
         void OnModVersionClick()
         {
-            // Only the unknown state offers the import action; the game/mod/heartbeat states,
-            // an in-flight import and a known version are all read-only.
-            if (_engine.IsModImportBusy
-                || ModStatusKey(_engine.Snapshot()) != UnknownModKey)
+            switch (ModStatusActionFor(_engine.Snapshot()))
+            {
+                case ModStatusAction.Import:
+                    if (_engine.IsModImportBusy)
+                    {
+                        return;
+                    }
+                    Microsoft.Win32.OpenFileDialog dialog = new Microsoft.Win32.OpenFileDialog
+                    {
+                        Title = I18n.Text("选择新版 HD2 Music 发布 ZIP"),
+                        Filter = I18n.Text("发布 ZIP|*.zip")
+                    };
+                    if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+                    {
+                        _engine.ImportUnlock(dialog.FileName);
+                        Refresh();
+                    }
+                    break;
+                case ModStatusAction.AboutCloudDrive:
+                    OpenAboutCloudDrive();
+                    break;
+                case ModStatusAction.EnableHint:
+                    ShowModHint(ModDisabledTip);
+                    break;
+                case ModStatusAction.DeployHint:
+                    ShowModHint(ModUndeployedTip);
+                    break;
+            }
+        }
+
+        void OpenAboutCloudDrive()
+        {
+            OpenSheet();
+            if (_sheetScroll == null || _aboutSection == null)
             {
                 return;
             }
-            Microsoft.Win32.OpenFileDialog dialog = new Microsoft.Win32.OpenFileDialog
+            _sheetScroll.UpdateLayout();
+            Point at = _aboutSection.TransformToAncestor(_sheetScroll).Transform(new Point(0.0, 0.0));
+            _sheetScroll.ScrollToVerticalOffset(_sheetScroll.VerticalOffset + at.Y - 8.0);
+            _sheetScroll.UpdateLayout();
+            if (_modCloudButton != null)
             {
-                Title = I18n.Text("选择新版 HD2 Music 发布 ZIP"),
-                Filter = I18n.Text("发布 ZIP|*.zip")
-            };
-            if (dialog.ShowDialog(Window.GetWindow(this)) == true)
-            {
-                _engine.ImportUnlock(dialog.FileName);
-                Refresh();
+                _modCloudButton.BeginAnimation(OpacityProperty, ModFlashOpacity());
+                Color yellow = ((SolidColorBrush)Theme.Yellow).Color;
+                SolidColorBrush border = new SolidColorBrush(yellow);
+                _modCloudButton.BorderBrush = border;
+                ColorAnimation flash = ModFlashBorder();
+                flash.Completed += delegate
+                {
+                    if (ReferenceEquals(_modCloudButton.BorderBrush, border))
+                    {
+                        _modCloudButton.ClearValue(Control.BorderBrushProperty);
+                    }
+                };
+                border.BeginAnimation(SolidColorBrush.ColorProperty, flash);
             }
+        }
+
+        internal static DoubleAnimation ModFlashOpacity()
+        {
+            return new DoubleAnimation(1.0, 0.25, TimeSpan.FromSeconds(1.5))
+            {
+                AutoReverse = true,
+                RepeatBehavior = new RepeatBehavior(1.0)
+            };
+        }
+
+        internal static ColorAnimation ModFlashBorder()
+        {
+            return new ColorAnimation(((SolidColorBrush)Theme.Yellow).Color,
+                ((SolidColorBrush)Theme.Grid).Color, TimeSpan.FromSeconds(1.5))
+            {
+                AutoReverse = true,
+                RepeatBehavior = new RepeatBehavior(1.0)
+            };
+        }
+
+        void ShowModHint(string key)
+        {
+            string text = I18n.Text(key);
+            if (_host != null && _host.TryGetValue("tell", out object tell) && tell is Action<string> action)
+            {
+                action(text);
+                return;
+            }
+            MessageBox.Show(Window.GetWindow(this), text, "HD2 Music", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         static TextBlock StatusPart(StackPanel row, string text)
@@ -2915,6 +3016,7 @@ namespace Hd2Qd.HD2Music
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             };
+            _sheetScroll = scroll;
             StackPanel body = new StackPanel { Margin = new Thickness(22.0, 18.0, 22.0, 22.0) };
 
             DockPanel header = new DockPanel { LastChildFill = false, Margin = new Thickness(0.0, 0.0, 0.0, 4.0) };
@@ -3108,7 +3210,8 @@ namespace Hd2Qd.HD2Music
             body.Children.Add(diagnosticsRow);
             body.Children.Add(_diagnosticsText);
 
-            body.Children.Add(SheetSection("ABOUT"));
+            _aboutSection = SheetSection("ABOUT");
+            body.Children.Add(_aboutSection);
             body.Children.Add(new TextBlock
             {
                 Text = "原版作者：127_MU@BiliBili。本项目仅是对其 HD2 Music Mod 与网易云在线助手的移植与优化，不包含模组文件。游戏内显示歌词需要同作者的 HD2 Music Mod，请到 127_MU@BiliBili 个人主页或原模块网盘获取。",
@@ -3119,7 +3222,8 @@ namespace Hd2Qd.HD2Music
             });
             StackPanel links = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 10.0, 0.0, 0.0) };
             links.Children.Add(GhostButton("原作者主页", delegate { OpenUrl("https://space.bilibili.com/283469182"); }));
-            links.Children.Add(GhostButton("原模块网盘", delegate { OpenUrl("https://yun.139.com/shareweb/#/w/i/2yA8K4Bpnhqck"); }));
+            _modCloudButton = GhostButton("原模块网盘", delegate { OpenUrl("https://yun.139.com/shareweb/#/w/i/2yA8K4Bpnhqck"); });
+            links.Children.Add(_modCloudButton);
             links.Children.Add(GhostButton("本项目仓库", delegate { OpenUrl("https://github.com/ahe-meow/hd2qd-hd2music"); }));
             body.Children.Add(links);
             body.Children.Add(new TextBlock
@@ -3512,6 +3616,12 @@ namespace Hd2Qd.HD2Music
         internal static string ModStatusKey(UiState state)
         {
             if (!string.IsNullOrEmpty(state.ModImportStage)) return state.ModImportStage;
+            if (state.ModManagerKnown)
+            {
+                if (!state.ModInLibrary) return "Mod未安装";
+                if (!state.ModEnabled) return "Mod未启用";
+                if (!state.ModDeployed) return "Mod未部署";
+            }
             if (!state.GameRunning) return "游戏未启动";
             if (!state.ModInstalled) return "Mod未安装";
             if (!state.GameBeat && !state.ModHandshaked) return "游戏启动中";
@@ -3534,11 +3644,19 @@ namespace Hd2Qd.HD2Music
             string key = ModStatusKey(state);
             bool importing = !string.IsNullOrEmpty(state.ModImportStage);
             bool unknown = key == UnknownModKey;
+            bool missing = state.ModManagerKnown && !state.ModInLibrary;
+            bool disabled = state.ModManagerKnown && state.ModInLibrary && !state.ModEnabled;
+            bool undeployed = state.ModManagerKnown && state.ModInLibrary && state.ModEnabled && !state.ModDeployed;
+            bool actionable = missing || disabled || undeployed;
             return new ModStatusAppearance
             {
-                Foreground = (importing || unknown) ? Theme.Yellow : Theme.Muted,
-                Cursor = unknown ? Cursors.Hand : Cursors.Arrow,
-                ToolTipKey = unknown ? "Mod版本未知，完整说明见诊断页" : null
+                Foreground = (importing || unknown || actionable) ? Theme.Yellow : Theme.Muted,
+                Cursor = (unknown || actionable) ? Cursors.Hand : Cursors.Arrow,
+                ToolTipKey = unknown ? "Mod版本未知，完整说明见诊断页"
+                    : missing ? ModMissingTip
+                    : disabled ? ModDisabledTip
+                    : undeployed ? ModUndeployedTip
+                    : null
             };
         }
 

@@ -46,6 +46,7 @@
     <Compile Include="Lyrics.cs" />
     <Compile Include="LyricWord.cs" />
     <Compile Include="Mania.cs" />
+    <Compile Include="ModPresence.cs" />
     <Compile Include="NeteaseClient.cs" />
     <Compile Include="OSError.cs" />
     <Compile Include="PcmSource.cs" />
