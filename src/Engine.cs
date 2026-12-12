@@ -164,6 +164,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private DataHub _dataHub;
 
 	private bool _lockedOut;
+	private DateTime _volumeSavedAt;
 
 	// read-only follow of an external player through Windows SMTC; never owns playback
 	private bool _smtcFollow;
@@ -1252,6 +1253,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			if (Player != null)
 			{
+				WriteSetting("ncm_volume.txt", Player.Volume.ToString(CultureInfo.InvariantCulture));
 				// closing a session parks the transport: reopening restores the queue but
 				// never starts audio by itself
 				if (Player.Active && _state == "playing")
@@ -4133,9 +4135,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_lyricsEnabled = ReadSetting("ncm_lyrics_enabled.txt", "1") != "0";
 		// the helper owns the state file when it holds the lock; never follow from here
 		_smtcFollow = !_lockedOut && ReadSetting("ncm_plugin_smtc.txt", "0") == "1";
+		int savedVolume = 65;
+		if (int.TryParse(ReadSetting("ncm_volume.txt", null), NumberStyles.Integer,
+			CultureInfo.InvariantCulture, out int volume))
+		{
+			savedVolume = Math.Max(0, Math.Min(100, volume));
+		}
 		lock (_lock)
 		{
-			Player.Volume = 65;
+			Player.Volume = savedVolume;
 		}
 	}
 
@@ -7156,6 +7164,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			Player.SetVolume(volume);
 			SaveQueue();
+			// DragVolume fires per mouse move; keep the restart fallback without a file write
+			// on every pixel.
+			if (DateTime.UtcNow >= _volumeSavedAt)
+			{
+				WriteSetting("ncm_volume.txt", Player.Volume.ToString(CultureInfo.InvariantCulture));
+				_volumeSavedAt = DateTime.UtcNow.AddMilliseconds(500);
+			}
 		}
 	}
 

@@ -174,6 +174,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRawTextSurvivesI18n(asm);
             CheckSnapshotCaching(asm);
             CheckImportSizeCaps(asm);
+            CheckVolumePersistence(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3289,6 +3290,46 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+        }
+
+        static void CheckVolumePersistence(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-vol-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object first = engineOf(asm);
+            engineType.GetField("Root").SetValue(first, root);
+            try
+            {
+                engineType.GetMethod("Start", Type.EmptyTypes).Invoke(first, null);
+                engineType.GetMethod("SetVolume", new[] { typeof(int) }).Invoke(first, new object[] { 37 });
+                string saved = File.Exists(Path.Combine(root, "ncm_volume.txt"))
+                    ? File.ReadAllText(Path.Combine(root, "ncm_volume.txt")).Trim() : "";
+                if (saved != "37")
+                {
+                    Fail("volume was not persisted: '" + saved + "'");
+                    return;
+                }
+                ((IDisposable)first).Dispose();
+                first = null;
+                object second = engineOf(asm);
+                engineType.GetField("Root").SetValue(second, root);
+                engineType.GetMethod("Start", Type.EmptyTypes).Invoke(second, null);
+                object player = engineType.GetField("Player").GetValue(second);
+                int loaded = (int)player.GetType().GetField("Volume").GetValue(player);
+                ((IDisposable)second).Dispose();
+                if (loaded != 37)
+                {
+                    Fail("a restart did not restore volume: " + loaded);
+                    return;
+                }
+                Pass("volume survives a restart without a saved queue");
+            }
+            finally
+            {
+                try { if (first != null) ((IDisposable)first).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         static void CheckImportSizeCaps(Assembly asm)
