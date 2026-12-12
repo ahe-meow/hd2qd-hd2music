@@ -493,10 +493,10 @@ public sealed partial class Engine
 	/// <summary>Rows of the helper's state file, in order, so repeated keys
 	/// (<c>room_member</c>, <c>room_chat</c>, <c>lobby_room</c>, <c>room_queue_row</c>) survive:
 	/// the plain dictionary the rest of the mirror uses keeps only the last one.</summary>
-	static List<KeyValuePair<string, string>> HelperRows()
+	List<KeyValuePair<string, string>> HelperRows()
 	{
 		var rows = new List<KeyValuePair<string, string>>();
-		string text = Util.ReadText(Path.Combine(Util.Root, "ncm_state.txt"));
+		string text = Util.ReadText(Path.Combine(Root, "ncm_state.txt"));
 		if (string.IsNullOrEmpty(text))
 		{
 			return rows;
@@ -514,7 +514,7 @@ public sealed partial class Engine
 
 	/// <summary>Mirror the helper's room rows into the tab's view. Called only while the helper
 	/// holds the lock: this side must not invent a second room.</summary>
-	static void MirrorRoom(UiState obj)
+	void MirrorRoom(UiState obj)
 	{
 		List<KeyValuePair<string, string>> rows = HelperRows();
 		if (rows.Count == 0)

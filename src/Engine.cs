@@ -2687,42 +2687,102 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (action == "play" && PlayableHistoryId(arg))
 		{
 			LoadHistory();
-			RecentEntry item = _recent.FirstOrDefault(x => x.Id == arg);
-			if (item == null)
+			PlayFromHistory(_recent.FirstOrDefault(x => x.Id == arg));
+		}
+	}
+
+	/// <summary>A recent row follows the queue's rule: jump to the existing row when the
+	/// track is already queued, otherwise append it to the end. The queue is never rebuilt,
+	/// so the rest of the playlist survives the click.</summary>
+	void PlayFromHistory(RecentEntry item)
+	{
+		if (item == null)
+		{
+			Notice(I18n.Text("最近播放里没有这首歌"));
+			return;
+		}
+		int index;
+		lock (_lock)
+		{
+			index = QueueIndexOf(_queueTracks, item.Id);
+			if (index >= 0)
 			{
-				Notice(I18n.Text("最近播放里没有这首歌"));
+				_localPlaying = !string.IsNullOrEmpty(item.Path);
+			}
+		}
+		if (index >= 0)
+		{
+			StartPlayAt(index, 0.0);
+			return;
+		}
+		bool local = !string.IsNullOrEmpty(item.Path);
+		Track track = null;
+		if (local)
+		{
+			if (!File.Exists(item.Path))
+			{
+				Notice(I18n.Text("本地歌曲不存在"));
 				return;
 			}
-			if (!string.IsNullOrEmpty(item.Path) && File.Exists(item.Path))
+			LocalTrack row;
+			lock (_localGate)
 			{
-				LocalPlay(item.Id);
-				return;
+				row = _localTracks.FirstOrDefault(x => x.Id == item.Id);
 			}
-			Track[] found;
+			track = row == null
+				? new Track { Id = item.Id, Title = item.Title, Artist = item.Artist, LocalPath = item.Path }
+				: new Track
+				{
+					Id = row.Id, Title = row.Title, Artist = row.Artist, Album = row.Album,
+					Duration = row.Duration, LocalPath = row.Path, CoverStamp = row.CoverStamp ?? ""
+				};
+		}
+		else
+		{
 			try
 			{
-				found = Api.TrackNames(new[] { item.Id }).Values.ToArray();
+				track = Api.TrackNames(new[] { item.Id }).Values.FirstOrDefault();
 			}
 			catch
 			{
-				found = new Track[0];
+				track = null;
 			}
-			if (found.Length == 0)
+			if (track == null)
 			{
 				Notice(I18n.Text("最近播放里没有这首歌"));
 				return;
 			}
-			lock (_lock)
+		}
+		lock (_lock)
+		{
+			bool hadQueue = _queueTracks.Count > 0;
+			_queueTracks.Add(track);
+			index = _queueTracks.Count - 1;
+			_queueRevision++;
+			_localPlaying = local;
+			if (!hadQueue)
 			{
-				_queueTracks.Clear();
-				_queueTracks.AddRange(found);
 				_currentListId = "recent";
 				_currentList = I18n.Text("最近播放");
-				_index = 0;
-				_queueRevision++;
 			}
-			StartPlayAt(0, 0.0);
 		}
+		StartPlayAt(index, 0.0);
+	}
+
+	internal static int QueueIndexOf(List<Track> queue, string id)
+	{
+		if (queue == null || string.IsNullOrEmpty(id))
+		{
+			return -1;
+		}
+		for (int i = 0; i < queue.Count; i++)
+		{
+			if (queue[i] != null && string.Equals(queue[i].Id, id, StringComparison.Ordinal))
+			{
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	// --- 1.3.7 UI protocol ----------------------------------------------------------------

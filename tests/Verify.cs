@@ -184,6 +184,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckHistoryCover(asm);
             CheckSongDetailPayload(asm);
             CheckHistoryRecordsOnline(asm);
+            CheckHistoryQueueRule(asm);
             CheckVisibleTextKeys(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
@@ -3551,6 +3552,41 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("song-detail payload wraps ids in objects, as /api/v3/song/detail requires");
+        }
+
+        static void CheckHistoryQueueRule(Assembly asm)
+        {
+            Type engine = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type track = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo indexOf = engine.GetMethod("QueueIndexOf", BindingFlags.Static | BindingFlags.NonPublic);
+            if (indexOf == null)
+            {
+                Fail("Engine.QueueIndexOf is missing");
+                return;
+            }
+            Type listType = typeof(System.Collections.Generic.List<>).MakeGenericType(track);
+            object queue = Activator.CreateInstance(listType);
+            object first = Activator.CreateInstance(track);
+            track.GetField("Id").SetValue(first, "111");
+            object second = Activator.CreateInstance(track);
+            track.GetField("Id").SetValue(second, "222");
+            listType.GetMethod("Add").Invoke(queue, new[] { first });
+            listType.GetMethod("Add").Invoke(queue, new[] { second });
+            int found = (int)indexOf.Invoke(null, new[] { queue, "222" });
+            int missing = (int)indexOf.Invoke(null, new[] { queue, "333" });
+            if (found != 1 || missing != -1)
+            {
+                Fail("queue lookup is wrong: found=" + found + " missing=" + missing);
+                return;
+            }
+            string source = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!source.Contains("void PlayFromHistory(")
+                || MethodBody(source, "void PlayFromHistory(RecentEntry item)").Contains("_queueTracks.Clear()"))
+            {
+                Fail("clicking a recent track still rebuilds the queue");
+                return;
+            }
+            Pass("a recent track jumps inside the queue or appends to its end");
         }
 
         static void CheckHistoryRecordsOnline(Assembly asm)
@@ -15353,16 +15389,15 @@ namespace Hd2Qd.HD2Music.Verify
             // SnapshotRoom now runs after the engine lock, and while locked out the helper's
             // room is mirrored into obj.Room inside it. The plugin's own session is empty
             // there, so running SnapshotRoom anyway would overwrite the mirror with nothing.
-            // MirrorRoom reads Util.Root (the real state dir), so the file is saved/restored.
-            string mirrorState = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HD2Phone", "ncm_state.txt");
-            bool hadMirror = File.Exists(mirrorState);
-            byte[] savedMirror = hadMirror ? File.ReadAllBytes(mirrorState) : null;
+            // The mirror reads the engine's own Root, so the test uses a temp state dir
+            // instead of touching the live %LOCALAPPDATA% file (a running game holds it).
+            string mirrorRoot = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-" + Guid.NewGuid().ToString("N"));
             object mirrorEngine = engineOf(asm);
+            engineType.GetField("Root").SetValue(mirrorEngine, mirrorRoot);
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(mirrorState));
-                File.WriteAllText(mirrorState,
+                Directory.CreateDirectory(mirrorRoot);
+                File.WriteAllText(Path.Combine(mirrorRoot, "ncm_state.txt"),
                     "time=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + "\nroom_role=host\nroom_notice=镜像\nroom_member=host\t1\t\n");
                 engineType.GetField("_lockedOut", priv).SetValue(mirrorEngine, true);
                 object mirrored = snapshot.Invoke(mirrorEngine, null);
@@ -15379,20 +15414,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
-                try
-                {
-                    if (hadMirror)
-                    {
-                        File.WriteAllBytes(mirrorState, savedMirror);
-                    }
-                    else
-                    {
-                        File.Delete(mirrorState);
-                    }
-                }
-                catch
-                {
-                }
+                try { Directory.Delete(mirrorRoot, true); } catch { }
             }
         }
 
