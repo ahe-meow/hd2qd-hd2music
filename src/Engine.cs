@@ -494,7 +494,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			signature = unchecked(signature * 31 + (track == null || track.Id == null ? 0 : track.Id.GetHashCode()));
 		}
 		signature = unchecked(signature * 31 + _queueTracks.Count);
-		if (_shufflePlan != null && signature == _shufflePlanSignature)
+		if (_shufflePlan != null && _shufflePlan.Count > 0 && signature == _shufflePlanSignature)
 		{
 			return _shufflePlan;
 		}
@@ -7024,17 +7024,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			for (int pass = 0; pass < 2; pass++)
 			{
 				List<Track> plan = EnsureShufflePlanLocked();
-				while (plan.Count > 0)
+				foreach (Track next in plan)
 				{
-					Track next = plan[0];
-					plan.RemoveAt(0);
 					int at = _queueTracks.IndexOf(next);
 					if (at >= 0 && at != _index && !IsBlocked(at))
 					{
 						return at;
 					}
 				}
-				// one full shuffled round is used up: start another
+				// one full shuffled round is used up: start another. Peeking must never
+				// consume the plan: the automix prefetch asks for the next row on every tick.
 				_shufflePlan = null;
 			}
 			return _queueTracks.Count;

@@ -951,18 +951,7 @@ namespace Hd2Qd.HD2Music
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0.0, 6.0, 0.0, 0.0)
             };
-            spectrumRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80.0) });
-            spectrumRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            spectrumRow.Children.Add(new TextBlock
-            {
-                Text = "SPECTRUM",
-                FontFamily = Theme.Font("Mono"),
-                FontSize = 8.5,
-                Foreground = Theme.Muted,
-                VerticalAlignment = VerticalAlignment.Center
-            });
             _spectrum = new SpectrumBars { Height = 20.0, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(_spectrum, 1);
             spectrumRow.Children.Add(_spectrum);
             Grid.SetRow(spectrumRow, 2);
             left.Children.Add(spectrumRow);

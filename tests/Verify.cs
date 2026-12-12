@@ -3833,15 +3833,25 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 MethodInfo next = engineType.GetMethod("NextPosition", nf);
+                int got = (int)next.Invoke(engine, new object[] { true, false });
+                int repeated = (int)next.Invoke(engine, new object[] { true, false });
+                if (got != repeated)
+                {
+                    Fail("asking for the next track twice changed it: " + got + " then " + repeated);
+                    return;
+                }
                 foreach (int expected in upcoming)
                 {
-                    int got = (int)next.Invoke(engine, new object[] { true, false });
                     if (got != expected)
                     {
                         Fail("upcoming row " + expected + " played as " + got);
                         return;
                     }
+                    // mimic the real transition: the started row leaves the plan
+                    var plan = (System.Collections.IList)engineType.GetField("_shufflePlan", nf).GetValue(engine);
+                    plan?.Remove(queue[got]);
                     engineType.GetField("_index", nf).SetValue(engine, got);
+                    got = (int)next.Invoke(engine, new object[] { true, false });
                 }
                 Pass("the shuffle preview order is the playback order");
             }
