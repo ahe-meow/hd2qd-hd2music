@@ -282,6 +282,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUnplayableSkip(asm);
             CheckPlaybackTolerance(asm);
             CheckDiagnosticsLink(asm);
+            CheckDiagnosticsHelperMirror(asm);
             CheckDiagnosticsMirror(asm);
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
@@ -15242,7 +15243,7 @@ namespace Hd2Qd.HD2Music.Verify
         /// <summary>The game's diagnostics modal reads ncm_helper_diagnostics.txt. When the helper
         /// is not the one running, the plugin has to publish its own events there or the page
         /// shows "未读取到助手日志" — the exact failure this check pins down.</summary>
-        static void CheckDiagnosticsMirror(Assembly asm)
+        static void CheckDiagnosticsHelperMirror(Assembly asm)
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
             MethodInfo note = engineType?.GetMethod("Diagnostic", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
@@ -15314,6 +15315,144 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.0 pins the game's data root to HD2Music while plugin settings stay in
+        /// HD2Phone. F7 reads ncm_diagnostics.txt / ncm_helper_diagnostics.txt from the mod root,
+        /// so a plugin-side mirror has to land there too; legacy sessions stay single-root.</summary>
+        static void CheckDiagnosticsMirror(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            MethodInfo note = engineType?.GetMethod("Diagnostic", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            MethodInfo export = engineType?.GetMethod("ExportDiagnostics");
+            MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            FieldInfo rootField = engineType?.GetField("Root", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo hubField = engineType?.GetField("_dataHub", BindingFlags.NonPublic | BindingFlags.Instance);
+            PropertyInfo effective = engineType?.GetProperty("EffectiveModRoot", BindingFlags.NonPublic | BindingFlags.Instance);
+            if (note == null || export == null || peek == null || ctor == null
+                || rootField == null || hubField == null || effective == null)
+            {
+                Fail("Engine.Diagnostic / ExportDiagnostics / the mod-root mirror surface is missing");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-legacy-" + Guid.NewGuid().ToString("N"));
+            string rustRoot = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-rust-" + Guid.NewGuid().ToString("N"));
+            string modRoot = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-mod-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rustRoot);
+            Directory.CreateDirectory(modRoot);
+            try
+            {
+                File.WriteAllText(Path.Combine(legacy, "hd2qd_mod_protocol.txt"),
+                    "protocol=rust2\npid=0\nsession=f1cf0ce90f76fb1f01814a70\n", Encoding.ASCII);
+                object hub = ctor.Invoke(new object[] { legacy, rustRoot, modRoot, (Func<int>)(() => 0), null });
+                peek.Invoke(hub, null);
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, legacy);
+                hubField.SetValue(engine, hub);
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer");
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(legacy, "ffmpeg.exe"), Path.Combine(legacy, "ncm_game_alive.txt"));
+                engineType.GetField("Player").SetValue(engine, player);
+                if (!Same((string)hubType.GetProperty("ModRoot").GetValue(hub), modRoot))
+                {
+                    Fail("a 1.5.0 protocol marker did not pin the mod-visible root");
+                    return;
+                }
+                note.Invoke(engine, new object[] { "mirror-probe", "line" });
+                // the upstream helper can write its own line into the 1.5.0 mod root only;
+                // the exported helper_log= must surface it, not just the legacy-root copy
+                string modOnlyLine = "mod-root-only-helper-marker";
+                File.AppendAllText(Path.Combine(modRoot, "ncm_helper_diagnostics.txt"), modOnlyLine + "\n");
+                object returned = export.Invoke(engine, null);
+
+                string modHelper = Path.Combine(modRoot, "ncm_helper_diagnostics.txt");
+                if (!File.Exists(modHelper))
+                {
+                    Fail("plugin diagnostics are missing from the 1.5.0 mod root helper log");
+                    return;
+                }
+                string modHelperText = File.ReadAllText(modHelper);
+                if (!modHelperText.Contains("mirror-probe") || !modHelperText.Contains("line"))
+                {
+                    Fail("the mod-root helper log lost the diagnostic event or its detail: " + modHelperText);
+                    return;
+                }
+                string modDiag = Path.Combine(modRoot, "ncm_diagnostics.txt");
+                string modDiagText = File.Exists(modDiag) ? File.ReadAllText(modDiag) : "";
+                if (!modDiagText.Contains("mod_state_root=" + modRoot))
+                {
+                    Fail("the exported diagnostics are missing from the 1.5.0 mod root");
+                    return;
+                }
+                if (!modDiagText.Contains(modOnlyLine))
+                {
+                    Fail("exported helper_log= does not include the 1.5.0 mod-root helper log");
+                    return;
+                }
+                if (!File.Exists(Path.Combine(legacy, "ncm_helper_diagnostics.txt"))
+                    || !File.Exists(Path.Combine(legacy, "ncm_diagnostics.txt")))
+                {
+                    Fail("mirroring into the mod root must keep the legacy HD2Phone files intact");
+                    return;
+                }
+                if (!Same((string)returned, Path.Combine(legacy, "ncm_diagnostics.txt")))
+                {
+                    Fail("ExportDiagnostics must still return the legacy path, got " + returned);
+                    return;
+                }
+
+                // A legacy-only session has no marker: one root, and no stray files in HD2Music.
+                string plainLegacy = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-plain-" + Guid.NewGuid().ToString("N"));
+                string plainMod = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-plain-mod-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(plainLegacy);
+                Directory.CreateDirectory(plainMod);
+                try
+                {
+                    object plainHub = ctor.Invoke(new object[] { plainLegacy, rustRoot, plainMod, (Func<int>)(() => 0), null });
+                    peek.Invoke(plainHub, null);
+                    object plainEngine = engineOf(asm);
+                    rootField.SetValue(plainEngine, plainLegacy);
+                    hubField.SetValue(plainEngine, plainHub);
+                    engineType.GetField("Player").SetValue(plainEngine, Activator.CreateInstance(playerType,
+                        Path.Combine(plainLegacy, "ffmpeg.exe"), Path.Combine(plainLegacy, "ncm_game_alive.txt")));
+                    if (!Same((string)effective.GetValue(plainEngine), plainLegacy))
+                    {
+                        Fail("a legacy-only session must keep the plugin root as the mod-visible root");
+                        return;
+                    }
+                    note.Invoke(plainEngine, new object[] { "legacy-probe", "line" });
+                    export.Invoke(plainEngine, null);
+                    if (File.Exists(Path.Combine(plainMod, "ncm_helper_diagnostics.txt"))
+                        || File.Exists(Path.Combine(plainMod, "ncm_diagnostics.txt")))
+                    {
+                        Fail("a legacy-only session must not write diagnostics into the mod root");
+                        return;
+                    }
+                }
+                finally
+                {
+                    foreach (string dir in new[] { plainLegacy, plainMod })
+                    {
+                        try { Directory.Delete(dir, true); } catch { }
+                    }
+                }
+                Pass("diagnostics mirror into the 1.5.0 mod root while legacy sessions stay single-root");
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("diagnostics mod-root mirror threw " + inner.GetType().Name + ": " + inner.Message);
+            }
+            finally
+            {
+                foreach (string dir in new[] { legacy, rustRoot, modRoot })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
             }
         }
 

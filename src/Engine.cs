@@ -8554,6 +8554,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Diagnostics are read by the game's F7 page from the mod's state root. In a 1.5.0
+	/// session that root is HD2Music, not the plugin's HD2Phone settings folder, so publish to
+	/// both. The legacy path is always written first to keep older mod versions unchanged.</summary>
+	private string WriteRootFile(string name, string content)
+	{
+		string file = Path.Combine(Root, name);
+		Util.AtomicWrite(file, content);
+		if (!string.Equals(EffectiveModRoot, Root, StringComparison.OrdinalIgnoreCase))
+		{
+			Util.AtomicWrite(ModPath(name), content);
+		}
+		return file;
+	}
+
 	/// <summary>Append one plugin-side event to the file the game's diagnostics page labels
 	/// "助手最近日志". The upstream helper writes the same path when it is the one playing; in a
 	/// helper-free run these lines are the only evidence the page has. Never throws: playback,
@@ -8587,8 +8601,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					_diagnosticLog.RemoveAt(0);
 				}
-				Util.AtomicWrite(Path.Combine(Root, "ncm_helper_diagnostics.txt"),
-					string.Join("\n", _diagnosticLog) + "\n");
+				WriteRootFile("ncm_helper_diagnostics.txt", string.Join("\n", _diagnosticLog) + "\n");
 			}
 		}
 		catch
@@ -8721,13 +8734,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				list.Add("diagnostic_audio=" + Util.Clean(_playbackError));
 			}
 		}
-		string file = Path.Combine(Root, "ncm_diagnostics.txt");
-		list.Add("helper_log=" + Util.Clean(ReadHelperLog(Root)));
+		string file = null;
+		list.Add("helper_log=" + Util.Clean(ReadHelperLog(EffectiveModRoot)));
 		try
 		{
 			FileInfo info = new FileInfo(ModPath("ncm_state.txt"));
 			list.Add("state_file_written=" + (info.Exists ? info.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "never"));
-			Util.AtomicWrite(file, string.Join("\n", list) + "\n");
+			file = WriteRootFile("ncm_diagnostics.txt", string.Join("\n", list) + "\n");
 			lock (_lock)
 			{
 				_notice = "已导出诊断：" + file;
