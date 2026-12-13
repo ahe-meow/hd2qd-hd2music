@@ -401,7 +401,21 @@ sealed partial class DataHub
 		}
 		_pendingRequest = request;
 		_pendingRoot = root;
-		_rust2 = root != null && _rustRoot != null && string.Equals(root, _rustRoot, StringComparison.OrdinalIgnoreCase);
+		if (request == null)
+		{
+			// A delivered shell stops rewriting start.dat, so an expired request is not a new
+			// session. Keep the protocol root for this pid or the engine would publish F7 state
+			// into HD2Phone after the game already pinned HD2Music for its whole process.
+			if (!Handshaked)
+			{
+				_rust2 = false;
+			}
+		}
+		else
+		{
+			_rust2 = root != null && _rustRoot != null
+				&& string.Equals(root, _rustRoot, StringComparison.OrdinalIgnoreCase);
+		}
 		if (request == null)
 		{
 			lock (_stateLock)

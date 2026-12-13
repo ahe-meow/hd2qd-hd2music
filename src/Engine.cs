@@ -120,6 +120,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	static readonly string RustModRoot = Path.Combine(
 		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HD2Music");
 
+	internal static string LockRootOverride;
+
+	internal static string RustLockRootOverride;
+
 	public readonly string Root;
 
 	internal string EffectiveModRoot => _dataHub != null ? _dataHub.ModRoot : Root;
@@ -1145,8 +1149,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		// Both helper generations may be installed. Holding only one lock would let a running
 		// helper publish ncm_state.txt in the other root while this window plays the same song.
-		bool legacy = TryLockOne(Root);
-		bool rust = TryLockOne(RustDataRoot);
+		bool legacy = TryLockOne(LockRootOverride ?? Root);
+		bool rust = TryLockOne(RustLockRootOverride ?? RustDataRoot);
 		if (!legacy || !rust)
 		{
 			foreach (FileStream file in _locks)

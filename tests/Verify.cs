@@ -96,6 +96,16 @@ namespace Hd2Qd.HD2Music.Verify
             }
             Pass("loads from bytes, as PluginFiles.Load does");
 
+            // Off-screen tests must never contend with a running helper/game for ncm_helper.lock.
+            Type verifyEngine = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            string lockRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-locks-" + Guid.NewGuid().ToString("N"));
+            string legacyLockRoot = Path.Combine(lockRoot, "legacy");
+            string rustLockRoot = Path.Combine(lockRoot, "rust");
+            Directory.CreateDirectory(legacyLockRoot);
+            Directory.CreateDirectory(rustLockRoot);
+            verifyEngine.GetField("LockRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, legacyLockRoot);
+            verifyEngine.GetField("RustLockRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, rustLockRoot);
+
             if (asm.GetName().Name != "HD2QD.HD2Music")
             {
                 Fail("assembly name is " + asm.GetName().Name);
@@ -18351,7 +18361,8 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Engine must lock both helper roots and mirror from the fresh state root");
                 return;
             }
-            if (!source.Contains("TryLockOne(Root)") || !source.Contains("TryLockOne(RustDataRoot)"))
+            if (!source.Contains("TryLockOne(LockRootOverride ?? Root)")
+                || !source.Contains("TryLockOne(RustLockRootOverride ?? RustDataRoot)"))
             {
                 Fail("TryLock must cover HD2Phone and HD2Music-RustPreview/Data");
                 return;
@@ -18669,6 +18680,18 @@ namespace Hd2Qd.HD2Music.Verify
                 if (Same(BitConverter.ToString(receipt), BitConverter.ToString(nextReceipt)))
                 {
                     Fail("a changed 1.5.0 request must get a fresh signed receipt");
+                    return;
+                }
+
+                // The shell stops rewriting start.dat after loading. An old request must not
+                // move the active state root back to HD2Phone while this pid is still alive.
+                File.SetLastWriteTimeUtc(start, DateTime.UtcNow.AddMinutes(-5));
+                forceTick();
+                if ((string)hubType.GetProperty("ModRoot").GetValue(hub) != mod
+                    || (string)hubType.GetProperty("ModVersion").GetValue(hub) != "1.5.0"
+                    || !(bool)hubType.GetProperty("Handshaked").GetValue(hub))
+                {
+                    Fail("a stale 1.5.0 request must not switch the active state root after a delivered handshake");
                     return;
                 }
             }
