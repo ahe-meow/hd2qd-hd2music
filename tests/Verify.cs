@@ -134,6 +134,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check140HandshakePayload(asm);
             CheckRust2Receipt(asm);
             CheckModRootRouting(asm);
+            CheckRustLockRoots(asm);
             CheckRust2Handshake(asm);
             try { CheckRustImport(asm); }
             catch (Exception e)
@@ -17953,6 +17954,32 @@ namespace Hd2Qd.HD2Music.Verify
             return result;
         }
 
+        static void CheckRustLockRoots(Assembly asm)
+        {
+            string source = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!source.Contains("private bool TryLockOne(") || !source.Contains("string StateRootWithFreshFile()"))
+            {
+                Fail("Engine must lock both helper roots and mirror from the fresh state root");
+                return;
+            }
+            if (!source.Contains("TryLockOne(Root)") || !source.Contains("TryLockOne(RustDataRoot)"))
+            {
+                Fail("TryLock must cover HD2Phone and HD2Music-RustPreview/Data");
+                return;
+            }
+            if (!source.Contains("Path.Combine(StateRootWithFreshFile(), \"ncm_state.txt\")"))
+            {
+                Fail("helper mirror must read the fresh state root instead of the plugin root");
+                return;
+            }
+            if (!source.Contains("\"hd2\"") || !source.Contains("\"网易云\""))
+            {
+                Fail("the locked-out notice must recognise the Rust helper process");
+                return;
+            }
+            Pass("helper lock and mirror cover both legacy and RustPreview data roots");
+        }
+
         static void CheckModRootRouting(Assembly asm)
         {
             string source = File.ReadAllText(SourceOf("src", "Engine.cs"));
@@ -17979,9 +18006,10 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 foreach (string line in source.Split('\n'))
                 {
-                    if (line.Contains("\"" + file) && line.Contains("Path.Combine(")
-                        && !line.Contains("ModPath(") && !line.Contains("ModCmdPath(")
-                        && !line.Contains("root ?? \"\"") && !line.TrimStart().StartsWith("//"))
+					if (line.Contains("\"" + file) && line.Contains("Path.Combine(")
+						&& !line.Contains("ModPath(") && !line.Contains("ModCmdPath(")
+						&& !line.Contains("StateRootWithFreshFile()") && !line.Contains("Path.Combine(root,")
+						&& !line.Contains("root ?? \"\"") && !line.TrimStart().StartsWith("//"))
                     {
                         Fail("mod file still bypasses the active root: " + file + " — " + line.Trim());
                         return;

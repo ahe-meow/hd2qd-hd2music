@@ -170,7 +170,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private volatile bool _stopped;
 
-	private FileStream _lockFile;
+	private readonly List<FileStream> _locks = new List<FileStream>();
 
 	// answers the mod's Data Hub handshake; idle on 1.2.5 and older, whose body ships inline
 	private DataHub _dataHub;
@@ -1116,26 +1116,37 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// region is what decides who publishes; the pid in ncm_plugin_owner.txt is only a note to
 	/// ourselves — writing into the lock file would move the helper's own lock off byte 0.
 	/// </summary>
-	private bool TryLock()
+	private bool TryLockOne(string root)
 	{
+		FileStream file = new FileStream(Path.Combine(root, "ncm_helper.lock"),
+			FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
 		try
 		{
-			_lockFile = new FileStream(Path.Combine(Root, "ncm_helper.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-			_lockFile.Lock(0L, 1L);
+			file.Lock(0L, 1L);
+			_locks.Add(file);
+			return true;
 		}
 		catch
 		{
-			if (_lockFile != null)
+			try { file.Close(); } catch { }
+			return false;
+		}
+	}
+
+	private bool TryLock()
+	{
+		// Both helper generations may be installed. Holding only one lock would let a running
+		// helper publish ncm_state.txt in the other root while this window plays the same song.
+		bool legacy = TryLockOne(Root);
+		bool rust = TryLockOne(RustDataRoot);
+		if (!legacy || !rust)
+		{
+			foreach (FileStream file in _locks)
 			{
-				try
-				{
-					_lockFile.Close();
-				}
-				catch
-				{
-				}
-				_lockFile = null;
+				try { file.Unlock(0L, 1L); } catch { }
+				try { file.Close(); } catch { }
 			}
+			_locks.Clear();
 			_lockHolder = ReadOwner();
 			return false;
 		}
@@ -1181,7 +1192,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return "另一个进程持有播放锁，本窗口暂时不播放";
 		}
-		if (HolderName(_lockHolder).IndexOf("python", StringComparison.OrdinalIgnoreCase) >= 0)
+		string name = HolderName(_lockHolder);
+		if (name.IndexOf("python", StringComparison.OrdinalIgnoreCase) >= 0
+			|| name.IndexOf("hd2", StringComparison.OrdinalIgnoreCase) >= 0
+			|| name.IndexOf("网易云", StringComparison.Ordinal) >= 0)
 		{
 			return "网易云在线助手已在运行，播放交给它";
 		}
@@ -1362,24 +1376,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		catch
 		{
 		}
-		if (_lockFile != null)
+		foreach (FileStream file in _locks)
 		{
 			try
 			{
-				_lockFile.Unlock(0L, 1L);
+				file.Unlock(0L, 1L);
 			}
 			catch
 			{
 			}
 			try
 			{
-				_lockFile.Close();
+				file.Close();
 			}
 			catch
 			{
 			}
-			_lockFile = null;
 		}
+		_locks.Clear();
 		_session?.Dispose();
 		if (_smtc != null)
 		{
@@ -3633,10 +3647,34 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	string StateRootWithFreshFile()
+	{
+		long now = Epoch();
+		string[] roots = { RustDataRoot, RustModRoot, Root };
+		foreach (string root in roots)
+		{
+			string text = Util.ReadText(Path.Combine(root, "ncm_state.txt"));
+			if (string.IsNullOrEmpty(text))
+			{
+				continue;
+			}
+			foreach (string line in text.Split('\n'))
+			{
+				if (line.StartsWith("time=", StringComparison.Ordinal)
+					&& long.TryParse(line.Substring(5).Trim(), out long stamp)
+					&& Math.Abs(now - stamp) < 30)
+				{
+					return root;
+				}
+			}
+		}
+		return Root;
+	}
+
 	Dictionary<string, string> HelperState()
 	{
 		var values = new Dictionary<string, string>(StringComparer.Ordinal);
-		string text = Util.ReadText(ModPath("ncm_state.txt"));
+		string text = Util.ReadText(Path.Combine(StateRootWithFreshFile(), "ncm_state.txt"));
 		if (string.IsNullOrEmpty(text))
 		{
 			return values;
@@ -3659,7 +3697,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		var values = new List<string>();
 		string prefix = key + "=";
-		string text = Util.ReadText(ModPath("ncm_state.txt"));
+		string text = Util.ReadText(Path.Combine(StateRootWithFreshFile(), "ncm_state.txt"));
 		if (string.IsNullOrEmpty(text))
 		{
 			return values;
