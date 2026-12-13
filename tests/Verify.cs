@@ -133,6 +133,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check139HandshakePayload(asm);
             Check140HandshakePayload(asm);
             CheckRust2Receipt(asm);
+            CheckRust2Handshake(asm);
             try { CheckSmtcFollow(asm); }
             catch (Exception e)
             {
@@ -17943,6 +17944,179 @@ namespace Hd2Qd.HD2Music.Verify
                 result[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
             }
             return result;
+        }
+
+        static void CheckRust2Handshake(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Array rows = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array;
+            object row = null;
+            if (rows != null)
+            {
+                foreach (object candidate in rows)
+                {
+                    if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), "f1cf0ce90f76fb1f01814a70"))
+                    {
+                        row = candidate;
+                        break;
+                    }
+                }
+            }
+            if (row == null)
+            {
+                Fail("DataHub does not pin the 1.5.0 handshake session");
+                return;
+            }
+            Type payload = row.GetType();
+            FieldInfo rustField = payload.GetField("Rust2");
+            FieldInfo digestField = payload.GetField("Digest");
+            FieldInfo unlockField = payload.GetField("Unlock");
+            FieldInfo unlockedField = payload.GetField("UnlockedDigest");
+            if (rustField == null || !(bool)rustField.GetValue(row)
+                || (long)payload.GetField("Size").GetValue(row) != 348069L
+                || !Same((string)digestField.GetValue(row), "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536")
+                || unlockField.GetValue(row) != null || unlockedField.GetValue(row) != null)
+            {
+                Fail("DataHub's 1.5.0 row must pin size/digest without a legacy unlock header");
+                return;
+            }
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+            if (ctor == null || peek == null || tick == null)
+            {
+                Fail("DataHub is missing the dual-root constructor, Peek or Tick");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-legacy-" + Guid.NewGuid().ToString("N"));
+            string rust = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-rust-" + Guid.NewGuid().ToString("N"));
+            string mod = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-mod-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rust);
+            Directory.CreateDirectory(mod);
+            string savedDigest = (string)digestField.GetValue(row);
+            byte[] savedUnlock = (byte[])unlockField.GetValue(row);
+            string savedUnlocked = (string)unlockedField.GetValue(row);
+            try
+            {
+                byte[] stream = new byte[348069];
+                for (int i = 0; i < stream.Length; i++)
+                {
+                    stream[i] = (byte)(i * 29 + 7);
+                }
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    digestField.SetValue(row, BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant());
+                }
+                File.WriteAllBytes(Path.Combine(legacy, "hd2_music_stream.bin"), stream);
+                string request = "f1cf0ce90f76fb1f01814a70:1765600000:0x55aa\n";
+                string start = Path.Combine(rust, "hd2_music_start.dat");
+                File.WriteAllText(start, request, Encoding.ASCII);
+                object hub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                tick.Invoke(hub, null);
+                if ((string)hubType.GetProperty("ModVersion").GetValue(hub) != ""
+                    || File.Exists(Path.Combine(rust, "hd2_music_ready.dat")))
+                {
+                    Fail("1.5.0 session without an imported unlock must not claim a version or answer the shell");
+                    return;
+                }
+                byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
+                unlockField.SetValue(row, unlock);
+                unlockedField.SetValue(row, null);
+                tick.Invoke(hub, null);
+                string ready = Path.Combine(rust, "hd2_music_ready.dat");
+                string data = Path.Combine(rust, "hd2_music_data.dat");
+                if ((string)hubType.GetProperty("ModVersion").GetValue(hub) != "1.5.0"
+                    || !(bool)hubType.GetProperty("Handshaked").GetValue(hub)
+                    || (string)hubType.GetProperty("ModRoot").GetValue(hub) != mod
+                    || !File.Exists(ready) || !File.Exists(data))
+                {
+                    Fail("1.5.0 handshake did not deliver from the RustPreview root");
+                    return;
+                }
+                byte[] delivered = File.ReadAllBytes(data);
+                bool zeroed = true;
+                for (int i = 8; i < 40; i++)
+                {
+                    zeroed &= delivered[i] == 0;
+                }
+                byte[] receipt = File.ReadAllBytes(ready);
+                byte[] nonce = new byte[12];
+                Buffer.BlockCopy(receipt, 5, nonce, 0, 12);
+                byte[] expected = (byte[])asm.GetType("Hd2Qd.HD2Music.Rust2Receipt")
+                    .GetMethod("Seal", BindingFlags.Public | BindingFlags.Static)
+                    .Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce });
+                if (delivered.Length != stream.Length || !zeroed
+                    || !Same(BitConverter.ToString(receipt), BitConverter.ToString(expected)))
+                {
+                    Fail("1.5.0 data.dat must be zeroed at 8..39 and ready.dat must be a signed receipt");
+                    return;
+                }
+                for (int i = 0; i < stream.Length; i++)
+                {
+                    if (i >= 8 && i < 40) continue;
+                    if (delivered[i] != stream[i])
+                    {
+                        Fail("1.5.0 delivery changed bytes outside the unlock slot");
+                        return;
+                    }
+                }
+                string next = "f1cf0ce90f76fb1f01814a70:1765600001:0x55aa\n";
+                File.WriteAllText(start, next, Encoding.ASCII);
+                tick.Invoke(hub, null);
+                byte[] nextReceipt = File.ReadAllBytes(ready);
+                if (Same(BitConverter.ToString(receipt), BitConverter.ToString(nextReceipt)))
+                {
+                    Fail("a changed 1.5.0 request must get a fresh signed receipt");
+                    return;
+                }
+            }
+            finally
+            {
+                digestField.SetValue(row, savedDigest);
+                unlockField.SetValue(row, savedUnlock);
+                unlockedField.SetValue(row, savedUnlocked);
+                foreach (string dir in new[] { legacy, rust, mod })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            string oldRequest = "15116804c3fe493b73ce96db:1765600000:0x1\n";
+            string legacyRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-select-legacy-" + Guid.NewGuid().ToString("N"));
+            string rustRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-select-rust-" + Guid.NewGuid().ToString("N"));
+            string modRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-select-mod-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacyRoot);
+            Directory.CreateDirectory(rustRoot);
+            Directory.CreateDirectory(modRoot);
+            try
+            {
+                File.WriteAllText(Path.Combine(legacyRoot, "hd2_music_start.dat"), oldRequest, Encoding.ASCII);
+                File.WriteAllText(Path.Combine(rustRoot, "hd2_music_start.dat"), "f1cf0ce90f76fb1f01814a70:1765600000:0x55aa\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(Path.Combine(legacyRoot, "hd2_music_start.dat"), DateTime.UtcNow.AddMinutes(-1));
+                object hub = ctor.Invoke(new object[] { legacyRoot, rustRoot, modRoot, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                peek.Invoke(hub, null);
+                if ((string)hubType.GetProperty("ModRoot").GetValue(hub) != modRoot)
+                {
+                    Fail("a fresh RustPreview request must select the 1.5.0 state root");
+                    return;
+                }
+                File.SetLastWriteTimeUtc(Path.Combine(rustRoot, "hd2_music_start.dat"), DateTime.UtcNow.AddMinutes(-5));
+                File.SetLastWriteTimeUtc(Path.Combine(legacyRoot, "hd2_music_start.dat"), DateTime.UtcNow);
+                peek.Invoke(hub, null);
+                if ((string)hubType.GetProperty("ModRoot").GetValue(hub) != legacyRoot)
+                {
+                    Fail("an expired RustPreview request must not shadow a fresh legacy request");
+                    return;
+                }
+            }
+            finally
+            {
+                foreach (string dir in new[] { legacyRoot, rustRoot, modRoot })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            Pass("1.5.0 handshake selects the RustPreview root, delivers a zeroed stream and a signed receipt, and keeps legacy roots intact");
         }
 
         /// <summary>1.5.0 delivers the unlock through an HD2R2 receipt. The exact bytes are a
