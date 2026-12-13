@@ -8730,6 +8730,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("state_file=" + ModPath("ncm_state.txt"));
 			list.Add("mod_state_root=" + EffectiveModRoot);
 			list.Add("smtc_online_lyrics=upstream-only");
+			list.Add("smtc_online_note=" + I18n.Text("SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。"));
 			list.Add("account=" + Masked(_account));
 			list.Add("locked_out=" + (_lockedOut ? "yes" : "no"));
 			list.Add("lock_holder=" + ((_lockHolder > 0) ? (_lockHolder.ToString(CultureInfo.InvariantCulture) + " " + HolderName(_lockHolder)) : "-"));

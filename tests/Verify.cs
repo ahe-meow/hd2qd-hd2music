@@ -382,6 +382,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("upstream protocol gaps threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             CheckLyricSyncAndDiagnosticsUi(asm);
+            CheckSmtcPrivacyNote(asm);
             CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
             CheckPlaybackHonoursSelectedDevice(asm);
@@ -6376,6 +6377,65 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 3: the SMTC privacy boundary must be visible in a bug report as a
+        /// localized sentence — online lyric matching belongs to the official helper's SMTC
+        /// page, and the plugin only follows read-only. This check reads a diagnostics export;
+        /// it makes no network call and writes nothing outside its own temp root.</summary>
+        static void CheckSmtcPrivacyNote(Assembly asm)
+        {
+            const string zh = "SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。";
+            const string en = "Online lyric matching belongs to the official helper's SMTC page; this plugin only follows read-only and never sends title, artist, album or duration; turn it off on the helper's SMTC lyrics page.";
+
+            // The exact Chinese sentence is the key; it must live in both Lang files.
+            if (!WordsHas(zh))
+            {
+                Fail("missing bilingual diagnostic key for the SMTC privacy note");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo export = engineType.GetMethod("ExportDiagnostics");
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            FieldInfo mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            if (export == null || mode == null)
+            {
+                Fail("SMTC privacy note: Engine.ExportDiagnostics / I18n._mode seam is missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-smtcnote-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("Player").SetValue(engine, NewStreamPlayer(asm, root));
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                string file = (string)export.Invoke(engine, null);
+                string body = File.ReadAllText(file);
+                if (!body.Contains("smtc_online_note=" + zh))
+                {
+                    Fail("SMTC privacy note: Chinese diagnostics export has no localized sentence:\n" + body);
+                    return;
+                }
+                mode.SetValue(null, "en");
+                file = (string)export.Invoke(engine, null);
+                body = File.ReadAllText(file);
+                if (!body.Contains("smtc_online_note=" + en))
+                {
+                    Fail("SMTC privacy note: English diagnostics export has no localized sentence:\n" + body);
+                    return;
+                }
+                Pass("diagnostics carry the bilingual SMTC privacy boundary");
+            }
+            finally
+            {
+                mode.SetValue(null, saved);
                 try { Directory.Delete(root, true); } catch { }
             }
         }

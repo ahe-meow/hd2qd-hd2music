@@ -677,5 +677,6 @@
   "释放缓冲区": "release the buffer",
   "准备缓冲区": "prepare the buffer",
   "提交音频": "submit audio",
-  "暂停播放": "pause playback"
+  "暂停播放": "pause playback",
+  "SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。": "Online lyric matching belongs to the official helper's SMTC page; this plugin only follows read-only and never sends title, artist, album or duration; turn it off on the helper's SMTC lyrics page."
 }
