@@ -135,6 +135,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRust2Receipt(asm);
             CheckModRootRouting(asm);
             CheckRustLockRoots(asm);
+            CheckRustFinalGate(asm);
             CheckRust2Handshake(asm);
             try { CheckRustImport(asm); }
             catch (Exception e)
@@ -17952,6 +17953,38 @@ namespace Hd2Qd.HD2Music.Verify
                 result[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
             }
             return result;
+        }
+
+        static void CheckRustFinalGate(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!engine.Contains("list.Add(\"mod_state_root=\" + EffectiveModRoot);")
+                || !engine.Contains("list.Add(\"smtc_online_lyrics=upstream-only\");"))
+            {
+                Fail("diagnostics must record the active state root and the plugin SMTC boundary");
+                return;
+            }
+            string[] sources = { "src/Engine.cs", "src/SmtcFollow.cs", "src/PlayerView.cs" };
+            foreach (string part in sources)
+            {
+                string text = File.ReadAllText(SourceOf(part.Split('/')));
+                if (text.IndexOf("qq.com", StringComparison.OrdinalIgnoreCase) >= 0
+                    || text.IndexOf("lrclib.net", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    Fail("the plugin must not add upstream's third-party lyric lookup: " + part);
+                    return;
+                }
+            }
+            string verify = File.ReadAllText(SourceOf("tests", "Verify.cs"));
+            foreach (string constant in new[] { "15116804c3fe493b73ce96db", "2c4ca020b6b724917e873fe8", "f1cf0ce90f76fb1f01814a70" })
+            {
+                if (!verify.Contains(constant))
+                {
+                    Fail("a handshake regression pin vanished: " + constant);
+                    return;
+                }
+            }
+            Pass("diagnostics record the 1.5.0 state root and the plugin never calls upstream lyric services");
         }
 
         static void CheckRustLockRoots(Assembly asm)

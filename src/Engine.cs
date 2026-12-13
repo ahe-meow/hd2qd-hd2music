@@ -8670,6 +8670,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("ffmpeg=" + FfmpegPath + " exists=" + (File.Exists(FfmpegPath) ? "yes" : "no"));
 			list.Add("state_file=" + ModPath("ncm_state.txt"));
 			list.Add("mod_state_root=" + EffectiveModRoot);
+			list.Add("smtc_online_lyrics=upstream-only");
 			list.Add("account=" + Masked(_account));
 			list.Add("locked_out=" + (_lockedOut ? "yes" : "no"));
 			list.Add("lock_holder=" + ((_lockHolder > 0) ? (_lockHolder.ToString(CultureInfo.InvariantCulture) + " " + HolderName(_lockHolder)) : "-"));
