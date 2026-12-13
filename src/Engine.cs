@@ -1675,15 +1675,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		catch
 		{
 		}
-		if (_localFolders.Count == 0)
+		// The plugin's own default is a legacy fallback: it only fills an empty list, so a
+		// saved user choice is never widened. The upstream helper's Data\Music is different -
+		// it is the official library location (spec 6.1) and must be a candidate whenever it
+		// exists, even beside a saved folder. AddLocalFolderSilent keeps both out of
+		// ncm_local_folders.json, so neither is persisted as a user choice.
+		foreach (string folder in LocalDefaultFolders())
 		{
-			foreach (string folder in LocalDefaultFolders())
+			if (!Directory.Exists(folder))
 			{
-				if (Directory.Exists(folder))
-				{
-					AddLocalFolderSilent(folder);
-				}
+				continue;
 			}
+			if (string.Equals(folder, LocalDefaultFolder, StringComparison.OrdinalIgnoreCase)
+				&& _localFolders.Count != 0)
+			{
+				continue;
+			}
+			AddLocalFolderSilent(folder);
 		}
 	}
 

@@ -8794,7 +8794,26 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("an absent upstream Data\\Music folder was still added as a candidate");
                     return;
                 }
-                Pass("upstream Data\\Music is a candidate only while it exists; the plugin root stays the default");
+
+                // A saved custom folder must not hide the upstream default: a user who ever
+                // picked one folder still expects songs in the official Data\Music to appear.
+                Directory.CreateDirectory(music);
+                string custom = Path.Combine(root, "my music");
+                Directory.CreateDirectory(custom);
+                File.WriteAllText(Path.Combine(root, "ncm_local_folders.json"),
+                    "{\"version\":1,\"folders\":[\"" + custom.Replace("\\", "\\\\") + "\"]}");
+                object third = engineOf(asm);
+                engineType.GetField("Root").SetValue(third, root);
+                load.Invoke(third, null);
+                var thirdPaths = ((System.Collections.IList)foldersField.GetValue(third)).Cast<string>().ToList();
+                if (!thirdPaths.Any(x => string.Equals(x, custom, StringComparison.OrdinalIgnoreCase))
+                    || !thirdPaths.Any(x => string.Equals(x, music, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("an existing upstream Data\\Music folder was not added alongside a saved custom folder: "
+                        + string.Join(", ", thirdPaths));
+                    return;
+                }
+                Pass("upstream Data\\Music is a candidate whenever it exists (including beside a saved custom folder), absent otherwise; the plugin root stays the default");
             }
             finally
             {
@@ -9769,7 +9788,8 @@ namespace Hd2Qd.HD2Music.Verify
             const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
             FieldInfo rowsField = engineType.GetField("_localTracks", f);
             FieldInfo foldersField = engineType.GetField("_localFolders", f);
-            if (command == null || serialize == null || parse == null || rowsField == null || foldersField == null)
+            FieldInfo upstreamOverride = engineType.GetField("UpstreamMusicRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            if (command == null || serialize == null || parse == null || rowsField == null || foldersField == null || upstreamOverride == null)
             {
                 Fail("local index persistence: engine/util persistence seam is missing");
                 return;
@@ -9799,6 +9819,9 @@ namespace Hd2Qd.HD2Music.Verify
             File.WriteAllText(indexFile,
                 (string)serialize.Invoke(null, new object[] { new Dictionary<string, object> {
                     { "version", 1 }, { "tracks", oldRows } } }));
+            // This check pins persisted-folder semantics; keep the ambient 1.5.0 Music
+            // candidate out so the folder count reflects only this fixture.
+            upstreamOverride.SetValue(null, Path.Combine(temp, "no-upstream"));
             engineType.GetField("Root").SetValue(engine, temp);
             try
             {
@@ -9836,6 +9859,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                upstreamOverride.SetValue(null, null);
                 try { Directory.Delete(temp, true); } catch { }
             }
         }
