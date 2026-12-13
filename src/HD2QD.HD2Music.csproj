@@ -15,7 +15,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>HD2QD.HD2Music</AssemblyName>
     <RootNamespace>Hd2Qd.HD2Music</RootNamespace>
-    <Version>2.4.0</Version>
+    <Version>2.5.0</Version>
     <Product>HD2QD HD2 Music</Product>
     <Company>ahe-meow</Company>
     <Copyright>MIT License</Copyright>
@@ -65,6 +65,7 @@
     <Compile Include="RoomCrypto.cs" />
     <Compile Include="RoomProtocol.cs" />
     <Compile Include="RoomTransport.cs" />
+    <Compile Include="Rust2Receipt.cs" />
     <Compile Include="Session.cs" />
     <Compile Include="SmsLoginError.cs" />
     <Compile Include="SpatialAudio.cs" />
@@ -94,6 +95,7 @@
     <Reference Include="System.Security" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Numerics" />
   </ItemGroup>
 
   <!-- the Windows SMTC session reader (SmtcFollow.cs). net48 needs the contract assemblies;

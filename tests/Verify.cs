@@ -133,6 +133,23 @@ namespace Hd2Qd.HD2Music.Verify
             CheckDataHub(asm);
             Check139HandshakePayload(asm);
             Check140HandshakePayload(asm);
+            CheckRust2Receipt(asm);
+            CheckModRootRouting(asm);
+            CheckRustLockRoots(asm);
+            CheckRustFinalGate(asm);
+            try { CheckFinalReviewFixes(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("final review fix check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            CheckRust2Handshake(asm);
+            try { CheckRustImport(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Rust import check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckSmtcFollow(asm); }
             catch (Exception e)
             {
@@ -18154,6 +18171,565 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("import cancellation is re-checked after the pyd probe and before registration or any cache write");
+        }
+
+        static byte[] HexBytes(string text)
+        {
+            byte[] result = new byte[text.Length / 2];
+            for (int i = 0; i < result.Length; i++)
+            {
+                result[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
+            }
+            return result;
+        }
+
+        static void CheckFinalReviewFixes(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            FieldInfo storeOverride = hubType.GetField("StorePathOverride", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo imported = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            object savedOverride = storeOverride.GetValue(null);
+            object savedImported = imported.GetValue(null);
+            string storeFile = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-store-" + Guid.NewGuid().ToString("N") + ".json");
+            Array knownRows = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null) as Array;
+            object isolatedPin = knownRows.Cast<object>().First(r => Same((string)r.GetType().GetField("Session").GetValue(r), "f1cf0ce90f76fb1f01814a70"));
+            FieldInfo isolatedUnlock = isolatedPin.GetType().GetField("Unlock");
+            byte[] savedUnlock = (byte[])isolatedUnlock.GetValue(isolatedPin);
+            storeOverride.SetValue(null, storeFile);
+            imported.SetValue(null, null);
+            isolatedUnlock.SetValue(isolatedPin, null);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo tryOne = engineType.GetMethod("TryLockOne", BindingFlags.NonPublic | BindingFlags.Instance);
+            FieldInfo locksField = engineType.GetField("_locks", BindingFlags.NonPublic | BindingFlags.Instance);
+            object engine = engineOf(asm);
+            string missingRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-lock-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                if (tryOne == null || locksField == null)
+                {
+                    Fail("TryLockOne must create a missing helper root before opening its lock");
+                    return;
+                }
+                bool ok = (bool)tryOne.Invoke(engine, new object[] { missingRoot });
+                if (!ok || !Directory.Exists(missingRoot)
+                    || !File.Exists(Path.Combine(missingRoot, "ncm_helper.lock")))
+                {
+                    Fail("a missing RustPreview lock directory must not block legacy users");
+                    return;
+                }
+            }
+            finally
+            {
+                var locks = locksField?.GetValue(engine) as System.Collections.IEnumerable;
+                if (locks != null)
+                {
+                    foreach (object item in locks)
+                    {
+                        try { ((IDisposable)item).Dispose(); } catch { }
+                    }
+                }
+                try { Directory.Delete(missingRoot, true); } catch { }
+            }
+
+            Type watchType = asm.GetType("Hd2Qd.HD2Music.GameWatch", true);
+            PropertyInfo path = watchType.GetProperty("HeartbeatPath", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Public);
+            if (path == null)
+            {
+                Fail("GameWatch needs a mutable heartbeat path for the 1.5.0 state root");
+                return;
+            }
+            string oldFile = Path.Combine(Path.GetTempPath(), "hd2qd-verify-beat-a-" + Guid.NewGuid().ToString("N"));
+            string newFile = Path.Combine(Path.GetTempPath(), "hd2qd-verify-beat-b-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllText(oldFile, "0\n");
+            File.WriteAllText(newFile, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + "\n");
+            try
+            {
+                object watch = Activator.CreateInstance(watchType, new object[] { oldFile, (Action)(() => { }) });
+                path.SetValue(watch, newFile);
+                watchType.GetMethod("Sample").Invoke(watch, null);
+                if (!(bool)watchType.GetProperty("Beat").GetValue(watch))
+                {
+                    Fail("GameWatch kept reading the legacy heartbeat after the state root changed");
+                    return;
+                }
+            }
+            finally
+            {
+                try { File.Delete(oldFile); } catch { }
+                try { File.Delete(newFile); } catch { }
+            }
+
+            MethodInfo ensure = hubType.GetMethod("EnsureImported", BindingFlags.NonPublic | BindingFlags.Instance);
+            MethodInfo register = hubType.GetMethod("RegisterImported", BindingFlags.NonPublic | BindingFlags.Instance);
+            if (storeOverride == null || imported == null || ensure == null || register == null)
+            {
+                Fail("Rust2 unlock storage needs a restart-safe seam");
+                return;
+            }
+            object hub = hubType.GetConstructor(new[] { typeof(string), typeof(Func<int>) })
+                .Invoke(new object[] { Path.GetTempPath(), (Func<int>)(() => 0) });
+            Array known = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null) as Array;
+            object pin = null;
+            foreach (object candidate in known)
+            {
+                if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), "f1cf0ce90f76fb1f01814a70"))
+                {
+                    pin = candidate;
+                    break;
+                }
+            }
+            FieldInfo pinUnlock = pin.GetType().GetField("Unlock");
+            try
+            {
+                storeOverride.SetValue(null, storeFile);
+                imported.SetValue(null, null);
+                pinUnlock.SetValue(pin, HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962"));
+                object row = pin;
+                register.Invoke(hub, new object[] { row });
+                if (!File.Exists(storeFile) || !File.ReadAllText(storeFile).Contains("f1cf0ce90f76fb1f01814a70"))
+                {
+                    Fail("importing a built-in 1.5.0 session must persist its unlock");
+                    return;
+                }
+                pinUnlock.SetValue(pin, null);
+                imported.SetValue(null, null);
+                ensure.Invoke(hub, null);
+                if (pinUnlock.GetValue(pin) == null)
+                {
+                    Fail("a persisted 1.5.0 unlock must be re-applied to the built-in row after restart: "
+                        + File.ReadAllText(storeFile));
+                    return;
+                }
+            }
+            finally
+            {
+                pinUnlock.SetValue(pin, null);
+                imported.SetValue(null, savedImported);
+                storeOverride.SetValue(null, savedOverride);
+                try { File.Delete(storeFile); } catch { }
+            }
+            Pass("final review fixes: missing lock root, dynamic heartbeat and restart-safe Rust2 unlock");
+        }
+
+        static void CheckRustFinalGate(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!engine.Contains("list.Add(\"mod_state_root=\" + EffectiveModRoot);")
+                || !engine.Contains("list.Add(\"smtc_online_lyrics=upstream-only\");"))
+            {
+                Fail("diagnostics must record the active state root and the plugin SMTC boundary");
+                return;
+            }
+            string[] sources = { "src/Engine.cs", "src/SmtcFollow.cs", "src/PlayerView.cs" };
+            foreach (string part in sources)
+            {
+                string text = File.ReadAllText(SourceOf(part.Split('/')));
+                if (text.IndexOf("qq.com", StringComparison.OrdinalIgnoreCase) >= 0
+                    || text.IndexOf("lrclib.net", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    Fail("the plugin must not add upstream's third-party lyric lookup: " + part);
+                    return;
+                }
+            }
+            string verify = File.ReadAllText(SourceOf("tests", "Verify.cs"));
+            foreach (string constant in new[] { "15116804c3fe493b73ce96db", "2c4ca020b6b724917e873fe8", "f1cf0ce90f76fb1f01814a70" })
+            {
+                if (!verify.Contains(constant))
+                {
+                    Fail("a handshake regression pin vanished: " + constant);
+                    return;
+                }
+            }
+            Pass("diagnostics record the 1.5.0 state root and the plugin never calls upstream lyric services");
+        }
+
+        static void CheckRustLockRoots(Assembly asm)
+        {
+            string source = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!source.Contains("private bool TryLockOne(") || !source.Contains("string StateRootWithFreshFile()"))
+            {
+                Fail("Engine must lock both helper roots and mirror from the fresh state root");
+                return;
+            }
+            if (!source.Contains("TryLockOne(Root)") || !source.Contains("TryLockOne(RustDataRoot)"))
+            {
+                Fail("TryLock must cover HD2Phone and HD2Music-RustPreview/Data");
+                return;
+            }
+            if (!source.Contains("Path.Combine(StateRootWithFreshFile(), \"ncm_state.txt\")"))
+            {
+                Fail("helper mirror must read the fresh state root instead of the plugin root");
+                return;
+            }
+            if (!source.Contains("\"hd2\"") || !source.Contains("\"网易云\""))
+            {
+                Fail("the locked-out notice must recognise the Rust helper process");
+                return;
+            }
+            Pass("helper lock and mirror cover both legacy and RustPreview data roots");
+        }
+
+        static void CheckModRootRouting(Assembly asm)
+        {
+            string source = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!source.Contains("internal string ModPath(") || !source.Contains("internal string ModCmdPath("))
+            {
+                Fail("Engine has no active-root path helpers");
+                return;
+            }
+			if (!source.Contains("_dataHub.Peek();") || !source.Contains("_dataHub.Rust2Pending"))
+            {
+                Fail("Engine does not peek the handshake before publishing state");
+                return;
+            }
+            string[] modFiles =
+            {
+                "ncm_state.txt", "ncm_browser.txt", "ncm_spectrum.txt", "ncm_cmd_hd2qd_",
+                "ncm_cover_texture.dat", "ncm_cover_preview.dat", "ncm_mini_cover.dat",
+                "ncm_room_cover.dat", "ncm_recommend_", "ncm_player_appearance.txt",
+                "ncm_spatial_pose.txt", "ncm_spatial.txt", "ncm_game_alive.txt",
+                "ncm_local_folders.json", "ncm_local_index.json", "ncm_local_favorites.json",
+                "ncm_lyric_offsets.txt"
+            };
+            foreach (string file in modFiles)
+            {
+                foreach (string line in source.Split('\n'))
+                {
+					if (line.Contains("\"" + file) && line.Contains("Path.Combine(")
+						&& !line.Contains("ModPath(") && !line.Contains("ModCmdPath(")
+						&& !line.Contains("StateRootWithFreshFile()") && !line.Contains("Path.Combine(root,")
+						&& !line.Contains("root ?? \"\"") && !line.TrimStart().StartsWith("//"))
+                    {
+                        Fail("mod file still bypasses the active root: " + file + " — " + line.Trim());
+                        return;
+                    }
+                }
+            }
+            foreach (string pluginFile in new[] { "ncm_quality_pick.txt", "ncm_plugin_owner.txt", "ncm_session.json" })
+            {
+                if (!source.Contains("\"" + pluginFile + "\""))
+                {
+                    Fail("plugin-side file disappeared: " + pluginFile);
+                    return;
+                }
+            }
+            Pass("mod-facing files follow the active root while plugin settings stay in HD2Phone");
+        }
+
+        static void CheckRustImport(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            MethodInfo parse = hubType.GetMethod("ParseRustManifest", BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo create = hubType.GetMethod("CreateRustRow", BindingFlags.NonPublic | BindingFlags.Static);
+            if (parse == null || create == null)
+            {
+                Fail("1.5.0 Rust manifest probe is missing");
+                return;
+            }
+            byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
+            string json = "{\"session\":\"f1cf0ce90f76fb1f01814a70\",\"stream_size\":348069,"
+                + "\"stream_digest\":\"b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536\","
+                + "\"unlock_digest\":\"3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c\"}";
+            byte[] prefix = Encoding.ASCII.GetBytes("helper bytes unlock-file ");
+            byte[] suffix = Encoding.ASCII.GetBytes(" deployment-manifest.json ");
+            byte[] exe = new byte[prefix.Length + unlock.Length + suffix.Length + json.Length];
+            Buffer.BlockCopy(prefix, 0, exe, 0, prefix.Length);
+            Buffer.BlockCopy(unlock, 0, exe, prefix.Length, unlock.Length);
+            Buffer.BlockCopy(suffix, 0, exe, prefix.Length + unlock.Length, suffix.Length);
+            Buffer.BlockCopy(Encoding.UTF8.GetBytes(json), 0, exe, prefix.Length + unlock.Length + suffix.Length, json.Length);
+            object manifest = parse.Invoke(null, new object[] { exe });
+            Type manifestType = manifest.GetType();
+            if (Same((string)manifestType.GetField("Session").GetValue(manifest), "f1cf0ce90f76fb1f01814a70")
+                == false
+                || (long)manifestType.GetField("Size").GetValue(manifest) != 348069L
+                || !Same((string)manifestType.GetField("Digest").GetValue(manifest), "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536")
+                || !Same((string)manifestType.GetField("UnlockDigest").GetValue(manifest), "3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c")
+                || !Same(BitConverter.ToString((byte[])manifestType.GetField("Unlock").GetValue(manifest)), BitConverter.ToString(unlock)))
+            {
+                Fail("1.5.0 manifest probe did not recover session, stream pin and unlock");
+                return;
+            }
+            object row = create.Invoke(null, new object[] { manifest, "1.5.0" });
+            Type payload = row.GetType();
+            if (!(bool)payload.GetField("Rust2").GetValue(row)
+                || (string)payload.GetField("Version").GetValue(row) != "1.5.0"
+                || (string)payload.GetField("UnlockedDigest").GetValue(row) != null
+                || ((byte[])payload.GetField("Unlock").GetValue(row)).Length != 32)
+            {
+                Fail("1.5.0 import row must be Rust2 with no legacy delivered digest");
+                return;
+            }
+            Type storedType = hubType.GetNestedType("StoredRow", BindingFlags.NonPublic);
+            MethodInfo fromStored = hubType.GetMethod("FromStored", BindingFlags.NonPublic | BindingFlags.Static);
+            object stored = Activator.CreateInstance(storedType, true);
+            storedType.GetProperty("Session").SetValue(stored, "f1cf0ce90f76fb1f01814a70");
+            storedType.GetProperty("Version").SetValue(stored, "1.5.0");
+            storedType.GetProperty("Size").SetValue(stored, 348069L);
+            storedType.GetProperty("Digest").SetValue(stored, "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536");
+            storedType.GetProperty("Unlock").SetValue(stored, BitConverter.ToString(unlock).Replace("-", "").ToLowerInvariant());
+            storedType.GetProperty("UnlockDigest").SetValue(stored, "3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c");
+            storedType.GetProperty("Rust2").SetValue(stored, true);
+            object restored = fromStored.Invoke(null, new object[] { stored });
+            if (restored == null || !(bool)payload.GetField("Rust2").GetValue(restored))
+            {
+                Fail("a persisted Rust2 row must survive a restart");
+                return;
+            }
+            storedType.GetProperty("Rust2").SetValue(stored, false);
+            storedType.GetProperty("Version").SetValue(stored, "1.4.0");
+            storedType.GetProperty("Size").SetValue(stored, 299444L);
+            storedType.GetProperty("Digest").SetValue(stored, "64c9df9b9998816fb77b8ef91ffe7ff2fc29105cd74c7bf0191f40c12c3bb09e");
+            storedType.GetProperty("UnlockDigest").SetValue(stored, "3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c");
+            storedType.GetProperty("UnlockedDigest").SetValue(stored, "92a749461dcc37ea2d3f5530f186c4d8c695194d9c8442d5a9d24816df168ab5");
+            if (fromStored.Invoke(null, new object[] { stored }) == null)
+            {
+                Fail("reading V=1 rows regressed after adding Rust2 storage");
+                return;
+            }
+            Array known = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null) as Array;
+            object pin = null;
+            foreach (object candidate in known)
+            {
+                if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), "f1cf0ce90f76fb1f01814a70"))
+                {
+                    pin = candidate;
+                    break;
+                }
+            }
+            FieldInfo pinUnlock = payload.GetField("Unlock");
+            byte[] saved = (byte[])pinUnlock.GetValue(pin);
+            try
+            {
+                object hub = hubType.GetConstructor(new[] { typeof(string), typeof(Func<int>) })
+                    .Invoke(new object[] { Path.GetTempPath(), (Func<int>)(() => 0) });
+                hubType.GetField("_session", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(hub, "f1cf0ce90f76fb1f01814a70");
+                hubType.GetMethod("RegisterImported", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(hub, new object[] { row });
+                if (pinUnlock.GetValue(pin) == null)
+                {
+                    Fail("importing a built-in 1.5.0 session must update its known row with the unlock");
+                    return;
+                }
+            }
+            finally
+            {
+                pinUnlock.SetValue(pin, saved);
+            }
+            Pass("1.5.0 manifest, unlock digest, Rust2 store row and built-in row update are verified");
+        }
+
+        static void CheckRust2Handshake(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Array rows = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array;
+            object row = null;
+            if (rows != null)
+            {
+                foreach (object candidate in rows)
+                {
+                    if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), "f1cf0ce90f76fb1f01814a70"))
+                    {
+                        row = candidate;
+                        break;
+                    }
+                }
+            }
+            if (row == null)
+            {
+                Fail("DataHub does not pin the 1.5.0 handshake session");
+                return;
+            }
+            Type payload = row.GetType();
+            FieldInfo rustField = payload.GetField("Rust2");
+            FieldInfo digestField = payload.GetField("Digest");
+            FieldInfo unlockField = payload.GetField("Unlock");
+            FieldInfo unlockedField = payload.GetField("UnlockedDigest");
+            if (rustField == null || !(bool)rustField.GetValue(row)
+                || (long)payload.GetField("Size").GetValue(row) != 348069L
+                || !Same((string)digestField.GetValue(row), "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536")
+                || unlockField.GetValue(row) != null || unlockedField.GetValue(row) != null)
+            {
+                Fail("DataHub's 1.5.0 row must pin size/digest without a legacy unlock header: rust2="
+                    + rustField.GetValue(row) + " size=" + payload.GetField("Size").GetValue(row)
+                    + " digest=" + digestField.GetValue(row) + " unlock=" + BitConverter.ToString((byte[])unlockField.GetValue(row) ?? new byte[0])
+                    + " unlocked=" + unlockedField.GetValue(row));
+                return;
+            }
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+            if (ctor == null || peek == null || tick == null)
+            {
+                Fail("DataHub is missing the dual-root constructor, Peek or Tick");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-legacy-" + Guid.NewGuid().ToString("N"));
+            string rust = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-rust-" + Guid.NewGuid().ToString("N"));
+            string mod = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-mod-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rust);
+            Directory.CreateDirectory(mod);
+            string savedDigest = (string)digestField.GetValue(row);
+            byte[] savedUnlock = (byte[])unlockField.GetValue(row);
+            string savedUnlocked = (string)unlockedField.GetValue(row);
+            try
+            {
+                byte[] stream = new byte[348069];
+                for (int i = 0; i < stream.Length; i++)
+                {
+                    stream[i] = (byte)(i * 29 + 7);
+                }
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    digestField.SetValue(row, BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant());
+                }
+                File.WriteAllBytes(Path.Combine(legacy, "hd2_music_stream.bin"), stream);
+                string request = "f1cf0ce90f76fb1f01814a70:1765600000:0x55aa\n";
+                string start = Path.Combine(rust, "hd2_music_start.dat");
+                File.WriteAllText(start, request, Encoding.ASCII);
+                object hub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                tick.Invoke(hub, null);
+                if ((string)hubType.GetProperty("ModVersion").GetValue(hub) != ""
+                    || File.Exists(Path.Combine(rust, "hd2_music_ready.dat")))
+                {
+                    Fail("1.5.0 session without an imported unlock must not claim a version or answer the shell");
+                    return;
+                }
+                byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
+                unlockField.SetValue(row, unlock);
+                unlockedField.SetValue(row, null);
+                tick.Invoke(hub, null);
+                string ready = Path.Combine(rust, "hd2_music_ready.dat");
+                string data = Path.Combine(rust, "hd2_music_data.dat");
+                if ((string)hubType.GetProperty("ModVersion").GetValue(hub) != "1.5.0"
+                    || !(bool)hubType.GetProperty("Handshaked").GetValue(hub)
+                    || (string)hubType.GetProperty("ModRoot").GetValue(hub) != mod
+                    || !File.Exists(ready) || !File.Exists(data))
+                {
+                    Fail("1.5.0 handshake did not deliver from the RustPreview root");
+                    return;
+                }
+                byte[] delivered = File.ReadAllBytes(data);
+                bool zeroed = true;
+                for (int i = 8; i < 40; i++)
+                {
+                    zeroed &= delivered[i] == 0;
+                }
+                byte[] receipt = File.ReadAllBytes(ready);
+                byte[] nonce = new byte[12];
+                Buffer.BlockCopy(receipt, 5, nonce, 0, 12);
+                byte[] expected = (byte[])asm.GetType("Hd2Qd.HD2Music.Rust2Receipt")
+                    .GetMethod("Seal", BindingFlags.Public | BindingFlags.Static)
+                    .Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce });
+                if (delivered.Length != stream.Length || !zeroed
+                    || !Same(BitConverter.ToString(receipt), BitConverter.ToString(expected)))
+                {
+                    Fail("1.5.0 data.dat must be zeroed at 8..39 and ready.dat must be a signed receipt");
+                    return;
+                }
+                for (int i = 0; i < stream.Length; i++)
+                {
+                    if (i >= 8 && i < 40) continue;
+                    if (delivered[i] != stream[i])
+                    {
+                        Fail("1.5.0 delivery changed bytes outside the unlock slot");
+                        return;
+                    }
+                }
+                string next = "f1cf0ce90f76fb1f01814a70:1765600001:0x55aa\n";
+                File.WriteAllText(start, next, Encoding.ASCII);
+                tick.Invoke(hub, null);
+                byte[] nextReceipt = File.ReadAllBytes(ready);
+                if (Same(BitConverter.ToString(receipt), BitConverter.ToString(nextReceipt)))
+                {
+                    Fail("a changed 1.5.0 request must get a fresh signed receipt");
+                    return;
+                }
+            }
+            finally
+            {
+                digestField.SetValue(row, savedDigest);
+                unlockField.SetValue(row, savedUnlock);
+                unlockedField.SetValue(row, savedUnlocked);
+                foreach (string dir in new[] { legacy, rust, mod })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            string oldRequest = "15116804c3fe493b73ce96db:1765600000:0x1\n";
+            string legacyRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-select-legacy-" + Guid.NewGuid().ToString("N"));
+            string rustRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-select-rust-" + Guid.NewGuid().ToString("N"));
+            string modRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-select-mod-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacyRoot);
+            Directory.CreateDirectory(rustRoot);
+            Directory.CreateDirectory(modRoot);
+            try
+            {
+                File.WriteAllText(Path.Combine(legacyRoot, "hd2_music_start.dat"), oldRequest, Encoding.ASCII);
+                File.WriteAllText(Path.Combine(rustRoot, "hd2_music_start.dat"), "f1cf0ce90f76fb1f01814a70:1765600000:0x55aa\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(Path.Combine(legacyRoot, "hd2_music_start.dat"), DateTime.UtcNow.AddMinutes(-1));
+                object hub = ctor.Invoke(new object[] { legacyRoot, rustRoot, modRoot, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                peek.Invoke(hub, null);
+                if ((string)hubType.GetProperty("ModRoot").GetValue(hub) != modRoot)
+                {
+                    Fail("a fresh RustPreview request must select the 1.5.0 state root");
+                    return;
+                }
+                File.SetLastWriteTimeUtc(Path.Combine(rustRoot, "hd2_music_start.dat"), DateTime.UtcNow.AddMinutes(-5));
+                File.SetLastWriteTimeUtc(Path.Combine(legacyRoot, "hd2_music_start.dat"), DateTime.UtcNow);
+                peek.Invoke(hub, null);
+                if ((string)hubType.GetProperty("ModRoot").GetValue(hub) != legacyRoot)
+                {
+                    Fail("an expired RustPreview request must not shadow a fresh legacy request");
+                    return;
+                }
+            }
+            finally
+            {
+                foreach (string dir in new[] { legacyRoot, rustRoot, modRoot })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            Pass("1.5.0 handshake selects the RustPreview root, delivers a zeroed stream and a signed receipt, and keeps legacy roots intact");
+        }
+
+        /// <summary>1.5.0 delivers the unlock through an HD2R2 receipt. The exact bytes are a
+        /// protocol vector: a wrong nonce/counter/AAD here produces a receipt the game shell rejects
+        /// with no user-visible error.</summary>
+        static void CheckRust2Receipt(Assembly asm)
+        {
+            Type type = asm.GetType("Hd2Qd.HD2Music.Rust2Receipt", false);
+            if (type == null)
+            {
+                Fail("Rust2Receipt primitive is missing");
+                return;
+            }
+            MethodInfo seal = type.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo random = type.GetMethod("RandomNonce", BindingFlags.Public | BindingFlags.Static);
+            if (seal == null || random == null)
+            {
+                Fail("Rust2Receipt is missing Seal or RandomNonce");
+                return;
+            }
+            byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
+            byte[] request = Encoding.ASCII.GetBytes("f1cf0ce90f76fb1f01814a70:1765600000:0x55aa\n");
+            byte[] nonce = HexBytes("0102030405060708090a0b0c");
+            byte[] receipt = (byte[])seal.Invoke(null, new object[] { unlock, request, nonce });
+            string actual = BitConverter.ToString(receipt).Replace("-", "").ToLowerInvariant();
+            const string expected = "48443252320102030405060708090a0b0c4e41ec694be2306625ee6d5bc28861589266d110f51cb306c739ed56ac6f671a080e95dde206acf09bb990005d5a82c1";
+            if (receipt.Length != 65 || !Same(actual, expected))
+            {
+                Fail("Rust2 receipt vector mismatch: " + actual);
+                return;
+            }
+            byte[] a = (byte[])random.Invoke(null, null);
+            byte[] b = (byte[])random.Invoke(null, null);
+            if (a == null || b == null || a.Length != 12 || b.Length != 12 || Same(BitConverter.ToString(a), BitConverter.ToString(b)))
+            {
+                Fail("Rust2 receipt nonce must be 12 fresh random bytes");
+                return;
+            }
+            Pass("Rust2 receipt matches the fixed HD2R2 vector and uses a fresh 12-byte nonce");
         }
 
         static bool Same(string left, string right) =>

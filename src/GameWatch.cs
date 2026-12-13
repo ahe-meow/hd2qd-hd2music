@@ -7,8 +7,6 @@ namespace Hd2Qd.HD2Music;
 
 public sealed class GameWatch
 {
-	private readonly string _heartbeat;
-
 	private readonly Thread _worker;
 
 	private readonly ManualResetEventSlim _stopped = new ManualResetEventSlim(initialState: false);
@@ -58,9 +56,11 @@ public sealed class GameWatch
 
 	public long Stamp => _stamp;
 
+	internal string HeartbeatPath { get; set; }
+
 	public GameWatch(string heartbeat, Action stopOnChange)
 	{
-		_heartbeat = heartbeat;
+		HeartbeatPath = heartbeat;
 		_worker = new Thread(Run)
 		{
 			IsBackground = true,
@@ -109,7 +109,7 @@ public sealed class GameWatch
 		long? num2 = null;
 		try
 		{
-			string text = File.ReadAllText(_heartbeat);
+			string text = File.ReadAllText(HeartbeatPath);
 			if (text.EndsWith("\n", StringComparison.Ordinal) && long.TryParse(text.Trim(), out var result))
 			{
 				num2 = result;

@@ -41,6 +41,10 @@ sealed partial class DataHub
 		public byte[] Unlock;
 
 		public string UnlockedDigest;
+
+		// 1.5.0 uses the same stream but delivers unlock in a signed receipt instead of in the
+		// data header. Its Known row deliberately has no Unlock until the user imports a ZIP.
+		public bool Rust2;
 	}
 
 	// stream_size and stream_digest, read from the helper manifest in each version's release ZIP
@@ -150,12 +154,24 @@ sealed partial class DataHub
 				0xfe, 0xaf, 0x52, 0xdc, 0x4e, 0x4c, 0x1e, 0x66
 			},
 			UnlockedDigest = "92a749461dcc37ea2d3f5530f186c4d8c695194d9c8442d5a9d24816df168ab5"
+		},
+		new Payload
+		{
+			Session = "f1cf0ce90f76fb1f01814a70",
+			Version = "1.5.0",
+			Size = 348069L,
+			Digest = "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536",
+			Rust2 = true
 		}
 	};
 
 	const int MaxPayload = 1048576;
 
 	readonly string _root;
+
+	readonly string _rustRoot;
+
+	readonly string _rustModRoot;
 
 	readonly Func<int> _pid;
 
@@ -168,6 +184,12 @@ sealed partial class DataHub
 	string _session;
 
 	string _modVersion;
+
+	string _pendingRequest;
+
+	string _pendingRoot;
+
+	bool _rust2;
 
 	string _importStage;
 
@@ -304,27 +326,84 @@ sealed partial class DataHub
 		}
 	}
 
-	public DataHub(string root, Func<int> pid) : this(root, pid, null)
+	public DataHub(string root, Func<int> pid) : this(root, null, null, pid, null)
 	{
 	}
 
-	public DataHub(string root, Func<int> pid, Action<string> onResult)
+	public DataHub(string root, Func<int> pid, Action<string> onResult) : this(root, null, null, pid, onResult)
+	{
+	}
+
+	public DataHub(string root, string rustRoot, string rustModRoot, Func<int> pid, Action<string> onResult)
 	{
 		_root = root;
+		_rustRoot = rustRoot;
+		_rustModRoot = rustModRoot;
 		_pid = pid;
 		_onResult = onResult;
 	}
 
-	public void Tick()
+	/// <summary>The directory whose ncm_* files the current mod version reads.</summary>
+	public string ModRoot => _rust2 ? (_rustModRoot ?? _root) : _root;
+
+	/// <summary>True while a 1.5.0 stream and unlock are ready but the receipt is still pending.</summary>
+	public bool Rust2Pending
 	{
-		string request = ReadRequest();
+		get
+		{
+			Payload row = FindRow(_session);
+			return _rust2 && _session != null && _media != null && row != null
+				&& row.Unlock != null && !Handshaked;
+		}
+	}
+
+	Payload FindRow(string session)
+	{
+		if (string.IsNullOrEmpty(session))
+		{
+			return null;
+		}
+		foreach (Payload item in Rows())
+		{
+			if (string.Equals(item.Session, session, StringComparison.OrdinalIgnoreCase))
+			{
+				return item;
+			}
+		}
+		return null;
+	}
+
+	string ResolveVisibleVersion(string session)
+	{
+		Payload row = FindRow(session);
+		if (row == null || (row.Rust2 && row.Unlock == null))
+		{
+			return "";
+		}
+		return row.Version ?? "";
+	}
+
+	public void Peek()
+	{
+		string legacy = ReadRequest(_root);
+		string rust = _rustRoot == null ? null : ReadRequest(_rustRoot);
+		string request = null;
+		string root = null;
+		if (rust != null && (legacy == null || RequestStamp(_rustRoot) >= RequestStamp(_root)))
+		{
+			request = rust;
+			root = _rustRoot;
+		}
+		else if (legacy != null)
+		{
+			request = legacy;
+			root = _root;
+		}
+		_pendingRequest = request;
+		_pendingRoot = root;
+		_rust2 = root != null && _rustRoot != null && string.Equals(root, _rustRoot, StringComparison.OrdinalIgnoreCase);
 		if (request == null)
 		{
-			// the mod withdrew its request (closed the phone), so the same text must be
-			// answered again next time instead of being treated as already delivered
-			// the shell stops rewriting start.dat once it has loaded, so an old request does
-			// not invalidate the version we already delivered to this game process
-			_approved = null;
 			lock (_stateLock)
 			{
 				_session = null;
@@ -335,24 +414,61 @@ sealed partial class DataHub
 			}
 			return;
 		}
-		if (string.Equals(request, _approved, StringComparison.Ordinal))
-		{
-			return;
-		}
-		// the cached payload belongs to one build. Swap the deployed mod without restarting the
-		// manager and the previous build's bytes would be handed to the new shell, which sits in
-		// the same folder and asks under a different session: decrypt garbage, give up silently.
 		string asked = request.Substring(0, request.IndexOf(':'));
 		lock (_stateLock)
 		{
 			_session = asked;
-			_modVersion = ResolveVersion(asked);
+			_modVersion = ResolveVisibleVersion(asked);
 		}
+	}
+
+	static DateTime RequestStamp(string root)
+	{
+		try
+		{
+			return File.GetLastWriteTimeUtc(Path.Combine(root, "hd2_music_start.dat"));
+		}
+		catch
+		{
+			return DateTime.MinValue;
+		}
+	}
+
+	public void Tick()
+	{
+		Peek();
+		string request = _pendingRequest;
+		if (request == null)
+		{
+			_approved = null;
+			return;
+		}
+		if (string.Equals(request, _approved, StringComparison.Ordinal))
+		{
+			return;
+		}
+		string asked = request.Substring(0, request.IndexOf(':'));
+		Payload row = FindRow(asked);
 		if (_media != null && !string.Equals(asked, _mediaSession, StringComparison.OrdinalIgnoreCase))
 		{
 			_media = null;
 			_mediaSession = null;
 			_nextScan = DateTime.MinValue;
+		}
+		if (_rust2)
+		{
+			if (_media == null && !FindMedia(request))
+			{
+				_note = "找不到模组主体（HD2 Music 的 .patch_0.stream）";
+				return;
+			}
+			if (row == null || row.Unlock == null)
+			{
+				_note = "未知版本，需要导入发布 ZIP";
+				return;
+			}
+			DeliverRust2(request, row.Unlock);
+			return;
 		}
 		if (_media == null && !FindMedia(request))
 		{
@@ -366,19 +482,15 @@ sealed partial class DataHub
 		Deliver(request);
 	}
 
-	string RequestPath
+	string ReadRequest(string root)
 	{
-		get
+		if (string.IsNullOrEmpty(root))
 		{
-			return Path.Combine(_root, "hd2_music_start.dat");
+			return null;
 		}
-	}
-
-	string ReadRequest()
-	{
 		try
 		{
-			FileInfo info = new FileInfo(RequestPath);
+			FileInfo info = new FileInfo(Path.Combine(root, "hd2_music_start.dat"));
 			if (!info.Exists || info.Length <= 0 || info.Length > 128)
 			{
 				return null;
@@ -390,7 +502,7 @@ sealed partial class DataHub
 			{
 				return null;
 			}
-			string text = File.ReadAllText(RequestPath, Encoding.ASCII);
+			string text = File.ReadAllText(Path.Combine(root, "hd2_music_start.dat"), Encoding.ASCII);
 			// the mod's own reader demands "session:epoch:..." and a trailing newline
 			if (!text.EndsWith("\n", StringComparison.Ordinal))
 			{
@@ -459,7 +571,7 @@ sealed partial class DataHub
 				// for the unlocked key before writing data.dat. Every shell since 1.2.7 reads
 				// that header as key material, so a raw stream decrypts to garbage and the
 				// body gives up silently. Refuse anything that does not hash to the pin.
-				if (known != null && known.Unlock != null)
+				if (known != null && !known.Rust2 && known.Unlock != null)
 				{
 					if (data.Length < 8 + known.Unlock.Length)
 					{
@@ -693,6 +805,33 @@ sealed partial class DataHub
 		{
 			Util.AtomicWrite(Path.Combine(_root, "hd2_music_data.dat"), _media);
 			Acknowledge(request);
+		}
+		catch (IOException error)
+		{
+			_note = "无法交付模组主体：" + error.Message;
+		}
+		catch (UnauthorizedAccessException error2)
+		{
+			_note = "无法交付模组主体：" + error2.Message;
+		}
+	}
+
+	void DeliverRust2(string request, byte[] unlock)
+	{
+		try
+		{
+			byte[] data = (byte[])_media.Clone();
+			for (int i = 8; i < 40; i++)
+			{
+				data[i] = 0;
+			}
+			Util.AtomicWrite(Path.Combine(_rustRoot, "hd2_music_data.dat"), data);
+			byte[] receipt = Rust2Receipt.Seal(unlock, Encoding.ASCII.GetBytes(request), Rust2Receipt.RandomNonce());
+			Util.AtomicWrite(Path.Combine(_rustRoot, "hd2_music_ready.dat"), receipt);
+			_approved = request;
+			_handshaked = true;
+			_handshakePid = _pid();
+			_note = null;
 		}
 		catch (IOException error)
 		{

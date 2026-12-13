@@ -114,7 +114,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		"fm", "radio_play", "podcast_play", "search_play", "search_enqueue", "queue_edit", "order", "pause"
 	};
 
+	static readonly string RustDataRoot = Path.Combine(
+		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HD2Music-RustPreview", "Data");
+
+	static readonly string RustModRoot = Path.Combine(
+		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HD2Music");
+
 	public readonly string Root;
+
+	internal string EffectiveModRoot => _dataHub != null ? _dataHub.ModRoot : Root;
+
+	internal string ModPath(string name) => Path.Combine(EffectiveModRoot, name);
+
+	internal string ModCmdPath(string name) => Path.Combine(EffectiveModRoot, name);
 
 	public string FfmpegPath;
 
@@ -158,7 +170,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private volatile bool _stopped;
 
-	private FileStream _lockFile;
+	private readonly List<FileStream> _locks = new List<FileStream>();
 
 	// answers the mod's Data Hub handshake; idle on 1.2.5 and older, whose body ships inline
 	private DataHub _dataHub;
@@ -368,7 +380,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private DateTime _historyAt = DateTime.MinValue;
 
 	// 1.3.7 UI 协议：单独推送 ncm_browser.txt，游戏只有在 ui_rev 一致时才读取。
-	string BrowserFile => Path.Combine(Root, "ncm_browser.txt");
+	string BrowserFile => ModPath("ncm_browser.txt");
 	string _uiSession = Guid.NewGuid().ToString("N").Substring(0, 16);
 	int _uiRevision;
 	string _browserSignature = "";
@@ -858,7 +870,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_artCleanupDone = true;
 			try
 			{
-				string[] files = Directory.GetFiles(Root, "ncm_recommend_*.dat");
+				string[] files = Directory.GetFiles(EffectiveModRoot, "ncm_recommend_*.dat");
 				for (int i = 0; i < files.Length; i++)
 				{
 					File.Delete(files[i]);
@@ -908,16 +920,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				if (!string.IsNullOrEmpty(text2) && text2 != CoverTextureKey)
 				{
-					Util.AtomicWrite(Path.Combine(Root, "ncm_cover_texture.dat"), art.Texture);
+					Util.AtomicWrite(ModPath("ncm_cover_texture.dat"), art.Texture);
 				}
 				if (!string.IsNullOrEmpty(art.Preview) && text2 != CoverPreviewKey)
 				{
 					string text4 = "key=" + text2 + "\ncover=" + art.Preview + "\ncover_tiles=" + art.Tiles + "\n";
-					Util.AtomicWrite(Path.Combine(Root, "ncm_cover_preview.dat"), text4);
+					Util.AtomicWrite(ModPath("ncm_cover_preview.dat"), text4);
 				}
 				if (!string.IsNullOrEmpty(text3) && text3 != MiniKey)
 				{
-					Util.AtomicWrite(Path.Combine(Root, "ncm_mini_cover.dat"), art.Mini);
+					Util.AtomicWrite(ModPath("ncm_mini_cover.dat"), art.Mini);
 				}
 			}
 			catch
@@ -961,7 +973,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					try
 					{
-						Util.AtomicWrite(Path.Combine(Root, "ncm_room_cover.dat"), roomArt.Texture);
+						Util.AtomicWrite(ModPath("ncm_room_cover.dat"), roomArt.Texture);
 						_roomCoverKey = roomKey;
 					}
 					catch
@@ -997,7 +1009,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			try
 			{
-				string path = Path.Combine(Root, "ncm_recommend_" + text5 + ".dat");
+				string path = ModPath("ncm_recommend_" + text5 + ".dat");
 				if (!File.Exists(path))
 				{
 					Util.AtomicWrite(path, art2.Texture);
@@ -1040,7 +1052,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			try
 			{
-				string path2 = Path.Combine(Root, "ncm_recommend_" + text6 + ".dat");
+				string path2 = ModPath("ncm_recommend_" + text6 + ".dat");
 				if (!File.Exists(path2))
 				{
 					Util.AtomicWrite(path2, art3.Texture);
@@ -1104,26 +1116,45 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// region is what decides who publishes; the pid in ncm_plugin_owner.txt is only a note to
 	/// ourselves — writing into the lock file would move the helper's own lock off byte 0.
 	/// </summary>
-	private bool TryLock()
+	private bool TryLockOne(string root)
 	{
 		try
 		{
-			_lockFile = new FileStream(Path.Combine(Root, "ncm_helper.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-			_lockFile.Lock(0L, 1L);
+			Directory.CreateDirectory(root);
+			FileStream file = new FileStream(Path.Combine(root, "ncm_helper.lock"),
+				FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+			try
+			{
+				file.Lock(0L, 1L);
+				_locks.Add(file);
+				return true;
+			}
+			catch
+			{
+				try { file.Close(); } catch { }
+				return false;
+			}
 		}
 		catch
 		{
-			if (_lockFile != null)
+			return false;
+		}
+	}
+
+	private bool TryLock()
+	{
+		// Both helper generations may be installed. Holding only one lock would let a running
+		// helper publish ncm_state.txt in the other root while this window plays the same song.
+		bool legacy = TryLockOne(Root);
+		bool rust = TryLockOne(RustDataRoot);
+		if (!legacy || !rust)
+		{
+			foreach (FileStream file in _locks)
 			{
-				try
-				{
-					_lockFile.Close();
-				}
-				catch
-				{
-				}
-				_lockFile = null;
+				try { file.Unlock(0L, 1L); } catch { }
+				try { file.Close(); } catch { }
 			}
+			_locks.Clear();
 			_lockHolder = ReadOwner();
 			return false;
 		}
@@ -1169,7 +1200,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return "另一个进程持有播放锁，本窗口暂时不播放";
 		}
-		if (HolderName(_lockHolder).IndexOf("python", StringComparison.OrdinalIgnoreCase) >= 0)
+		string name = HolderName(_lockHolder);
+		if (name.IndexOf("python", StringComparison.OrdinalIgnoreCase) >= 0
+			|| name.IndexOf("hd2", StringComparison.OrdinalIgnoreCase) >= 0
+			|| name.IndexOf("网易云", StringComparison.Ordinal) >= 0)
 		{
 			return "网易云在线助手已在运行，播放交给它";
 		}
@@ -1196,13 +1230,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		Util.Log("start version=" + typeof(Engine).Assembly.GetName().Version + " locked_out=" + (_lockedOut ? "yes" : "no") + " holder=" + (_lockHolder > 0 ? _lockHolder.ToString(CultureInfo.InvariantCulture) : "-"));
 		Api = new NeteaseClient(new Session(Path.Combine(Root, "ncm_session.json")));
-		Player = new StreamPlayer(FfmpegPath, Path.Combine(Root, "ncm_game_alive.txt"));
+		Player = new StreamPlayer(FfmpegPath, ModPath("ncm_game_alive.txt"));
 		Player.Spatial = _spatial;
 		ApplyAudioDevice();
-		_spatialEnabled = Util.ReadText(Path.Combine(Root, "ncm_spatial.txt"))?.Trim() == "1";
+		_spatialEnabled = Util.ReadText(ModPath("ncm_spatial.txt"))?.Trim() == "1";
 		_spatial.Enabled = _spatialEnabled;
 		Player.GameWatch.Start();
-		_dataHub = new DataHub(Root, delegate
+		_dataHub = new DataHub(Root, RustDataRoot, RustModRoot, delegate
 		{
 			return Player.GameWatch.Pid;
 		}, delegate(string key)
@@ -1350,24 +1384,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		catch
 		{
 		}
-		if (_lockFile != null)
+		foreach (FileStream file in _locks)
 		{
 			try
 			{
-				_lockFile.Unlock(0L, 1L);
+				file.Unlock(0L, 1L);
 			}
 			catch
 			{
 			}
 			try
 			{
-				_lockFile.Close();
+				file.Close();
 			}
 			catch
 			{
 			}
-			_lockFile = null;
 		}
+		_locks.Clear();
 		_session?.Dispose();
 		if (_smtc != null)
 		{
@@ -1387,14 +1421,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			try
 			{
-				File.Delete(Path.Combine(Root, "ncm_state.txt"));
+				File.Delete(ModPath("ncm_state.txt"));
 			}
 			catch
 			{
 			}
 			try
 			{
-				File.Delete(Path.Combine(Root, "ncm_spectrum.txt"));
+				File.Delete(ModPath("ncm_spectrum.txt"));
 			}
 			catch
 			{
@@ -1453,7 +1487,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return;
 		}
 		int number = Interlocked.Increment(ref _commandSerial);
-		string file = Path.Combine(Root, "ncm_cmd_hd2qd_" + number.ToString(CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
+		string file = ModCmdPath("ncm_cmd_hd2qd_" + number.ToString(CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
 		try
 		{
 			Util.AtomicWrite(file, line + "\n");
@@ -1469,9 +1503,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	// --- local music -------------------------------------------------------------------
 
-	string LocalFolderFile => Path.Combine(Root, "ncm_local_folders.json");
-	string LocalIndexFile => Path.Combine(Root, "ncm_local_index.json");
-	string LocalFavoriteFile => Path.Combine(Root, "ncm_local_favorites.json");
+	string LocalFolderFile => ModPath("ncm_local_folders.json");
+	string LocalIndexFile => ModPath("ncm_local_index.json");
+	string LocalFavoriteFile => ModPath("ncm_local_favorites.json");
 	string LocalDefaultFolder => Path.Combine(Root, "本地音乐");
 	static readonly HashSet<string> LocalExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
 		{ ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac" };
@@ -3347,7 +3381,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return;
 		}
 		long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-		SpatialPose pose = SpatialProcessor.ReadPose(Path.Combine(Root, "ncm_spatial_pose.txt"), now);
+		SpatialPose pose = SpatialProcessor.ReadPose(ModPath("ncm_spatial_pose.txt"), now);
 		// The decoder thread reads this pose for every buffer: publish it as one gated copy.
 		_spatial.SetPose(pose);
 		_spatialState = pose.Valid ? "active" : "fallback";
@@ -3363,7 +3397,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_spatial.Enabled = _spatialEnabled;
 		try
 		{
-			Util.AtomicWrite(Path.Combine(Root, "ncm_spatial.txt"), _spatialEnabled ? "1" : "0");
+			Util.AtomicWrite(ModPath("ncm_spatial.txt"), _spatialEnabled ? "1" : "0");
 		}
 		catch
 		{
@@ -3621,10 +3655,34 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	string StateRootWithFreshFile()
+	{
+		long now = Epoch();
+		string[] roots = { RustDataRoot, RustModRoot, Root };
+		foreach (string root in roots)
+		{
+			string text = Util.ReadText(Path.Combine(root, "ncm_state.txt"));
+			if (string.IsNullOrEmpty(text))
+			{
+				continue;
+			}
+			foreach (string line in text.Split('\n'))
+			{
+				if (line.StartsWith("time=", StringComparison.Ordinal)
+					&& long.TryParse(line.Substring(5).Trim(), out long stamp)
+					&& Math.Abs(now - stamp) < 30)
+				{
+					return root;
+				}
+			}
+		}
+		return Root;
+	}
+
 	Dictionary<string, string> HelperState()
 	{
 		var values = new Dictionary<string, string>(StringComparer.Ordinal);
-		string text = Util.ReadText(Path.Combine(Root, "ncm_state.txt"));
+		string text = Util.ReadText(Path.Combine(StateRootWithFreshFile(), "ncm_state.txt"));
 		if (string.IsNullOrEmpty(text))
 		{
 			return values;
@@ -3647,7 +3705,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		var values = new List<string>();
 		string prefix = key + "=";
-		string text = Util.ReadText(Path.Combine(Root, "ncm_state.txt"));
+		string text = Util.ReadText(Path.Combine(StateRootWithFreshFile(), "ncm_state.txt"));
 		if (string.IsNullOrEmpty(text))
 		{
 			return values;
@@ -3916,8 +3974,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			try
 			{
+				// Resolve the active session before writing state: a 1.5.0 mod pins its data
+				// directory on the first fresh ncm_state.txt it sees, and never re-reads it.
+				if (_dataHub != null)
+				{
+					_dataHub.Peek();
+					if (Player != null)
+					{
+						Player.GameWatch.HeartbeatPath = ModPath("ncm_game_alive.txt");
+					}
+				}
 				Publish();
 				PublishBrowser();
+				if (_dataHub != null && _dataHub.Rust2Pending)
+				{
+					Publish();
+				}
 			}
 			catch
 			{
@@ -6807,7 +6879,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		int smtc = 0;
 		try
 		{
-			string text = Util.ReadText(Path.Combine(Root, "ncm_lyric_offsets.txt")) ?? "";
+			string text = Util.ReadText(ModPath("ncm_lyric_offsets.txt")) ?? "";
 			Match match = Regex.Match(text, "smtc=(-?[0-9]{1,5})");
 			if (match.Success)
 			{
@@ -6819,7 +6891,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		try
 		{
-			Util.AtomicWrite(Path.Combine(Root, "ncm_lyric_offsets.txt"),
+			Util.AtomicWrite(ModPath("ncm_lyric_offsets.txt"),
 				"netease=" + clamped.ToString(CultureInfo.InvariantCulture) + "\n"
 				+ "smtc=" + smtc.ToString(CultureInfo.InvariantCulture) + "\n");
 		}
@@ -6848,7 +6920,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		double offset = 0.0;
 		try
 		{
-			offset = LyricOffsetMs(Util.ReadText(Path.Combine(Root, "ncm_lyric_offsets.txt")));
+			offset = LyricOffsetMs(Util.ReadText(ModPath("ncm_lyric_offsets.txt")));
 		}
 		catch
 		{
@@ -7506,7 +7578,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				try
 				{
-					File.Delete(Path.Combine(Root, name));
+					File.Delete(Path.Combine(EffectiveModRoot, name));
 				}
 				catch
 				{
@@ -7515,11 +7587,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			// the card would otherwise keep the last song's texture behind empty SMTC rows
 			try
 			{
-				foreach (string path in Directory.GetFiles(Root, "ncm_cover_*.dat"))
+				foreach (string path in Directory.GetFiles(EffectiveModRoot, "ncm_cover_*.dat"))
 				{
 					File.Delete(path);
 				}
-				File.Delete(Path.Combine(Root, "ncm_mini_cover.dat"));
+				File.Delete(ModPath("ncm_mini_cover.dat"));
 			}
 			catch
 			{
@@ -7977,16 +8049,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		try
 		{
-			Util.AtomicWrite(Path.Combine(Root, "ncm_cover_texture.dat"), art.Texture);
+			Util.AtomicWrite(ModPath("ncm_cover_texture.dat"), art.Texture);
 			if (!string.IsNullOrEmpty(art.Preview))
 			{
-				Util.AtomicWrite(Path.Combine(Root, "ncm_cover_preview.dat"),
+				Util.AtomicWrite(ModPath("ncm_cover_preview.dat"),
 					"key=" + textureKey + "\ncover=" + art.Preview + "\ncover_tiles=" + art.Tiles + "\n");
 			}
 			string miniKey = TextureKey(art.Mini);
 			if (!string.IsNullOrEmpty(miniKey))
 			{
-				Util.AtomicWrite(Path.Combine(Root, "ncm_mini_cover.dat"), art.Mini);
+				Util.AtomicWrite(ModPath("ncm_mini_cover.dat"), art.Mini);
 			}
 		}
 		catch
@@ -8019,7 +8091,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			PublishSmtcCover(snapshot);
 			try
 			{
-				Util.AtomicWrite(Path.Combine(Root, "ncm_state.txt"),
+				Util.AtomicWrite(ModPath("ncm_state.txt"),
 					string.Join("\n", SmtcStateLines.Build(snapshot, Epoch())) + "\n");
 			}
 			catch
@@ -8471,7 +8543,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		AppendRoomRows(list8, index2 + 1);
 		try
 		{
-			Util.AtomicWrite(Path.Combine(Root, "ncm_state.txt"), string.Join("\n", list8) + "\n");
+			Util.AtomicWrite(ModPath("ncm_state.txt"), string.Join("\n", list8) + "\n");
 		}
 		catch
 		{
@@ -8555,14 +8627,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return true;
 	}
 
-	public bool TranslationEnabled => ReadTranslation(Root);
+	public bool TranslationEnabled => ReadTranslation(EffectiveModRoot);
 
 	/// <summary>Flip only translation= in the game's appearance file: theme, opacity, hue and the
 	/// rest belong to the game's own appearance page. The mod reads this on (re)enable, so the
 	/// plugin does not pretend the change is live in a running game.</summary>
 	public void SetTranslation(bool on)
 	{
-		string path = Path.Combine(Root, "ncm_player_appearance.txt");
+		string path = ModPath("ncm_player_appearance.txt");
 		List<string> lines = new List<string>();
 		bool found = false;
 		try
@@ -8608,7 +8680,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("edition=standard");
 			list.Add("decoder=" + (PcmSource.MfAvailable ? "media-foundation" : "ffmpeg-only") + " last=" + PcmSource.LastDecoder);
 			list.Add("ffmpeg=" + FfmpegPath + " exists=" + (File.Exists(FfmpegPath) ? "yes" : "no"));
-			list.Add("state_file=" + Path.Combine(Root, "ncm_state.txt"));
+			list.Add("state_file=" + ModPath("ncm_state.txt"));
+			list.Add("mod_state_root=" + EffectiveModRoot);
+			list.Add("smtc_online_lyrics=upstream-only");
 			list.Add("account=" + Masked(_account));
 			list.Add("locked_out=" + (_lockedOut ? "yes" : "no"));
 			list.Add("lock_holder=" + ((_lockHolder > 0) ? (_lockHolder.ToString(CultureInfo.InvariantCulture) + " " + HolderName(_lockHolder)) : "-"));
@@ -8647,7 +8721,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		list.Add("helper_log=" + Util.Clean(ReadHelperLog(Root)));
 		try
 		{
-			FileInfo info = new FileInfo(Path.Combine(Root, "ncm_state.txt"));
+			FileInfo info = new FileInfo(ModPath("ncm_state.txt"));
 			list.Add("state_file_written=" + (info.Exists ? info.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "never"));
 			Util.AtomicWrite(file, string.Join("\n", list) + "\n");
 			lock (_lock)
@@ -8802,7 +8876,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				Util.AtomicWrite(Path.Combine(Root, "ncm_spectrum.txt"), "time=" + Epoch().ToString(CultureInfo.InvariantCulture) + "\nserial=" + _seekSerial + "\nbands=" + text + "\n");
+				Util.AtomicWrite(ModPath("ncm_spectrum.txt"), "time=" + Epoch().ToString(CultureInfo.InvariantCulture) + "\nserial=" + _seekSerial + "\nbands=" + text + "\n");
 			}
 			catch
 			{
@@ -8818,7 +8892,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string[] files;
 		try
 		{
-			files = Directory.GetFiles(Root, "ncm_cmd_*.txt");
+			files = Directory.GetFiles(EffectiveModRoot, "ncm_cmd_*.txt");
 		}
 		catch
 		{
