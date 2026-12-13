@@ -8909,9 +8909,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			LocalCommand(value);
 			return;
 		}
-		if (text2 == "history_continue" || text2 == "history_play" || text2 == "history_check")
+		if (text2 == "history_continue" || text2 == "history_play" || text2 == "history_check" || text2 == "history_remove")
 		{
-			HistoryCommand(text2 == "history_play" ? "play " + value : text2.Substring("history_".Length));
+			HistoryCommand((text2 == "history_play" || text2 == "history_remove")
+				? text2.Substring("history_".Length) + " " + value
+				: text2.Substring("history_".Length));
 			return;
 		}
 		if (text2 == "mania")

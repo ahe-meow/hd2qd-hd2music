@@ -841,8 +841,6 @@ namespace Hd2Qd.HD2Music
         {
             Grid hero = new Grid();
             hero.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
-            hero.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34.0) });
-            hero.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             // two columns: cover and track facts on the left, the whole lyric sheet on the right
             Grid main = new Grid();
@@ -919,7 +917,7 @@ namespace Hd2Qd.HD2Music
             {
                 Text = "",
                 FontFamily = Theme.Font("Mono"),
-                FontSize = 9.5,
+                FontSize = 12.0,
                 Foreground = Theme.Muted,
                 Margin = new Thickness(0.0, 10.0, 0.0, 0.0),
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -2059,8 +2057,10 @@ namespace Hd2Qd.HD2Music
                     Margin = new Thickness(8.0, 0.0, 0.0, 0.0)
                 };
                 remove.Click += delegate { LocalCmd("history_remove " + id); };
-                // the button's mouse-up must not also bubble into the row's play action
-                remove.PreviewMouseLeftButtonUp += delegate(object sender, MouseButtonEventArgs e) { e.Handled = true; };
+                // the button's mouse-up must not also bubble into the row's play action.
+                // A bubbling handler runs after ButtonBase has raised Click, so the remove
+                // command fires; a Preview handler marking Handled would cancel that Click.
+                remove.MouseLeftButtonUp += delegate(object sender, MouseButtonEventArgs e) { e.Handled = true; };
                 Grid.SetColumn(remove, 1);
                 rowBox.Children.Add(remove);
                 ListBoxItem item = new ListBoxItem
@@ -3943,19 +3943,10 @@ namespace Hd2Qd.HD2Music
             return null;
         }
 
-        /// <summary>
-        /// Virtualised rows are not in the visual tree until scrolled into view, so the
-        /// periodic I18n.Apply(this) cannot raise their CJK font size. Translate each row
-        /// before it is handed to the list, making the size final before first paint.
-        /// </summary>
+        /// <summary>Virtualised rows are created after the gated full-tree pass, so each new
+        /// row is translated when it is handed to the list.</summary>
         static ListBoxItem ReadyRow(ListBoxItem row)
         {
-            // a ListBoxItem's Content is not in its visual tree until the template is applied,
-            // so walking the item alone misses exactly the rows we are trying to fix
-            if (row.Content is FrameworkElement content)
-            {
-                I18n.Apply(content);
-            }
             I18n.Apply(row);
             return row;
         }
@@ -4120,8 +4111,9 @@ namespace Hd2Qd.HD2Music
             _title.Text = string.IsNullOrEmpty(state.Title) ? I18n.Text("未选歌曲") : state.Title;
             _artist.Text = state.Artist ?? "";
             _album.Text = string.IsNullOrEmpty(state.Album) ? "" : state.Album;
-            _meta.Text = (string.IsNullOrEmpty(state.PlaylistName) ? "—" : state.PlaylistName)
-                + "   ·   " + Math.Max(0, state.Index + 1) + "/" + state.Count;
+            // The queue can mix libraries after a single-track append, so name the queue
+            // itself instead of the list that happened to populate it first.
+            _meta.Text = I18n.Text("当前队列") + "   ·   " + Math.Max(0, state.Index + 1) + "/" + state.Count;
 
             // the console no longer has a separate current-line block: the lyric sheet is
             // clickable and highlights the line, so one lyric surface is enough

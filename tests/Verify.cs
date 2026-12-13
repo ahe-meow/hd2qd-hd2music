@@ -15,6 +15,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Web.Script.Serialization;
@@ -183,7 +184,26 @@ namespace Hd2Qd.HD2Music.Verify
             CheckConstructionKeys(asm);
             CheckCjkFloorIndependentOfLanguage(asm);
             CheckFirstTickTranslates(asm);
-            CheckNavRailTranslatedAtConstruction(asm);
+            var navMode = asm.GetType("Hd2Qd.HD2Music.I18n", true).GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string originalNavMode = (string)navMode.GetValue(null);
+            navMode.SetValue(null, "en");
+            try
+            {
+                string modeBeforeNavRail = (string)navMode.GetValue(null);
+                CheckNavRailTranslatedAtConstruction(asm);
+                if (!string.Equals((string)navMode.GetValue(null), modeBeforeNavRail, StringComparison.Ordinal))
+                {
+                    Fail("CheckNavRailTranslatedAtConstruction leaked I18n._mode: was " + modeBeforeNavRail + ", now " + navMode.GetValue(null));
+                }
+                else
+                {
+                    Pass("the nav-rail check leaves I18n._mode untouched");
+                }
+            }
+            finally
+            {
+                navMode.SetValue(null, originalNavMode);
+            }
             try { CheckBilingualPages(asm); }
             catch (Exception e)
             {
@@ -198,6 +218,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckHistoryRecordsOnline(asm);
             CheckHistoryQueueRule(asm);
             CheckRecentLimitAndRemove(asm);
+            CheckRecentRemoveButtonWiring(asm);
+            CheckPlayInfoQueueLabel(asm);
             CheckModStopIgnored(asm);
             CheckSettingsChoicesPersist(asm);
             CheckExternalQualityGate(asm);
@@ -3314,6 +3336,23 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("long dock track text will paint over the transport controls");
                 return;
             }
+            // The play-info card has one occupied hero row; two empty row definitions used to
+            // reserve ~34px of dead space above the card's uniform 18px bottom padding.
+            var console = (Grid)((Grid)pages).Children[0];
+            var heroCard = console.Children.OfType<Border>().FirstOrDefault();
+            var heroGrid = heroCard?.Child as Grid;
+            if (heroGrid == null || heroGrid.RowDefinitions.Count != 1)
+            {
+                Fail("the play-info hero grid still carries empty rows: "
+                    + (heroGrid == null ? "no hero grid" : heroGrid.RowDefinitions.Count.ToString()));
+                return;
+            }
+            if (heroCard.Padding.Left != 18.0 || heroCard.Padding.Top != 18.0
+                || heroCard.Padding.Right != 18.0 || heroCard.Padding.Bottom != 18.0)
+            {
+                Fail("the play-info card padding is not the uniform 18 token");
+                return;
+            }
             // A guest must not see host-only room settings.
             Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
             object state = Activator.CreateInstance(stateType);
@@ -3326,7 +3365,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("guests can still see host-only room settings");
                 return;
             }
-            Pass("layout polish: dock reserve, sheet Z order, dock text and guest settings hold");
+            Pass("layout polish: dock reserve, sheet Z order, dock text, hero rows/padding and guest settings hold");
         }
 
         static void CheckFirstTickTranslates(Assembly asm)
@@ -3446,11 +3485,9 @@ namespace Hd2Qd.HD2Music.Verify
                     }
                     hostLang.SetValue(null, savedHost);
                 }
-                // Keep the later language tests in Chinese; they relied on this mode already.
-                mode.SetValue(null, "zh-CN");
                 Pass("labels are translated before their first layout pass");
             }
-            finally { mode.SetValue(null, "zh-CN"); }
+            finally { mode.SetValue(null, saved); }
         }
 
         static void CollectRailText(DependencyObject node, List<string> found)
@@ -3465,10 +3502,6 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 int count = VisualTreeHelper.GetChildrenCount(node);
                 for (int i = 0; i < count; i++) CollectRailText(VisualTreeHelper.GetChild(node, i), found);
-            }
-            foreach (object child in LogicalTreeHelper.GetChildren(node))
-            {
-                if (child is DependencyObject logical) CollectRailText(logical, found);
             }
         }
 
@@ -4124,7 +4157,11 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("the recent history is not capped at 150: " + recent.Count);
                     return;
                 }
-                engineType.GetMethod("HistoryCommand", nf).Invoke(engine, new object[] { "remove 999999" });
+                // Go through the public command dispatcher, exactly as the recent-list ✕ does
+                // (LocalCmd -> Command -> HistoryCommand). A direct HistoryCommand call hid the
+                // missing dispatch branch, so the button did nothing in the real window.
+                MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+                command.Invoke(engine, new object[] { "history_remove 999999", 0.0 });
                 foreach (object row in recent)
                 {
                     if ((string)row.GetType().GetField("Id").GetValue(row) == "999999")
@@ -4137,6 +4174,191 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The recent-list ✕ is a Button: its Click issues history_remove while its
+        /// mouse-up marks Handled so the row's history_play cannot also run. Wiring the
+        /// mouse-up as a Preview handler marks the shared args handled before ButtonBase's
+        /// class handler, which cancels Click: the ✕ looks right but never removes anything.
+        /// Drive the real routed events on the real row so the handler kind is covered, not
+        /// just the command dispatcher.</summary>
+        static void CheckRecentRemoveButtonWiring(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type entryType = engineType.GetNestedType("RecentEntry", BindingFlags.NonPublic);
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string savedMode = (string)mode.GetValue(null);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-recent-click-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            FrameworkElement view = null;
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                var recent = (System.Collections.IList)engineType.GetField("_recent", nf).GetValue(engine);
+                recent.Clear();
+                object entry = Activator.CreateInstance(entryType);
+                entryType.GetField("Id").SetValue(entry, "999999");
+                entryType.GetField("Title").SetValue(entry, "removable");
+                recent.Add(entry);
+                engineType.GetField("_notice", nf).SetValue(engine, "");
+                view = (FrameworkElement)Activator.CreateInstance(player, engine);
+                player.GetMethod("Refresh", nf).Invoke(view, null);
+                Layout(view);
+                var list = (ListBox)player.GetField("_recentList", nf).GetValue(view);
+                if (list == null || list.Items.Count != 1 || !(list.Items[0] is ListBoxItem row)
+                    || !(row.Content is Grid rowBox))
+                {
+                    Fail("the seeded recent row did not render a ListBoxItem with a Grid");
+                    return;
+                }
+                Button remove = rowBox.Children.OfType<Button>()
+                    .FirstOrDefault(b => string.Equals(b.Content as string, "✕", StringComparison.Ordinal));
+                if (remove == null)
+                {
+                    Fail("the recent row has no ✕ button");
+                    return;
+                }
+                // RoutedEventArgs.RoutedEvent has a non-public setter; RaiseEvent needs it set.
+                PropertyInfo routedEvent = typeof(RoutedEventArgs).GetProperty("RoutedEvent",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                MethodInfo setRoutedEvent = routedEvent.GetSetMethod(true);
+                Func<RoutedEvent, bool, MouseButtonEventArgs> mouseArgs = (routed, handled) =>
+                {
+                    var e = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left);
+                    setRoutedEvent.Invoke(e, new object[] { routed });
+                    e.Handled = handled;
+                    return e;
+                };
+                // A real click presses the button first; ButtonBase raises Click on mouse-up
+                // only while IsPressed. Arm that state without needing a live mouse capture.
+                typeof(System.Windows.Controls.Primitives.ButtonBase).GetMethod("SetIsPressed", nf).Invoke(remove, new object[] { true });
+                // WPF gives preview and bubble the same args. The handler kind decides whether
+                // the shared Handled flag cancels Click and stops the row's play action.
+                var preview = mouseArgs(UIElement.PreviewMouseLeftButtonUpEvent, false);
+                remove.RaiseEvent(preview);
+                var up = mouseArgs(UIElement.MouseLeftButtonUpEvent, preview.Handled);
+                remove.RaiseEvent(up);
+                foreach (object item in recent)
+                {
+                    if ((string)item.GetType().GetField("Id").GetValue(item) == "999999")
+                    {
+                        Fail("the recent row's ✕ is a dead button: history_remove never ran");
+                        return;
+                    }
+                }
+                string notice = (string)engineType.GetField("_notice", nf).GetValue(engine);
+                if (notice != null && notice.Contains("最近播放里没有这首歌"))
+                {
+                    Fail("the ✕ mouse-up also ran the row's history_play: " + notice);
+                    return;
+                }
+                Pass("the recent row's ✕ removes on mouse-up and does not trigger playback");
+            }
+            finally
+            {
+                if (view != null)
+                {
+                    player.GetMethod("Stop", nf)?.Invoke(view, null);
+                }
+                mode.SetValue(null, savedMode);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The play-info meta line names the queue, not the library that first filled
+        /// it: a single appended track can come from another library. It must stay legible in
+        /// both languages and show the live position/count.</summary>
+        static void CheckPlayInfoQueueLabel(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string saved = (string)mode.GetValue(null);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-playinfo-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            FrameworkElement view = null;
+            try
+            {
+                const string stale = "STALE-LIBRARY-7777";
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("_currentList", nf).SetValue(engine, stale);
+                var queue = (System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine);
+                queue.Clear();
+                queue.Add(NewTrack(trackType, 601));
+                queue.Add(NewTrack(trackType, 602));
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+                view = (FrameworkElement)Activator.CreateInstance(player, engine);
+                Layout(view);
+                var meta = (TextBlock)player.GetField("_meta", nf).GetValue(view);
+                if (meta == null)
+                {
+                    Fail("_meta text block is missing");
+                    return;
+                }
+                var expected = new Dictionary<string, string>
+                {
+                    { "zh-CN", "当前队列" },
+                    { "en", "Current queue" }
+                };
+                foreach (string tag in new[] { "zh-CN", "en" })
+                {
+                    mode.SetValue(null, tag);
+                    player.GetMethod("Refresh", nf).Invoke(view, null);
+                    Layout(view);
+                    string text = meta.Text ?? "";
+                    if (!text.Contains(expected[tag]) || !text.Contains("1/2") || text.Contains(stale))
+                    {
+                        Fail("play-info meta in " + tag + " shows '" + text + "' instead of "
+                            + expected[tag] + " 1/2 without the stale library");
+                        return;
+                    }
+                    if (meta.FontSize < 12.0)
+                    {
+                        Fail("play-info meta is too small in " + tag + ": " + meta.FontSize);
+                        return;
+                    }
+                    if (!meta.FontFamily.Source.Contains("Mono"))
+                    {
+                        Fail("play-info meta must use the Mono font: " + meta.FontFamily.Source);
+                        return;
+                    }
+                }
+                // The literal strings above must come from the dictionaries, not from a
+                // hard-coded branch in the view.
+                foreach (string tag in new[] { "zh-CN", "en" })
+                {
+                    using (Stream stream = asm.GetManifestResourceStream("Lang." + tag + ".json"))
+                    using (var reader = new StreamReader(stream))
+                    {
+                        var words = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
+                        if (!words.TryGetValue("当前队列", out string translated)
+                            || !string.Equals(translated, expected[tag], StringComparison.Ordinal))
+                        {
+                            Fail("Lang." + tag + ".json must map 当前队列 to " + expected[tag]);
+                            return;
+                        }
+                    }
+                }
+                Pass("play-info meta names the current queue in both languages with a legible size");
+            }
+            finally
+            {
+                if (view != null)
+                {
+                    player.GetMethod("Stop", nf)?.Invoke(view, null);
+                }
+                mode.SetValue(null, saved);
                 try { Directory.Delete(root, true); } catch { }
             }
         }
