@@ -1118,17 +1118,25 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// </summary>
 	private bool TryLockOne(string root)
 	{
-		FileStream file = new FileStream(Path.Combine(root, "ncm_helper.lock"),
-			FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
 		try
 		{
-			file.Lock(0L, 1L);
-			_locks.Add(file);
-			return true;
+			Directory.CreateDirectory(root);
+			FileStream file = new FileStream(Path.Combine(root, "ncm_helper.lock"),
+				FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+			try
+			{
+				file.Lock(0L, 1L);
+				_locks.Add(file);
+				return true;
+			}
+			catch
+			{
+				try { file.Close(); } catch { }
+				return false;
+			}
 		}
 		catch
 		{
-			try { file.Close(); } catch { }
 			return false;
 		}
 	}
@@ -3971,6 +3979,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				if (_dataHub != null)
 				{
 					_dataHub.Peek();
+					if (Player != null)
+					{
+						Player.GameWatch.HeartbeatPath = ModPath("ncm_game_alive.txt");
+					}
 				}
 				Publish();
 				PublishBrowser();

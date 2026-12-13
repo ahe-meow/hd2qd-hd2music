@@ -88,7 +88,9 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 
 	CancellationTokenSource _importCts;
 
-	static string StorePath => Path.Combine(Util.Root, StoreName);
+	static string StorePathOverride;
+
+	static string StorePath => StorePathOverride ?? Path.Combine(Util.Root, StoreName);
 
 	IEnumerable<Payload> Rows()
 	{
@@ -135,7 +137,15 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			foreach (StoredRow row in store.Rows)
 			{
 				Payload payload = FromStored(row);
-				if (payload == null || BuiltInSession(payload.Session) || Duplicate(payload))
+				if (payload == null)
+				{
+					continue;
+				}
+				if (payload.Rust2)
+				{
+					ApplyKnownRust2(payload);
+				}
+				if ((BuiltInSession(payload.Session) && !payload.Rust2) || Duplicate(payload))
 				{
 					continue;
 				}
@@ -145,6 +155,23 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		catch (Exception error)
 		{
 			Util.Log("unlock store: " + error.Message);
+		}
+	}
+
+	static void ApplyKnownRust2(Payload row)
+	{
+		if (!row.Rust2)
+		{
+			return;
+		}
+		foreach (Payload known in Known)
+		{
+			if (known.Rust2 && string.Equals(known.Session, row.Session, StringComparison.OrdinalIgnoreCase))
+			{
+				known.Unlock = row.Unlock;
+				known.UnlockDigest = row.UnlockDigest;
+				return;
+			}
 		}
 	}
 
@@ -330,17 +357,14 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			EnsureImported();
 			if (BuiltInSession(row.Session))
 			{
-				// 1.5.0 is pinned in Known for its session/size/digest but has no unlock until
-				// the user imports a ZIP. Updating that row keeps the built-in pin authoritative.
-				foreach (Payload known in Known)
+				// 1.5.0 keeps its size/session pin in Known, but its unlock still has to survive
+				// a manager restart. Persist it and re-apply it to the built-in row at startup.
+				ApplyKnownRust2(row);
+				if (row.Rust2 && !Duplicate(row))
 				{
-					if (known.Rust2 && string.Equals(known.Session, row.Session, StringComparison.OrdinalIgnoreCase))
-					{
-						known.Unlock = row.Unlock;
-						known.UnlockDigest = row.UnlockDigest;
-						registered = true;
-						break;
-					}
+					_imported.Add(row);
+					SaveImported();
+					registered = true;
 				}
 			}
 			else if (!Duplicate(row))

@@ -136,6 +136,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckModRootRouting(asm);
             CheckRustLockRoots(asm);
             CheckRustFinalGate(asm);
+            try { CheckFinalReviewFixes(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("final review fix check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckRust2Handshake(asm);
             try { CheckRustImport(asm); }
             catch (Exception e)
@@ -17955,6 +17961,134 @@ namespace Hd2Qd.HD2Music.Verify
             return result;
         }
 
+        static void CheckFinalReviewFixes(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            FieldInfo storeOverride = hubType.GetField("StorePathOverride", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo imported = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            object savedOverride = storeOverride.GetValue(null);
+            object savedImported = imported.GetValue(null);
+            string storeFile = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-store-" + Guid.NewGuid().ToString("N") + ".json");
+            Array knownRows = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null) as Array;
+            object isolatedPin = knownRows.Cast<object>().First(r => Same((string)r.GetType().GetField("Session").GetValue(r), "f1cf0ce90f76fb1f01814a70"));
+            FieldInfo isolatedUnlock = isolatedPin.GetType().GetField("Unlock");
+            byte[] savedUnlock = (byte[])isolatedUnlock.GetValue(isolatedPin);
+            storeOverride.SetValue(null, storeFile);
+            imported.SetValue(null, null);
+            isolatedUnlock.SetValue(isolatedPin, null);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo tryOne = engineType.GetMethod("TryLockOne", BindingFlags.NonPublic | BindingFlags.Instance);
+            FieldInfo locksField = engineType.GetField("_locks", BindingFlags.NonPublic | BindingFlags.Instance);
+            object engine = engineOf(asm);
+            string missingRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-lock-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                if (tryOne == null || locksField == null)
+                {
+                    Fail("TryLockOne must create a missing helper root before opening its lock");
+                    return;
+                }
+                bool ok = (bool)tryOne.Invoke(engine, new object[] { missingRoot });
+                if (!ok || !Directory.Exists(missingRoot)
+                    || !File.Exists(Path.Combine(missingRoot, "ncm_helper.lock")))
+                {
+                    Fail("a missing RustPreview lock directory must not block legacy users");
+                    return;
+                }
+            }
+            finally
+            {
+                var locks = locksField?.GetValue(engine) as System.Collections.IEnumerable;
+                if (locks != null)
+                {
+                    foreach (object item in locks)
+                    {
+                        try { ((IDisposable)item).Dispose(); } catch { }
+                    }
+                }
+                try { Directory.Delete(missingRoot, true); } catch { }
+            }
+
+            Type watchType = asm.GetType("Hd2Qd.HD2Music.GameWatch", true);
+            PropertyInfo path = watchType.GetProperty("HeartbeatPath", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Public);
+            if (path == null)
+            {
+                Fail("GameWatch needs a mutable heartbeat path for the 1.5.0 state root");
+                return;
+            }
+            string oldFile = Path.Combine(Path.GetTempPath(), "hd2qd-verify-beat-a-" + Guid.NewGuid().ToString("N"));
+            string newFile = Path.Combine(Path.GetTempPath(), "hd2qd-verify-beat-b-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllText(oldFile, "0\n");
+            File.WriteAllText(newFile, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + "\n");
+            try
+            {
+                object watch = Activator.CreateInstance(watchType, new object[] { oldFile, (Action)(() => { }) });
+                path.SetValue(watch, newFile);
+                watchType.GetMethod("Sample").Invoke(watch, null);
+                if (!(bool)watchType.GetProperty("Beat").GetValue(watch))
+                {
+                    Fail("GameWatch kept reading the legacy heartbeat after the state root changed");
+                    return;
+                }
+            }
+            finally
+            {
+                try { File.Delete(oldFile); } catch { }
+                try { File.Delete(newFile); } catch { }
+            }
+
+            MethodInfo ensure = hubType.GetMethod("EnsureImported", BindingFlags.NonPublic | BindingFlags.Instance);
+            MethodInfo register = hubType.GetMethod("RegisterImported", BindingFlags.NonPublic | BindingFlags.Instance);
+            if (storeOverride == null || imported == null || ensure == null || register == null)
+            {
+                Fail("Rust2 unlock storage needs a restart-safe seam");
+                return;
+            }
+            object hub = hubType.GetConstructor(new[] { typeof(string), typeof(Func<int>) })
+                .Invoke(new object[] { Path.GetTempPath(), (Func<int>)(() => 0) });
+            Array known = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null) as Array;
+            object pin = null;
+            foreach (object candidate in known)
+            {
+                if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), "f1cf0ce90f76fb1f01814a70"))
+                {
+                    pin = candidate;
+                    break;
+                }
+            }
+            FieldInfo pinUnlock = pin.GetType().GetField("Unlock");
+            try
+            {
+                storeOverride.SetValue(null, storeFile);
+                imported.SetValue(null, null);
+                pinUnlock.SetValue(pin, HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962"));
+                object row = pin;
+                register.Invoke(hub, new object[] { row });
+                if (!File.Exists(storeFile) || !File.ReadAllText(storeFile).Contains("f1cf0ce90f76fb1f01814a70"))
+                {
+                    Fail("importing a built-in 1.5.0 session must persist its unlock");
+                    return;
+                }
+                pinUnlock.SetValue(pin, null);
+                imported.SetValue(null, null);
+                ensure.Invoke(hub, null);
+                if (pinUnlock.GetValue(pin) == null)
+                {
+                    Fail("a persisted 1.5.0 unlock must be re-applied to the built-in row after restart: "
+                        + File.ReadAllText(storeFile));
+                    return;
+                }
+            }
+            finally
+            {
+                pinUnlock.SetValue(pin, null);
+                imported.SetValue(null, savedImported);
+                storeOverride.SetValue(null, savedOverride);
+                try { File.Delete(storeFile); } catch { }
+            }
+            Pass("final review fixes: missing lock root, dynamic heartbeat and restart-safe Rust2 unlock");
+        }
+
         static void CheckRustFinalGate(Assembly asm)
         {
             string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
@@ -18192,7 +18326,10 @@ namespace Hd2Qd.HD2Music.Verify
                 || !Same((string)digestField.GetValue(row), "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536")
                 || unlockField.GetValue(row) != null || unlockedField.GetValue(row) != null)
             {
-                Fail("DataHub's 1.5.0 row must pin size/digest without a legacy unlock header");
+                Fail("DataHub's 1.5.0 row must pin size/digest without a legacy unlock header: rust2="
+                    + rustField.GetValue(row) + " size=" + payload.GetField("Size").GetValue(row)
+                    + " digest=" + digestField.GetValue(row) + " unlock=" + BitConverter.ToString((byte[])unlockField.GetValue(row) ?? new byte[0])
+                    + " unlocked=" + unlockedField.GetValue(row));
                 return;
             }
             ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
