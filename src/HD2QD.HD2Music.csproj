@@ -65,6 +65,7 @@
     <Compile Include="RoomCrypto.cs" />
     <Compile Include="RoomProtocol.cs" />
     <Compile Include="RoomTransport.cs" />
+    <Compile Include="Rust2Receipt.cs" />
     <Compile Include="Session.cs" />
     <Compile Include="SmsLoginError.cs" />
     <Compile Include="SpatialAudio.cs" />
@@ -94,6 +95,7 @@
     <Reference Include="System.Security" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Numerics" />
   </ItemGroup>
 
   <!-- the Windows SMTC session reader (SmtcFollow.cs). net48 needs the contract assemblies;

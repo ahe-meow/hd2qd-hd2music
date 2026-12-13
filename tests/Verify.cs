@@ -132,6 +132,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckDataHub(asm);
             Check139HandshakePayload(asm);
             Check140HandshakePayload(asm);
+            CheckRust2Receipt(asm);
             try { CheckSmtcFollow(asm); }
             catch (Exception e)
             {
@@ -17932,6 +17933,55 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("import cancellation is re-checked after the pyd probe and before registration or any cache write");
+        }
+
+        static byte[] HexBytes(string text)
+        {
+            byte[] result = new byte[text.Length / 2];
+            for (int i = 0; i < result.Length; i++)
+            {
+                result[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
+            }
+            return result;
+        }
+
+        /// <summary>1.5.0 delivers the unlock through an HD2R2 receipt. The exact bytes are a
+        /// protocol vector: a wrong nonce/counter/AAD here produces a receipt the game shell rejects
+        /// with no user-visible error.</summary>
+        static void CheckRust2Receipt(Assembly asm)
+        {
+            Type type = asm.GetType("Hd2Qd.HD2Music.Rust2Receipt", false);
+            if (type == null)
+            {
+                Fail("Rust2Receipt primitive is missing");
+                return;
+            }
+            MethodInfo seal = type.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo random = type.GetMethod("RandomNonce", BindingFlags.Public | BindingFlags.Static);
+            if (seal == null || random == null)
+            {
+                Fail("Rust2Receipt is missing Seal or RandomNonce");
+                return;
+            }
+            byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
+            byte[] request = Encoding.ASCII.GetBytes("f1cf0ce90f76fb1f01814a70:1765600000:0x55aa\n");
+            byte[] nonce = HexBytes("0102030405060708090a0b0c");
+            byte[] receipt = (byte[])seal.Invoke(null, new object[] { unlock, request, nonce });
+            string actual = BitConverter.ToString(receipt).Replace("-", "").ToLowerInvariant();
+            const string expected = "48443252320102030405060708090a0b0c4e41ec694be2306625ee6d5bc28861589266d110f51cb306c739ed56ac6f671a080e95dde206acf09bb990005d5a82c1";
+            if (receipt.Length != 65 || !Same(actual, expected))
+            {
+                Fail("Rust2 receipt vector mismatch: " + actual);
+                return;
+            }
+            byte[] a = (byte[])random.Invoke(null, null);
+            byte[] b = (byte[])random.Invoke(null, null);
+            if (a == null || b == null || a.Length != 12 || b.Length != 12 || Same(BitConverter.ToString(a), BitConverter.ToString(b)))
+            {
+                Fail("Rust2 receipt nonce must be 12 fresh random bytes");
+                return;
+            }
+            Pass("Rust2 receipt matches the fixed HD2R2 vector and uses a fresh 12-byte nonce");
         }
 
         static bool Same(string left, string right) =>
