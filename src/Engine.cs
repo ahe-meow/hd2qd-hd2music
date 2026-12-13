@@ -4615,6 +4615,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			double num = ((Player != null) ? Player.Status.Pos : 0.0);
 			double num2 = ((Player != null) ? Player.Status.Dur : 0.0);
 			Track track = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index] : null);
+			ManiaSession maniaNow = _mania != null && (_mania.Session.Phase == "playing" || _mania.Session.Phase == "ready")
+				? _mania.Session : null;
 			if (num2 <= 0.0 && track != null)
 			{
 				num2 = track.Duration;
@@ -4638,10 +4640,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				ModEnabled = _dataHub != null && _dataHub.ModEnabled,
 				ModDeployed = _dataHub != null && _dataHub.ModDeployed,
 				State = _state,
-				Title = ((track != null) ? track.Title : ""),
-				Artist = ((track != null) ? track.Artist : ""),
-				Album = ((track != null) ? track.Album : ""),
-				CoverUrl = ((track != null) ? track.CoverUrl : ""),
+				Title = maniaNow != null && !string.IsNullOrEmpty(maniaNow.Title) ? maniaNow.Title : ((track != null) ? track.Title : ""),
+				Artist = maniaNow != null && !string.IsNullOrEmpty(maniaNow.Artist) ? maniaNow.Artist : ((track != null) ? track.Artist : ""),
+				Album = maniaNow != null ? "" : ((track != null) ? track.Album : ""),
+				CoverUrl = maniaNow != null && !string.IsNullOrEmpty(maniaNow.CoverUrl)
+					? maniaNow.CoverUrl : ((track != null) ? track.CoverUrl : ""),
 				PlaylistName = _currentList,
 				Quality = _quality,
 				Order = _order,
@@ -4744,6 +4747,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			obj.Translation = translation;
 			obj.LyricPrefix = prefix ?? "";
 			obj.LyricIndex = index;
+			if (maniaNow != null)
+			{
+				obj.LyricRows.Clear();
+				obj.Lyric = "";
+				obj.PreviousLyric = "";
+				obj.NextLyric = "";
+				obj.Translation = "";
+				obj.LyricIndex = -1;
+			}
 			obj.SmtcFollow = _smtcFollow;
 			if (_smtcFollow)
 			{
@@ -8144,6 +8156,59 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		snapshot.MiniKey = _smtcCoverMiniKey;
 	}
 
+	static void SetStateRow(List<string> rows, string key, string value)
+	{
+		string prefix = key + "=";
+		for (int i = 0; i < rows.Count; i++)
+		{
+			if (rows[i].StartsWith(prefix, StringComparison.Ordinal))
+			{
+				rows[i] = prefix + value;
+				return;
+			}
+		}
+		rows.Add(prefix + value);
+	}
+
+	void OverrideManiaStateRows(List<string> rows)
+	{
+		ManiaSession session = _mania != null && (_mania.Session.Phase == "playing" || _mania.Session.Phase == "ready")
+			? _mania.Session : null;
+		if (session == null)
+		{
+			return;
+		}
+		SetStateRow(rows, "title", Util.Clean(session.Title));
+		SetStateRow(rows, "artist", Util.Clean(session.Artist));
+		SetStateRow(rows, "playlist", "Mania 谱面");
+		SetStateRow(rows, "duration", (session.End / 1000.0).ToString("0.###", CultureInfo.InvariantCulture));
+		if (!string.IsNullOrEmpty(session.CoverKey))
+		{
+			SetStateRow(rows, "cover_key", session.CoverKey);
+			SetStateRow(rows, "cover_texture_key", session.CoverKey);
+		}
+		if (!string.IsNullOrEmpty(session.MiniKey))
+		{
+			SetStateRow(rows, "mini_texture_key", session.MiniKey);
+		}
+		rows.RemoveAll(line =>
+			line.StartsWith("lyric=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_pos=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_index=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_at=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_total=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_prefix=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_marks=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_translation=", StringComparison.Ordinal)
+			|| line.StartsWith("previous_lyric=", StringComparison.Ordinal)
+			|| line.StartsWith("next_lyric=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_context=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_context_at=", StringComparison.Ordinal)
+			|| line.StartsWith("world_cue=", StringComparison.Ordinal)
+			|| line.StartsWith("world_timed=", StringComparison.Ordinal)
+			|| line.StartsWith("world_expiry=", StringComparison.Ordinal));
+	}
+
 	private void Publish()
 	{
 		if (_lockedOut)
@@ -8606,6 +8671,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			list8.Add("track=" + (l + 1) + "\t" + text5 + "\t");
 		}
+		OverrideManiaStateRows(list8);
 		AppendRoomRows(list8, index2 + 1);
 		try
 		{

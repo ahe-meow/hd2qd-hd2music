@@ -65,6 +65,11 @@ public sealed class ManiaSession
 	public double Od = 5;
 	public string Folder = "";
 	public string Media = "";
+	public string Title = "";
+	public string Artist = "";
+	public string CoverKey = "";
+	public string MiniKey = "";
+	public string CoverUrl = "";
 	public bool Automatic;
 	public double Until;
 	public object Token;
@@ -124,6 +129,15 @@ public sealed class ManiaCatalog
 	public string PastedText = "";
 	public bool Busy;
 	readonly Dictionary<string, string> _covers = new Dictionary<string, string>(StringComparer.Ordinal);
+	readonly Dictionary<string, string> _coverUrls = new Dictionary<string, string>(StringComparer.Ordinal);
+
+	public string CoverUrl(string id)
+	{
+		lock (_gate)
+		{
+			return id != null && _coverUrls.TryGetValue(id, out string url) ? url : "";
+		}
+	}
 
 	/// <summary>scan and art run on the command worker now, so the state loop can read the
 	/// catalog while it is replaced. Scans fill a private list and swap it in under this gate;
@@ -782,11 +796,15 @@ public sealed class ManiaCatalog
 				{
 					continue;
 				}
+				bool png = image.Length > 8 && image[0] == 0x89 && image[1] == 0x50 && image[2] == 0x4e && image[3] == 0x47;
+				string imagePath = Path.Combine(Path.GetDirectoryName(_root), "ncm_mania_art_" + id + (png ? ".png" : ".jpg"));
+				Util.AtomicWrite(imagePath, image);
 				lock (_gate)
 				{
 					_covers[id] = key;
+					_coverUrls[id] = new Uri(imagePath).AbsoluteUri;
 				}
-				Util.AtomicWrite(Path.Combine(Path.GetDirectoryName(_root), "ncm_mania_art_" + id + ".dat"), art.Texture);
+				Util.AtomicWrite(Path.Combine(RootPath, "ncm_mania_art_" + id + ".dat"), art.Texture);
 			}
 			catch
 			{
@@ -990,6 +1008,29 @@ public sealed class ManiaCatalog
 					}
 					File.WriteAllText(Path.Combine(folder, "hits.txt"), "", Encoding.ASCII);
 
+					RequestArt(id);
+					string coverKey = "";
+					try
+					{
+						byte[] background = Background(entry.File);
+						if (background != null && background.Length > 0)
+						{
+							CoverArt nowPlaying = CoverService.LoadBytes(background, 160, thumbnail: false);
+							if (nowPlaying.Texture != null && nowPlaying.Texture.Length >= 64)
+							{
+								coverKey = Encoding.ASCII.GetString(nowPlaying.Texture, 0, 64);
+								Util.AtomicWrite(Path.Combine(RootPath, "ncm_cover_texture.dat"), nowPlaying.Texture);
+								if (nowPlaying.Mini != null && nowPlaying.Mini.Length >= 64)
+								{
+									Session.MiniKey = Encoding.ASCII.GetString(nowPlaying.Mini, 0, 64);
+									Util.AtomicWrite(Path.Combine(RootPath, "ncm_mini_cover.dat"), nowPlaying.Mini);
+								}
+							}
+						}
+					}
+					catch
+					{
+					}
 					Session.Request = request;
 					Session.Phase = "ready";
 					Session.Position = -3001;
@@ -999,6 +1040,10 @@ public sealed class ManiaCatalog
 					Session.Od = chart.Od;
 					Session.Folder = folderName;
 					Session.Media = media;
+					Session.Title = string.IsNullOrEmpty(chart.Title) ? entry.Title : chart.Title;
+					Session.Artist = string.IsNullOrEmpty(chart.Artist) ? entry.Artist : chart.Artist;
+					Session.CoverKey = coverKey;
+					Session.CoverUrl = CoverUrl(id);
 					Session.Automatic = automatic;
 					Session.Token = token;
 					Session.Until = Now() + 8.0;
@@ -1088,6 +1133,11 @@ public sealed class ManiaCatalog
 		Session.Phase = "";
 		Session.Folder = "";
 		Session.Media = "";
+		Session.Title = "";
+		Session.Artist = "";
+		Session.CoverKey = "";
+		Session.MiniKey = "";
+		Session.CoverUrl = "";
 		Session.Token = null;
 		Session.Position = -3001;
 		RunPhase = "";

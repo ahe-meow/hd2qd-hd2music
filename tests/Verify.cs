@@ -286,6 +286,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckDiagnosticsMirror(asm);
             CheckManiaRunRootFollowsModRoot(asm);
             CheckCoverRootSwitch(asm);
+            CheckManiaNowPlayingOverride(asm);
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
             CheckTogetherUi(asm);
@@ -15548,6 +15549,67 @@ namespace Hd2Qd.HD2Music.Verify
         /// <summary>1.5.0 pins the game's data root to HD2Music while plugin settings stay in
         /// HD2Phone. F7 reads ncm_diagnostics.txt / ncm_helper_diagnostics.txt from the mod root,
         /// so a plugin-side mirror has to land there too; legacy sessions stay single-root.</summary>
+        static void CheckManiaNowPlayingOverride(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (trackType == null || sessionType == null || snapshot == null || publish == null
+                || sessionType.GetField("Title") == null || sessionType.GetField("CoverUrl") == null)
+            {
+                Fail("mania now-playing: session metadata seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-verify-mania-now-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player").SetValue(engine, NewStreamPlayer(asm, root));
+                ((System.Collections.IList)engineType.GetField("_queueTracks", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "111", "Title", "队列歌曲", "Artist", "队列歌手", "CoverUrl", "http://example.invalid/queue.jpg"));
+                engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, 0);
+                object session = engineType.GetField("_mania", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .GetValue(engine).GetType().GetField("Session").GetValue(engineType.GetField("_mania", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine));
+                sessionType.GetField("Phase").SetValue(session, "playing");
+                sessionType.GetField("Title").SetValue(session, "Bad Apple!!");
+                sessionType.GetField("Artist").SetValue(session, "nomico");
+                sessionType.GetField("End").SetValue(session, 219000);
+                sessionType.GetField("CoverKey").SetValue(session, new string('a', 64));
+                string coverUrl = new Uri(Path.Combine(root, "mania_cover.png")).AbsoluteUri;
+                sessionType.GetField("CoverUrl").SetValue(session, coverUrl);
+                object state = snapshot.Invoke(engine, null);
+                Type stateType = state.GetType();
+                if (!Same((string)stateType.GetField("Title").GetValue(state), "Bad Apple!!")
+                    || !Same((string)stateType.GetField("CoverUrl").GetValue(state), coverUrl))
+                {
+                    Fail("mania now-playing: Snapshot still reports the queue track");
+                    return;
+                }
+                publish.Invoke(engine, null);
+                string body = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (!body.Contains("title=Bad Apple!!") || !body.Contains("artist=nomico")
+                    || !body.Contains("cover_key=" + new string('a', 64)) || body.Contains("title=队列歌曲"))
+                {
+                    Fail("mania now-playing: ncm_state.txt still reports the queue track");
+                    return;
+                }
+                if (body.Split('\n').Any(l => l.StartsWith("lyric=")))
+                {
+                    Fail("mania now-playing: queue lyrics were not cleared for chart audio");
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania now-playing overrides title, artist, cover and clears queue lyrics");
+        }
+
         static void CheckCoverRootSwitch(Assembly asm)
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
@@ -18869,14 +18931,14 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.6.1"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.6.1</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.6.1"))
+            if (version == null || version.ToString(3) != "2.6.2"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.6.2</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.6.2"))
             {
-                Fail("upstream gap final gate: release version is not 2.6.1 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.6.2 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.6.1 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.6.2 are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
