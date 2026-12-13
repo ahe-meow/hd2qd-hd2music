@@ -295,6 +295,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLocalFolderBar(asm);
             CheckLocalMusicUi(asm);
             CheckLocalMusicEngine(asm);
+            try { CheckUpstreamMusicCandidate(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("upstream music candidate check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckStartupLoadIsAsync(asm); }
             catch (Exception e)
             {
@@ -8602,6 +8608,68 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The 1.5.0 helper keeps its local library under Data\Music. With no plugin-side
+        /// folder settings that existing directory must become a candidate, an absent one must not,
+        /// and the plugin root must stay the LocalDefaultFolder the history/UI rely on.</summary>
+        static void CheckUpstreamMusicCandidate(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            FieldInfo overrideField = engineType.GetField("UpstreamMusicRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo foldersField = engineType.GetField("_localFolders", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo load = engineType.GetMethod("LoadLocalFolders", BindingFlags.Instance | BindingFlags.NonPublic);
+            PropertyInfo defaultFolder = engineType.GetProperty("LocalDefaultFolder", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (overrideField == null || foldersField == null || load == null || defaultFolder == null)
+            {
+                Fail("Engine.UpstreamMusicRootOverride / LoadLocalFolders / LocalDefaultFolder seam is missing");
+                return;
+            }
+            string upstreamTemp = Path.Combine(Path.GetTempPath(), "hd2qd-upstream-music-" + Guid.NewGuid().ToString("N"));
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-upstream-root-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(upstreamTemp, "Music");
+            try
+            {
+                Directory.CreateDirectory(music);
+                Directory.CreateDirectory(root);
+                overrideField.SetValue(null, upstreamTemp);
+
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                load.Invoke(engine, null);
+                var folders = (System.Collections.IList)foldersField.GetValue(engine);
+                if (!folders.Cast<string>().Any(x => string.Equals(x, music, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("an existing upstream Data\\Music folder was not added as a local-music candidate: "
+                        + string.Join(", ", folders.Cast<string>()));
+                    return;
+                }
+                string pluginRoot = (string)defaultFolder.GetValue(engine);
+                if (!string.Equals(pluginRoot, Path.Combine(root, "本地音乐"), StringComparison.Ordinal))
+                {
+                    Fail("LocalDefaultFolder no longer points at the plugin root: " + pluginRoot);
+                    return;
+                }
+
+                // Remove the upstream directory: a fresh Engine must not keep a dead candidate.
+                Directory.Delete(music, true);
+                object second = engineOf(asm);
+                engineType.GetField("Root").SetValue(second, root);
+                load.Invoke(second, null);
+                var secondFolders = (System.Collections.IList)foldersField.GetValue(second);
+                if (secondFolders.Cast<string>().Any(x => string.Equals(x, music, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("an absent upstream Data\\Music folder was still added as a candidate");
+                    return;
+                }
+                Pass("upstream Data\\Music is a candidate only while it exists; the plugin root stays the default");
+            }
+            finally
+            {
+                overrideField.SetValue(null, null);
+                try { Directory.Delete(upstreamTemp, true); } catch { }
                 try { Directory.Delete(root, true); } catch { }
             }
         }

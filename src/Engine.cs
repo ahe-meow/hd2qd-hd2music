@@ -124,6 +124,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	internal static string RustLockRootOverride;
 
+	/// <summary>Test seam that replaces the 1.5.0 helper's Data root while probing its
+	/// default Music folder; null uses the real LocalAppData Data root.</summary>
+	internal static string UpstreamMusicRootOverride;
+
 	public readonly string Root;
 
 	internal string EffectiveModRoot => _dataHub != null ? _dataHub.ModRoot : Root;
@@ -1620,6 +1624,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// Folder changes only edit the folder list; the explicit 扫描 command rescans.
 	}
 
+	/// <summary>The plugin's own default comes first, then the 1.5.0 helper's default music
+	/// library. De-duplicated case-insensitively so one folder cannot be added twice.</summary>
+	private IEnumerable<string> LocalDefaultFolders()
+	{
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		string pluginDefault = LocalDefaultFolder;
+		if (seen.Add(pluginDefault))
+		{
+			yield return pluginDefault;
+		}
+		string upstreamRoot = UpstreamMusicRootOverride
+			?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+				"HD2Music-RustPreview", "Data");
+		string upstreamMusic = Path.Combine(upstreamRoot, "Music");
+		if (seen.Add(upstreamMusic))
+		{
+			yield return upstreamMusic;
+		}
+	}
+
 	void LoadLocalFolders()
 	{
 		lock (_localGate)
@@ -1651,9 +1675,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		catch
 		{
 		}
-		if (_localFolders.Count == 0 && Directory.Exists(LocalDefaultFolder))
+		if (_localFolders.Count == 0)
 		{
-			AddLocalFolderSilent(LocalDefaultFolder);
+			foreach (string folder in LocalDefaultFolders())
+			{
+				if (Directory.Exists(folder))
+				{
+					AddLocalFolderSilent(folder);
+				}
+			}
 		}
 	}
 
