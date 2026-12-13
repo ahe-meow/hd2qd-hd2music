@@ -8729,6 +8729,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("ffmpeg=" + FfmpegPath + " exists=" + (File.Exists(FfmpegPath) ? "yes" : "no"));
 			list.Add("state_file=" + ModPath("ncm_state.txt"));
 			list.Add("mod_state_root=" + EffectiveModRoot);
+			list.Add("data_dir_note=" + I18n.Text("助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。").Replace("MODSTATE", Path.GetFileName(EffectiveModRoot)));
 			list.Add("smtc_online_lyrics=upstream-only");
 			list.Add("smtc_online_note=" + I18n.Text("SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。"));
 			list.Add("account=" + Masked(_account));

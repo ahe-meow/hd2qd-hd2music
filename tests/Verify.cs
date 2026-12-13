@@ -383,6 +383,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             CheckLyricSyncAndDiagnosticsUi(asm);
             CheckSmtcPrivacyNote(asm);
+            CheckDataDirMigrationNote(asm);
             CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
             CheckPlaybackHonoursSelectedDevice(asm);
@@ -6432,6 +6433,74 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("diagnostics carry the bilingual SMTC privacy boundary");
+            }
+            finally
+            {
+                mode.SetValue(null, saved);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 4: the 1.5.0 data-directory migration note must be visible in a bug
+        /// report as a localized sentence, with the literal MODSTATE placeholder replaced by the
+        /// real mod-root folder name. This check reads a diagnostics export; it performs no
+        /// filesystem migration and writes nothing outside its own temp root.</summary>
+        static void CheckDataDirMigrationNote(Assembly asm)
+        {
+            const string zh = "助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。";
+            const string en = "On first launch the helper migrates HD2Music/HD2Phone data into the new directory and keeps the originals; plugin settings remain in HD2Phone and game state lives in MODSTATE.";
+
+            // The exact Chinese sentence is the key; it must live in both Lang files.
+            if (!WordsHas(zh))
+            {
+                Fail("missing bilingual diagnostic key for the data-directory migration note");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo export = engineType.GetMethod("ExportDiagnostics");
+            PropertyInfo effectiveRoot = engineType.GetProperty("EffectiveModRoot", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            FieldInfo mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            if (export == null || effectiveRoot == null || mode == null)
+            {
+                Fail("data-directory note: Engine.ExportDiagnostics / EffectiveModRoot / I18n._mode seam is missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-datadirnote-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("Player").SetValue(engine, NewStreamPlayer(asm, root));
+            string modRootName = Path.GetFileName((string)effectiveRoot.GetValue(engine));
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                string file = (string)export.Invoke(engine, null);
+                string body = File.ReadAllText(file);
+                if (string.IsNullOrEmpty(modRootName) || !body.Contains(modRootName))
+                {
+                    Fail("data-directory note: export has no mod-root folder name:\n" + body);
+                    return;
+                }
+                string expectedZh = zh.Replace("MODSTATE", modRootName);
+                if (!body.Contains("data_dir_note=" + expectedZh))
+                {
+                    Fail("data-directory note: Chinese diagnostics export has no localized sentence:\n" + body);
+                    return;
+                }
+                mode.SetValue(null, "en");
+                file = (string)export.Invoke(engine, null);
+                body = File.ReadAllText(file);
+                string expectedEn = en.Replace("MODSTATE", modRootName);
+                if (!body.Contains("data_dir_note=" + expectedEn))
+                {
+                    Fail("data-directory note: English diagnostics export has no localized sentence:\n" + body);
+                    return;
+                }
+                Pass("diagnostics carry the bilingual data-directory migration note with the real mod-root folder name");
             }
             finally
             {
