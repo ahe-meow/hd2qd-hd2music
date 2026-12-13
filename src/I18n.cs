@@ -73,10 +73,14 @@ namespace Hd2Qd.HD2Music
 
         public static void Apply(FrameworkElement root)
         {
-            if (root != null)
+            if (root == null)
             {
-                Walk(root, false);
+                return;
             }
+            // A UserControl before its first layout has logical children but no visual ones.
+            // Walking only VisualTreeHelper misses the nav rail and title bar at construction,
+            // and the first tick does not walk again once it thinks the language is applied.
+            Walk(root, false, new HashSet<DependencyObject>());
         }
 
         /// <summary>The Latin UI font renders CJK small, so text containing CJK gets a readable
@@ -138,8 +142,12 @@ namespace Hd2Qd.HD2Music
             return next;
         }
 
-        static void Walk(DependencyObject node, bool inheritedRaw)
+        static void Walk(DependencyObject node, bool inheritedRaw, HashSet<DependencyObject> visited)
         {
+            if (node == null || !visited.Add(node))
+            {
+                return;
+            }
             // Song titles, playlist names, chat lines and room names are data, not UI keys.
             // A title that happens to read "播放" must survive an English pass. The CJK size
             // floor is applied where each element is created (I18n.Size), never here: mutating
@@ -230,10 +238,20 @@ namespace Hd2Qd.HD2Music
                     }
                 }
             }
-            int count = VisualTreeHelper.GetChildrenCount(node);
-            for (int i = 0; i < count; i++)
+            if (node is Visual)
             {
-                Walk(VisualTreeHelper.GetChild(node, i), raw);
+                int count = VisualTreeHelper.GetChildrenCount(node);
+                for (int i = 0; i < count; i++)
+                {
+                    Walk(VisualTreeHelper.GetChild(node, i), raw, visited);
+                }
+            }
+            foreach (object child in LogicalTreeHelper.GetChildren(node))
+            {
+                if (child is DependencyObject logical)
+                {
+                    Walk(logical, raw, visited);
+                }
             }
         }
     }

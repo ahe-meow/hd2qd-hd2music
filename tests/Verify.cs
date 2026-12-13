@@ -183,6 +183,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckConstructionKeys(asm);
             CheckCjkFloorIndependentOfLanguage(asm);
             CheckFirstTickTranslates(asm);
+            CheckNavRailTranslatedAtConstruction(asm);
             try { CheckBilingualPages(asm); }
             catch (Exception e)
             {
@@ -3389,6 +3390,88 @@ namespace Hd2Qd.HD2Music.Verify
         /// leave a Chinese literal in the settings sheet. Driven from the real view, every page
         /// shown once with a dispatcher frame so TranslateWhenLaidOut runs; only text that is
         /// actually on screen counts, so a hidden page cannot hide a leak in the current one.</summary>
+        static void CheckNavRailTranslatedAtConstruction(Assembly asm)
+        {
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            var apply = i18n.GetMethod("Apply", BindingFlags.Public | BindingFlags.Static);
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                // A panel's logical children exist before its first layout pass. The nav rail
+                // is built that way; a visual-tree-only walk sees an empty tree at construction
+                // and leaves CONSOLE/LIBRARY untranslated on the first frame.
+                var root = new Grid();
+                var label = new TextBlock { Text = "CONSOLE" };
+                root.Children.Add(label);
+                // PlayerView is a UserControl: before its first layout, VisualTreeHelper sees
+                // no child, so I18n.Apply(this) in the constructor translates nothing.
+                var control = new UserControl { Content = root };
+                apply.Invoke(null, new object[] { control });
+                if (label.Text != "控制台")
+                {
+                    Fail("a label under an unlaid-out control is not translated: " + label.Text);
+                    return;
+                }
+                // Real path: PlayerView receives the manager's host dictionary and must show
+                // Chinese nav labels on the very first frame, before any tick or page switch.
+                var hostLang = i18n.GetField("_hostLang", BindingFlags.Static | BindingFlags.NonPublic);
+                string savedHost = (string)hostLang.GetValue(null);
+                FrameworkElement view = null;
+                try
+                {
+                    Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+                    var host = new Dictionary<string, object> { { "lang", "zh-CN" } };
+                    view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm), host);
+                    var nav = player.GetField("NavRail", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                    var rail = (FrameworkElement)nav.GetType().GetProperty("Root").GetValue(nav);
+                    var labels = new List<string>();
+                    CollectRailText(rail, labels);
+                    foreach (string key in new[] { "控制台", "曲库", "队列", "搜索", "电台", "谱面", "一起听" })
+                    {
+                        if (!labels.Contains(key))
+                        {
+                            Fail("first-open nav rail is not translated: missing " + key + " in [" + string.Join(",", labels) + "]");
+                            return;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (view != null)
+                    {
+                        asm.GetType("Hd2Qd.HD2Music.PlayerView").GetMethod("Stop", BindingFlags.Instance | BindingFlags.NonPublic)
+                            ?.Invoke(view, null);
+                    }
+                    hostLang.SetValue(null, savedHost);
+                }
+                // Keep the later language tests in Chinese; they relied on this mode already.
+                mode.SetValue(null, "zh-CN");
+                Pass("labels are translated before their first layout pass");
+            }
+            finally { mode.SetValue(null, "zh-CN"); }
+        }
+
+        static void CollectRailText(DependencyObject node, List<string> found)
+        {
+            if (node == null) return;
+            if (node is TextBlock block && !string.IsNullOrWhiteSpace(block.Text))
+            {
+                string text = block.Text.Trim();
+                if (!found.Contains(text)) found.Add(text);
+            }
+            if (node is Visual)
+            {
+                int count = VisualTreeHelper.GetChildrenCount(node);
+                for (int i = 0; i < count; i++) CollectRailText(VisualTreeHelper.GetChild(node, i), found);
+            }
+            foreach (object child in LogicalTreeHelper.GetChildren(node))
+            {
+                if (child is DependencyObject logical) CollectRailText(logical, found);
+            }
+        }
+
         static void CheckBilingualPages(Assembly asm)
         {
             const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
