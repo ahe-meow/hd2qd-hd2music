@@ -18571,6 +18571,8 @@ namespace Hd2Qd.HD2Music.Verify
             string savedDigest = (string)digestField.GetValue(row);
             byte[] savedUnlock = (byte[])unlockField.GetValue(row);
             string savedUnlocked = (string)unlockedField.GetValue(row);
+            FieldInfo importedField = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            object savedImported = importedField.GetValue(null);
             try
             {
                 byte[] stream = new byte[348069];
@@ -18578,26 +18580,51 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     stream[i] = (byte)(i * 29 + 7);
                 }
-                using (var sha = System.Security.Cryptography.SHA256.Create())
-                {
-                    digestField.SetValue(row, BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant());
-                }
+                Func<byte[], string> shaHex = bytes => BitConverter.ToString(
+                    System.Security.Cryptography.SHA256.Create().ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                string streamDigest = shaHex(stream);
+                byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
+
+                // A trusted imported row for the same session must not override the digest pinned
+                // by this Known row; otherwise an old build's stream can be delivered to 1.5.0.
+                object importedRow = Activator.CreateInstance(payload, true);
+                payload.GetField("Session").SetValue(importedRow, "f1cf0ce90f76fb1f01814a70");
+                payload.GetField("Version").SetValue(importedRow, "1.5.0");
+                payload.GetField("Size").SetValue(importedRow, 348069L);
+                payload.GetField("Digest").SetValue(importedRow, streamDigest);
+                payload.GetField("UnlockDigest").SetValue(importedRow, "3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c");
+                payload.GetField("Unlock").SetValue(importedRow, unlock);
+                payload.GetField("Rust2").SetValue(importedRow, true);
+                var importedRows = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(payload));
+                importedRows.Add(importedRow);
+                importedField.SetValue(null, importedRows);
+                byte[] wrong = (byte[])stream.Clone();
+                wrong[0] ^= 0xff;
+                digestField.SetValue(row, shaHex(wrong));
                 File.WriteAllBytes(Path.Combine(legacy, "hd2_music_stream.bin"), stream);
                 string request = "f1cf0ce90f76fb1f01814a70:1765600000:0x55aa\n";
                 string start = Path.Combine(rust, "hd2_music_start.dat");
                 File.WriteAllText(start, request, Encoding.ASCII);
                 object hub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), (Action<string>)(s => { }) });
-                tick.Invoke(hub, null);
+                FieldInfo nextScan = hubType.GetField("_nextScan", BindingFlags.NonPublic | BindingFlags.Instance);
+                Action forceTick = delegate { nextScan.SetValue(hub, DateTime.MinValue); tick.Invoke(hub, null); };
+                forceTick();
+                if (File.Exists(Path.Combine(rust, "hd2_music_data.dat")))
+                {
+                    Fail("a trusted imported row must not override the Known session's stream digest");
+                    return;
+                }
+                digestField.SetValue(row, streamDigest);
+                forceTick();
                 if ((string)hubType.GetProperty("ModVersion").GetValue(hub) != ""
                     || File.Exists(Path.Combine(rust, "hd2_music_ready.dat")))
                 {
                     Fail("1.5.0 session without an imported unlock must not claim a version or answer the shell");
                     return;
                 }
-                byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
                 unlockField.SetValue(row, unlock);
                 unlockedField.SetValue(row, null);
-                tick.Invoke(hub, null);
+                forceTick();
                 string ready = Path.Combine(rust, "hd2_music_ready.dat");
                 string data = Path.Combine(rust, "hd2_music_data.dat");
                 if ((string)hubType.GetProperty("ModVersion").GetValue(hub) != "1.5.0"
@@ -18637,7 +18664,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 string next = "f1cf0ce90f76fb1f01814a70:1765600001:0x55aa\n";
                 File.WriteAllText(start, next, Encoding.ASCII);
-                tick.Invoke(hub, null);
+                forceTick();
                 byte[] nextReceipt = File.ReadAllBytes(ready);
                 if (Same(BitConverter.ToString(receipt), BitConverter.ToString(nextReceipt)))
                 {
@@ -18650,6 +18677,7 @@ namespace Hd2Qd.HD2Music.Verify
                 digestField.SetValue(row, savedDigest);
                 unlockField.SetValue(row, savedUnlock);
                 unlockedField.SetValue(row, savedUnlocked);
+                importedField.SetValue(null, savedImported);
                 foreach (string dir in new[] { legacy, rust, mod })
                 {
                     try { Directory.Delete(dir, true); } catch { }

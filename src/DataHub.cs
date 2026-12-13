@@ -563,7 +563,14 @@ sealed partial class DataHub
 				{
 					continue;
 				}
-				if (!Trusted(Hash(data)))
+				string digest = Hash(data);
+				if (!Trusted(digest))
+				{
+					continue;
+				}
+				// Trusted() can accept an imported row for the same session. A known session
+				// still pins one exact build: another build's stream must never be delivered.
+				if (known != null && !string.Equals(digest, known.Digest, StringComparison.OrdinalIgnoreCase))
 				{
 					continue;
 				}
