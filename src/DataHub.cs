@@ -167,6 +167,8 @@ sealed partial class DataHub
 
 	const int MaxPayload = 1048576;
 
+	const string ProtocolMarker = "hd2qd_mod_protocol.txt";
+
 	readonly string _root;
 
 	readonly string _rustRoot;
@@ -403,31 +405,28 @@ sealed partial class DataHub
 		_pendingRoot = root;
 		if (request == null)
 		{
-			// A delivered shell stops rewriting start.dat, so an expired request is not a new
-			// session. Keep the protocol root for this pid or the engine would publish F7 state
-			// into HD2Phone after the game already pinned HD2Music for its whole process.
-			if (!Handshaked)
-			{
-				_rust2 = false;
-			}
-		}
-		else
-		{
-			_rust2 = root != null && _rustRoot != null
-				&& string.Equals(root, _rustRoot, StringComparison.OrdinalIgnoreCase);
-		}
-		if (request == null)
-		{
+			// A delivered shell stops rewriting start.dat. Keep the protocol root for this pid,
+			// including after a manager restart: the game pins its data root once and never
+			// asks again, so falling back to HD2Phone would strand every later F7 state write.
+			string markerSession;
+			bool marked = TryRust2Marker(out markerSession);
+			_rust2 = marked || Handshaked;
 			lock (_stateLock)
 			{
-				_session = null;
-				if (!Handshaked)
+				_session = marked ? markerSession : null;
+				if (marked)
+				{
+					_modVersion = ResolveVisibleVersion(markerSession);
+				}
+				else if (!Handshaked)
 				{
 					_modVersion = null;
 				}
 			}
 			return;
 		}
+		_rust2 = root != null && _rustRoot != null
+			&& string.Equals(root, _rustRoot, StringComparison.OrdinalIgnoreCase);
 		string asked = request.Substring(0, request.IndexOf(':'));
 		lock (_stateLock)
 		{
@@ -446,6 +445,39 @@ sealed partial class DataHub
 		{
 			return DateTime.MinValue;
 		}
+	}
+
+	bool TryRust2Marker(out string session)
+	{
+		session = null;
+		string text = Util.ReadText(Path.Combine(_root, ProtocolMarker));
+		if (string.IsNullOrEmpty(text))
+		{
+			return false;
+		}
+		string protocol = null;
+		string pidText = null;
+		string markedSession = null;
+		foreach (string line in text.Split('\n'))
+		{
+			int at = line.IndexOf('=');
+			if (at <= 0)
+			{
+				continue;
+			}
+			string key = line.Substring(0, at).Trim();
+			string value = line.Substring(at + 1).Trim();
+			if (key == "protocol") protocol = value;
+			else if (key == "pid") pidText = value;
+			else if (key == "session") markedSession = value;
+		}
+		if (protocol != "rust2" || !int.TryParse(pidText, out int pid) || pid != _pid()
+			|| !IsSession(markedSession))
+		{
+			return false;
+		}
+		session = markedSession.ToLowerInvariant();
+		return true;
 	}
 
 	public void Tick()
@@ -849,6 +881,10 @@ sealed partial class DataHub
 			Util.AtomicWrite(Path.Combine(_rustRoot, "hd2_music_data.dat"), data);
 			byte[] receipt = Rust2Receipt.Seal(unlock, Encoding.ASCII.GetBytes(request), Rust2Receipt.RandomNonce());
 			Util.AtomicWrite(Path.Combine(_rustRoot, "hd2_music_ready.dat"), receipt);
+			string session = request.Substring(0, request.IndexOf(':')).ToLowerInvariant();
+			Util.AtomicWrite(Path.Combine(_root, ProtocolMarker),
+				"protocol=rust2\npid=" + _pid().ToString(System.Globalization.CultureInfo.InvariantCulture)
+				+ "\nsession=" + session + "\n");
 			_approved = request;
 			_handshaked = true;
 			_handshakePid = _pid();

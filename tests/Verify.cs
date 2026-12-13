@@ -18694,6 +18694,23 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("a stale 1.5.0 request must not switch the active state root after a delivered handshake");
                     return;
                 }
+
+                // Restarting the manager while the same game is still running must keep the
+                // RustPreview protocol; a new game pid must wait for its own handshake.
+                object restarted = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                peek.Invoke(restarted, null);
+                if ((string)hubType.GetProperty("ModRoot").GetValue(restarted) != mod)
+                {
+                    Fail("a restarted plugin lost the 1.5.0 state root for the same game pid");
+                    return;
+                }
+                object otherGame = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 999), (Action<string>)(s => { }) });
+                peek.Invoke(otherGame, null);
+                if ((string)hubType.GetProperty("ModRoot").GetValue(otherGame) != legacy)
+                {
+                    Fail("a new game pid must not inherit the previous 1.5.0 state root");
+                    return;
+                }
             }
             finally
             {
