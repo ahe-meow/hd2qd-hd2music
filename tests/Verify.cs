@@ -134,6 +134,12 @@ namespace Hd2Qd.HD2Music.Verify
             Check140HandshakePayload(asm);
             CheckRust2Receipt(asm);
             CheckRust2Handshake(asm);
+            try { CheckRustImport(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Rust import check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckSmtcFollow(asm); }
             catch (Exception e)
             {
@@ -17944,6 +17950,107 @@ namespace Hd2Qd.HD2Music.Verify
                 result[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
             }
             return result;
+        }
+
+        static void CheckRustImport(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            MethodInfo parse = hubType.GetMethod("ParseRustManifest", BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo create = hubType.GetMethod("CreateRustRow", BindingFlags.NonPublic | BindingFlags.Static);
+            if (parse == null || create == null)
+            {
+                Fail("1.5.0 Rust manifest probe is missing");
+                return;
+            }
+            byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
+            string json = "{\"session\":\"f1cf0ce90f76fb1f01814a70\",\"stream_size\":348069,"
+                + "\"stream_digest\":\"b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536\","
+                + "\"unlock_digest\":\"3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c\"}";
+            byte[] prefix = Encoding.ASCII.GetBytes("helper bytes unlock-file ");
+            byte[] suffix = Encoding.ASCII.GetBytes(" deployment-manifest.json ");
+            byte[] exe = new byte[prefix.Length + unlock.Length + suffix.Length + json.Length];
+            Buffer.BlockCopy(prefix, 0, exe, 0, prefix.Length);
+            Buffer.BlockCopy(unlock, 0, exe, prefix.Length, unlock.Length);
+            Buffer.BlockCopy(suffix, 0, exe, prefix.Length + unlock.Length, suffix.Length);
+            Buffer.BlockCopy(Encoding.UTF8.GetBytes(json), 0, exe, prefix.Length + unlock.Length + suffix.Length, json.Length);
+            object manifest = parse.Invoke(null, new object[] { exe });
+            Type manifestType = manifest.GetType();
+            if (Same((string)manifestType.GetField("Session").GetValue(manifest), "f1cf0ce90f76fb1f01814a70")
+                == false
+                || (long)manifestType.GetField("Size").GetValue(manifest) != 348069L
+                || !Same((string)manifestType.GetField("Digest").GetValue(manifest), "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536")
+                || !Same((string)manifestType.GetField("UnlockDigest").GetValue(manifest), "3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c")
+                || !Same(BitConverter.ToString((byte[])manifestType.GetField("Unlock").GetValue(manifest)), BitConverter.ToString(unlock)))
+            {
+                Fail("1.5.0 manifest probe did not recover session, stream pin and unlock");
+                return;
+            }
+            object row = create.Invoke(null, new object[] { manifest, "1.5.0" });
+            Type payload = row.GetType();
+            if (!(bool)payload.GetField("Rust2").GetValue(row)
+                || (string)payload.GetField("Version").GetValue(row) != "1.5.0"
+                || (string)payload.GetField("UnlockedDigest").GetValue(row) != null
+                || ((byte[])payload.GetField("Unlock").GetValue(row)).Length != 32)
+            {
+                Fail("1.5.0 import row must be Rust2 with no legacy delivered digest");
+                return;
+            }
+            Type storedType = hubType.GetNestedType("StoredRow", BindingFlags.NonPublic);
+            MethodInfo fromStored = hubType.GetMethod("FromStored", BindingFlags.NonPublic | BindingFlags.Static);
+            object stored = Activator.CreateInstance(storedType, true);
+            storedType.GetProperty("Session").SetValue(stored, "f1cf0ce90f76fb1f01814a70");
+            storedType.GetProperty("Version").SetValue(stored, "1.5.0");
+            storedType.GetProperty("Size").SetValue(stored, 348069L);
+            storedType.GetProperty("Digest").SetValue(stored, "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536");
+            storedType.GetProperty("Unlock").SetValue(stored, BitConverter.ToString(unlock).Replace("-", "").ToLowerInvariant());
+            storedType.GetProperty("UnlockDigest").SetValue(stored, "3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c");
+            storedType.GetProperty("Rust2").SetValue(stored, true);
+            object restored = fromStored.Invoke(null, new object[] { stored });
+            if (restored == null || !(bool)payload.GetField("Rust2").GetValue(restored))
+            {
+                Fail("a persisted Rust2 row must survive a restart");
+                return;
+            }
+            storedType.GetProperty("Rust2").SetValue(stored, false);
+            storedType.GetProperty("Version").SetValue(stored, "1.4.0");
+            storedType.GetProperty("Size").SetValue(stored, 299444L);
+            storedType.GetProperty("Digest").SetValue(stored, "64c9df9b9998816fb77b8ef91ffe7ff2fc29105cd74c7bf0191f40c12c3bb09e");
+            storedType.GetProperty("UnlockDigest").SetValue(stored, "3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c");
+            storedType.GetProperty("UnlockedDigest").SetValue(stored, "92a749461dcc37ea2d3f5530f186c4d8c695194d9c8442d5a9d24816df168ab5");
+            if (fromStored.Invoke(null, new object[] { stored }) == null)
+            {
+                Fail("reading V=1 rows regressed after adding Rust2 storage");
+                return;
+            }
+            Array known = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null) as Array;
+            object pin = null;
+            foreach (object candidate in known)
+            {
+                if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), "f1cf0ce90f76fb1f01814a70"))
+                {
+                    pin = candidate;
+                    break;
+                }
+            }
+            FieldInfo pinUnlock = payload.GetField("Unlock");
+            byte[] saved = (byte[])pinUnlock.GetValue(pin);
+            try
+            {
+                object hub = hubType.GetConstructor(new[] { typeof(string), typeof(Func<int>) })
+                    .Invoke(new object[] { Path.GetTempPath(), (Func<int>)(() => 0) });
+                hubType.GetField("_session", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(hub, "f1cf0ce90f76fb1f01814a70");
+                hubType.GetMethod("RegisterImported", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(hub, new object[] { row });
+                if (pinUnlock.GetValue(pin) == null)
+                {
+                    Fail("importing a built-in 1.5.0 session must update its known row with the unlock");
+                    return;
+                }
+            }
+            finally
+            {
+                pinUnlock.SetValue(pin, saved);
+            }
+            Pass("1.5.0 manifest, unlock digest, Rust2 store row and built-in row update are verified");
         }
 
         static void CheckRust2Handshake(Assembly asm)

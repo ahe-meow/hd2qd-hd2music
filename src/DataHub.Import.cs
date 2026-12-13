@@ -11,6 +11,16 @@ using System.Threading.Tasks;
 
 namespace Hd2Qd.HD2Music;
 
+/// <summary>The 1.5.0 Rust helper ships its deployment manifest as plain JSON in the exe.</summary>
+internal sealed class RustManifest
+{
+	public string Session;
+	public long Size;
+	public string Digest;
+	public string UnlockDigest;
+	public byte[] Unlock;
+}
+
 /// <summary>
 /// Import side of the Data Hub handshake. A release ZIP carries the helper's manifest and
 /// BUNDLED_UNLOCK inside _hd2runtime*.pyd; the game-side pack never carries that header.
@@ -30,6 +40,7 @@ sealed partial class DataHub
 		public string Unlock { get; set; }
 		public string UnlockDigest { get; set; }
 		public string UnlockedDigest { get; set; }
+		public bool Rust2 { get; set; }
 	}
 
 	sealed class Store
@@ -166,7 +177,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 	{
 		if (row == null || !IsSession(row.Session) || !IsVersion(row.Version)
 			|| row.Size <= 0 || row.Size > MaxPayload || !IsHex64(row.Digest)
-			|| !IsHex64(row.UnlockDigest) || !IsHex64(row.UnlockedDigest)
+			|| !IsHex64(row.UnlockDigest) || (!row.Rust2 && !IsHex64(row.UnlockedDigest))
 			|| string.IsNullOrEmpty(row.Unlock) || row.Unlock.Length != 64)
 		{
 			return null;
@@ -178,7 +189,8 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			Size = row.Size,
 			Digest = row.Digest.ToLowerInvariant(),
 			UnlockDigest = row.UnlockDigest.ToLowerInvariant(),
-			UnlockedDigest = row.UnlockedDigest.ToLowerInvariant()
+			UnlockedDigest = row.UnlockedDigest,
+			Rust2 = row.Rust2
 		};
 		try
 		{
@@ -196,7 +208,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		return row != null && IsSession(row.Session) && IsVersion(row.Version)
 			&& row.Size > 0 && row.Size <= MaxPayload && IsHex64(row.Digest)
 			&& row.Unlock != null && row.Unlock.Length == 32 && IsHex64(row.UnlockDigest)
-			&& (!requireDelivered || IsHex64(row.UnlockedDigest))
+			&& (!requireDelivered || row.Rust2 || IsHex64(row.UnlockedDigest))
 			&& string.Equals(Hash(row.Unlock), row.UnlockDigest, StringComparison.OrdinalIgnoreCase);
 	}
 
@@ -214,9 +226,85 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		return result;
 	}
 
+		static RustManifest ParseRustManifest(byte[] exe)
+		{
+			if (exe == null || exe.Length == 0 || exe.Length > MaxEntryBytes)
+			{
+				throw new InvalidDataException("Rust helper exe is empty or too large");
+			}
+			string text = Encoding.UTF8.GetString(exe);
+			string session = Regex.Match(text, "\"session\"\\s*:\\s*\"([0-9a-fA-F]{24})\"").Groups[1].Value;
+			string sizeText = Regex.Match(text, "\"stream_size\"\\s*:\\s*(\\d+)").Groups[1].Value;
+			string digest = Regex.Match(text, "\"stream_digest\"\\s*:\\s*\"([0-9a-fA-F]{64})\"").Groups[1].Value;
+			string unlockDigest = Regex.Match(text, "\"unlock_digest\"\\s*:\\s*\"([0-9a-fA-F]{64})\"").Groups[1].Value;
+			if (!IsSession(session) || !long.TryParse(sizeText, out long size) || !IsHex64(digest) || !IsHex64(unlockDigest))
+			{
+				throw new InvalidDataException("Rust helper manifest is incomplete");
+			}
+			int marker = IndexAscii(exe, "unlock-file");
+			if (marker < 0)
+			{
+				throw new InvalidDataException("Rust helper does not expose its unlock slot");
+			}
+			int start = Math.Max(0, marker - 8192);
+			int end = Math.Min(exe.Length, marker + "unlock-file".Length + 8192);
+			for (int i = start; i + 32 <= end; i++)
+			{
+				byte[] candidate = new byte[32];
+				Buffer.BlockCopy(exe, i, candidate, 0, 32);
+				if (string.Equals(Hash(candidate), unlockDigest, StringComparison.OrdinalIgnoreCase))
+				{
+					return new RustManifest
+					{
+						Session = session.ToLowerInvariant(),
+						Size = size,
+						Digest = digest.ToLowerInvariant(),
+						UnlockDigest = unlockDigest.ToLowerInvariant(),
+						Unlock = candidate
+					};
+				}
+			}
+			throw new InvalidDataException("Rust helper unlock did not match unlock_digest");
+		}
+
+		static int IndexAscii(byte[] data, string needle)
+		{
+			for (int i = 0; i + needle.Length <= data.Length; i++)
+			{
+				bool same = true;
+				for (int j = 0; j < needle.Length; j++)
+				{
+					if (data[i + j] != (byte)needle[j])
+					{
+						same = false;
+						break;
+					}
+				}
+				if (same)
+				{
+					return i;
+				}
+			}
+			return -1;
+		}
+
+		static Payload CreateRustRow(RustManifest manifest, string version)
+		{
+			return new Payload
+			{
+				Session = manifest.Session,
+				Version = IsVersion(version) ? version : "unknown",
+				Size = manifest.Size,
+				Digest = manifest.Digest,
+				UnlockDigest = manifest.UnlockDigest,
+				Unlock = manifest.Unlock,
+				Rust2 = true
+			};
+		}
+
 	void SaveImported()
 	{
-		Store store = new Store { V = 1, Rows = new List<StoredRow>() };
+		Store store = new Store { V = 2, Rows = new List<StoredRow>() };
 		foreach (Payload item in _imported)
 		{
 			store.Rows.Add(new StoredRow
@@ -227,7 +315,8 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				Digest = item.Digest,
 				Unlock = BitConverter.ToString(item.Unlock).Replace("-", "").ToLowerInvariant(),
 				UnlockDigest = item.UnlockDigest,
-				UnlockedDigest = item.UnlockedDigest
+				UnlockedDigest = item.UnlockedDigest,
+				Rust2 = item.Rust2
 			});
 		}
 		Util.AtomicWrite(StorePath, Util.Serialize(store));
@@ -235,15 +324,35 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 
 	void RegisterImported(Payload row)
 	{
+		bool registered = false;
 		lock (ImportedLock)
 		{
 			EnsureImported();
-			if (BuiltInSession(row.Session) || Duplicate(row))
+			if (BuiltInSession(row.Session))
 			{
-				return;
+				// 1.5.0 is pinned in Known for its session/size/digest but has no unlock until
+				// the user imports a ZIP. Updating that row keeps the built-in pin authoritative.
+				foreach (Payload known in Known)
+				{
+					if (known.Rust2 && string.Equals(known.Session, row.Session, StringComparison.OrdinalIgnoreCase))
+					{
+						known.Unlock = row.Unlock;
+						known.UnlockDigest = row.UnlockDigest;
+						registered = true;
+						break;
+					}
+				}
 			}
-			_imported.Add(row);
-			SaveImported();
+			else if (!Duplicate(row))
+			{
+				_imported.Add(row);
+				SaveImported();
+				registered = true;
+			}
+		}
+		if (!registered)
+		{
+			return;
 		}
 		lock (_stateLock)
 		{
@@ -328,68 +437,88 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		try
 		{
 			Directory.CreateDirectory(temporary);
-			ProbeResult probe;
-			string version;
+			Payload row;
+			string version = "unknown";
 			using (ZipArchive zip = ZipFile.OpenRead(zipPath))
 			{
 				List<ZipArchiveEntry> entries = new List<ZipArchiveEntry>(zip.Entries);
 				ZipArchiveEntry python = entries.Find(entry => Normalize(entry.FullName).EndsWith("/runtime/python.exe", StringComparison.OrdinalIgnoreCase));
+				ZipArchiveEntry rustExe = null;
+				byte[] rustBytes = null;
 				if (python == null)
 				{
-					throw new InvalidDataException("no helper runtime in release ZIP");
+					rustExe = entries.Find(entry => Normalize(entry.FullName).EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+					if (rustExe != null)
+					{
+						rustBytes = ReadAll(rustExe.Open(), (int)MaxEntryBytes);
+						if (IndexAscii(rustBytes, "unlock_digest") < 0)
+						{
+							rustBytes = null;
+						}
+					}
+					if (rustBytes == null)
+					{
+						throw new InvalidDataException("release ZIP has neither a Python helper nor a Rust manifest");
+					}
+					Match versionMatch = Regex.Match(Path.GetFileNameWithoutExtension(zipPath), @"(\d+\.\d+\.\d+)");
+					version = versionMatch.Success ? versionMatch.Groups[1].Value : "unknown";
+					SetProgress("正在解压发布包…", 55);
+					row = CreateRustRow(ParseRustManifest(rustBytes), version);
 				}
-				string runtimePrefix = Normalize(python.FullName);
-				runtimePrefix = runtimePrefix.Substring(0, runtimePrefix.Length - "python.exe".Length);
-				if (entries.Find(entry => Normalize(entry.FullName).StartsWith(runtimePrefix, StringComparison.OrdinalIgnoreCase)
-					&& Path.GetFileName(Normalize(entry.FullName)).StartsWith("_hd2runtime", StringComparison.OrdinalIgnoreCase)
-					&& Normalize(entry.FullName).EndsWith(".pyd", StringComparison.OrdinalIgnoreCase)) == null)
+				else
 				{
-					throw new InvalidDataException("no _hd2runtime pyd in release ZIP");
+					string runtimePrefix = Normalize(python.FullName);
+					runtimePrefix = runtimePrefix.Substring(0, runtimePrefix.Length - "python.exe".Length);
+					if (entries.Find(entry => Normalize(entry.FullName).StartsWith(runtimePrefix, StringComparison.OrdinalIgnoreCase)
+						&& Path.GetFileName(Normalize(entry.FullName)).StartsWith("_hd2runtime", StringComparison.OrdinalIgnoreCase)
+						&& Normalize(entry.FullName).EndsWith(".pyd", StringComparison.OrdinalIgnoreCase)) == null)
+					{
+						throw new InvalidDataException("no _hd2runtime pyd in release ZIP");
+					}
+					List<ZipArchiveEntry> runtimeEntries = entries.FindAll(entry =>
+						Normalize(entry.FullName).StartsWith(runtimePrefix, StringComparison.OrdinalIgnoreCase));
+					int done = 0;
+					long extracted = 0L;
+					foreach (ZipArchiveEntry entry in runtimeEntries)
+					{
+						if (token.IsCancellationRequested)
+						{
+							throw new OperationCanceledException();
+						}
+						if (entry.Length > MaxEntryBytes)
+						{
+							throw new InvalidDataException("release ZIP entry is too large");
+						}
+						extracted += SafeExtract(entry, temporary);
+						if (extracted > MaxTotalExtractBytes)
+						{
+							throw new InvalidDataException("release ZIP expands beyond the import size limit");
+						}
+						done++;
+						SetProgress("正在解压发布包…", 10 + (int)(50L * done / Math.Max(1, runtimeEntries.Count)));
+					}
+					string versionText = ReadEntry(entries, "ncm_update_version.txt");
+					version = IsVersion(versionText) ? versionText : "unknown";
+					SetProgress("正在解密解锁头…", 60);
+					ProbeResult probe = RunProbe(temporary, runtimePrefix, token);
+					if (probe == null || !IsSession(probe.session) || probe.size <= 0 || probe.size > MaxPayload
+						|| !IsHex64(probe.digest) || !IsHex64(probe.unlock_digest)
+						|| string.IsNullOrEmpty(probe.unlock) || probe.unlock.Length != 64)
+					{
+						throw new InvalidDataException("probe returned an incomplete manifest");
+					}
+					row = new Payload
+					{
+						Session = probe.session.ToLowerInvariant(),
+						Version = version,
+						Size = probe.size,
+						Digest = probe.digest.ToLowerInvariant(),
+						UnlockDigest = probe.unlock_digest.ToLowerInvariant(),
+						Unlock = Hex(probe.unlock)
+					};
 				}
-				List<ZipArchiveEntry> runtimeEntries = entries.FindAll(entry =>
-					Normalize(entry.FullName).StartsWith(runtimePrefix, StringComparison.OrdinalIgnoreCase));
-				int done = 0;
-				long extracted = 0L;
-				foreach (ZipArchiveEntry entry in runtimeEntries)
-				{
-					if (token.IsCancellationRequested)
-					{
-						throw new OperationCanceledException();
-					}
-					if (entry.Length > MaxEntryBytes)
-					{
-						throw new InvalidDataException("release ZIP entry is too large");
-					}
-					extracted += SafeExtract(entry, temporary);
-					if (extracted > MaxTotalExtractBytes)
-					{
-						throw new InvalidDataException("release ZIP expands beyond the import size limit");
-					}
-					done++;
-					SetProgress("正在解压发布包…", 10 + (int)(50L * done / Math.Max(1, runtimeEntries.Count)));
-				}
-				string versionText = ReadEntry(entries, "ncm_update_version.txt");
-				version = IsVersion(versionText) ? versionText : "unknown";
-
-				SetProgress("正在解密解锁头…", 60);
-				probe = RunProbe(temporary, runtimePrefix, token);
-			}
-			if (probe == null || !IsSession(probe.session) || probe.size <= 0 || probe.size > MaxPayload
-				|| !IsHex64(probe.digest) || !IsHex64(probe.unlock_digest)
-				|| string.IsNullOrEmpty(probe.unlock) || probe.unlock.Length != 64)
-			{
-				throw new InvalidDataException("probe returned an incomplete manifest");
 			}
 			SetProgress("正在校验解锁头…", 75);
-			Payload row = new Payload
-			{
-				Session = probe.session.ToLowerInvariant(),
-				Version = version,
-				Size = probe.size,
-				Digest = probe.digest.ToLowerInvariant(),
-				UnlockDigest = probe.unlock_digest.ToLowerInvariant(),
-				Unlock = Hex(probe.unlock)
-			};
 			if (!Valid(row, false))
 			{
 				throw new InvalidDataException("unlock header did not verify");
@@ -399,12 +528,15 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			{
 				throw new InvalidDataException("no matching raw stream");
 			}
-			byte[] delivered = (byte[])raw.Clone();
-			Buffer.BlockCopy(row.Unlock, 0, delivered, 8, row.Unlock.Length);
-			row.UnlockedDigest = Hash(delivered);
-			if (!Valid(row))
+			if (!row.Rust2)
 			{
-				throw new InvalidDataException("delivered digest did not verify");
+				byte[] delivered = (byte[])raw.Clone();
+				Buffer.BlockCopy(row.Unlock, 0, delivered, 8, row.Unlock.Length);
+				row.UnlockedDigest = Hash(delivered);
+				if (!Valid(row))
+				{
+					throw new InvalidDataException("delivered digest did not verify");
+				}
 			}
 			SetProgress("正在校验解锁头…", 95);
 			// Cancel is still observable while the header is validated: a late click must not
