@@ -614,6 +614,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("import cancel check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            CheckUpstreamGapFinalGate(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -18687,6 +18688,68 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("diagnostics record the 1.5.0 state root and the plugin never calls upstream lyric services");
+        }
+
+        /// <summary>Final gate for the 1.5.0 upstream gap-fill branch. The branch is allowed to add
+        /// diagnostics, file routing and localized explanations only: no upstream lyric endpoints,
+        /// no helper settings-file writes and no game-side F7/relay surface. Also pins the release
+        /// version so the bump cannot be skipped. Reads sources and the loaded assembly; writes nothing.</summary>
+        static void CheckUpstreamGapFinalGate(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            foreach (string marker in new[]
+            {
+                "state_file=", "mod_state_root=", "smtc_online_lyrics=", "smtc_online_note=", "data_dir_note=",
+                "UpstreamMusicRootOverride", "WriteRootFile"
+            })
+            {
+                if (!engine.Contains(marker))
+                {
+                    Fail("upstream gap final gate: Engine.cs lacks " + marker);
+                    return;
+                }
+            }
+
+            foreach (string rel in new[] { "src/Engine.cs", "src/SmtcFollow.cs", "src/DataHub.Import.cs" })
+            {
+                string text = File.ReadAllText(SourceOf(rel.Split('/')));
+                foreach (string forbidden in new[] { "qq.com", "lrclib.net", "ncm_mod_settings.txt", "HD2_TOGETHER_RELAY" })
+                {
+                    if (text.IndexOf(forbidden, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        Fail("upstream gap final gate: " + rel + " must not reference " + forbidden);
+                        return;
+                    }
+                }
+            }
+
+            const string smtcKey = "SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。";
+            const string migrateKey = "助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。";
+            if (!WordsHas(smtcKey) || !WordsHas(migrateKey))
+            {
+                Fail("upstream gap final gate: a localized diagnostics key is missing from the Lang files");
+                return;
+            }
+
+            // AGENTS.md §4 requires either a refreshed docs/window.png or a durable reason for
+            // skipping it. Pin that reason in the research doc so the exemption cannot be lost.
+            const string screenshotNote = "docs/window.png 未更新：本分支没有新增或重排界面控件，仅改变诊断文本与状态栏版本串；截图不用于校验版本号。";
+            if (!File.ReadAllText(SourceOf("docs", "upstream-1.5.0-feature-gap.md")).Contains(screenshotNote))
+            {
+                Fail("upstream gap final gate: docs/upstream-1.5.0-feature-gap.md lacks the durable screenshot-exemption note");
+                return;
+            }
+
+            // The release bump is part of the gate: assembly, project file and status bar must agree.
+            Version version = asm.GetName().Version;
+            if (version == null || version.ToString(3) != "2.6.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.6.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.6.0"))
+            {
+                Fail("upstream gap final gate: release version is not 2.6.0 in the assembly, project file and status bar");
+                return;
+            }
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.6.0 are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)

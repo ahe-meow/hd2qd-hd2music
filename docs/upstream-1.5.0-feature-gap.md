@@ -1,8 +1,10 @@
 # 上游 HD2 Music 1.5.0 与本地插件：功能差异核对（一手产物）
 
 日期：2026-12-14
-本地插件版本：`2.5.2`（`src/HD2QD.HD2Music.csproj:18`）
+本地插件版本：`2.6.0`（`src/HD2QD.HD2Music.csproj:18`）
 上游版本：HD2 Music 1.5.0（作者 127_MU，`重构正式版`）
+
+截图豁免（AGENTS.md §4）：docs/window.png 未更新：本分支没有新增或重排界面控件，仅改变诊断文本与状态栏版本串；截图不用于校验版本号。
 
 > 方法：只读核对。上游事实只取自发布包内产物——`HD2 Music 1.5.0 - Arsenal.zip` 解密后的
 > `9ba626afa44a3aa3.patch_0` / `payload.stream`、解出的 `out150/modules/module01..08.lua`、
@@ -18,14 +20,15 @@
 状态根分流、助手持锁只读、公共大厅 topic 都能对上一手产物，并有 Verify 断言。
 用户测试的"当前版本没问题"在协议与播放主路径上成立。
 
-剩下的差异集中在**第二阶段刻意缓做的可选功能**和**游戏侧 F7 视觉/设置**：
+剩下的差异集中在**游戏侧 F7 视觉/设置**和**未确认的低影响观察**。本分支（2.6.0）已把下面
+表中 1–4 项闭合：诊断已镜像到 mod 状态根、上游 `Data\Music` 已加入本地音乐候选，并补齐 SMTC 隐私与数据迁移说明。
 
 | # | 差异 | 判定 |
 |---|---|---|
-| 1 | mod F7「连接诊断」读取的状态根与插件导出诊断的根不同 | **缺失/待评估**（真机可见） |
-| 2 | 本地音乐默认目录：上游 `Data\Music`，插件 `HD2Phone\本地音乐` | **缺失/待评估** |
-| 3 | SMTC 联网匹配隐私说明/关闭指引未在插件里呈现 | **缺失/待评估**（已列入第二阶段） |
-| 4 | 数据目录迁移提示未呈现 | **缺失/待评估**（已列入第二阶段） |
+| 1 | mod F7「连接诊断」读取的状态根与插件导出诊断的根不同 | **已闭合（本分支）**：诊断镜像到 mod 状态根，并写出 `state_file=` / `mod_state_root=` |
+| 2 | 本地音乐默认目录：上游 `Data\Music`，插件 `HD2Phone\本地音乐` | **已闭合（本分支）**：上游 `Data\Music` 现为自动候选（目录存在才加入） |
+| 3 | SMTC 联网匹配隐私说明/关闭指引未在插件里呈现 | **已闭合（本分支）**：诊断新增 `smtc_online_note=`，含助手 SMTC 页关闭指引 |
+| 4 | 数据目录迁移提示未呈现 | **已闭合（本分支）**：诊断新增 `data_dir_note=`，`MODSTATE` 替换为实际 mod 根目录名 |
 | 5 | 40 项 F7 模组选项、`rhythm_time_scale`、`world_fx_*`、`ncm_mod_settings.txt` 无 PC 端开关 | **不适用（游戏侧）/有意差异** |
 | 6 | F7 歌词画布、字形请求/响应、播放卡片倍率文字 | **不适用（游戏侧）**，插件只供频谱输入 |
 | 7 | 官方助手托盘、助手 TUI | **有意差异**（插件自带 PC 界面，不依赖助手） |
@@ -34,6 +37,7 @@
 
 设计依据：`docs/superpowers/specs/2026-12-13-hd2music-150-compat-design.md:14-22,64-70`
 明确把 3/4/5 列为"非目标/第二阶段"，把"不实现 QQ 音乐 / LRCLIB 联网歌词匹配"列为硬约束。
+3/4 已在 2.6.0 以诊断说明的方式闭合（未引入联网匹配或设置文件写入）；5 仍是游戏侧边界。
 
 ---
 
@@ -104,7 +108,9 @@
 **判定**
 
 - 状态根分流：**已对齐**；刻意不写 RustPreview state 是为了不让 mod 把 `NET.dir` 钉到助手根。
-- 数据目录迁移提示：**缺失/待评估**（设计文档 `:68` 的第二阶段项）。
+- 数据目录迁移提示：**已闭合（本分支）**——`ExportDiagnostics()` 写出 `data_dir_note=`，
+  中文键与英文值同时存在于 `src/Lang/zh-CN.json` / `src/Lang/en.json`，运行时把 `MODSTATE`
+  占位符替换为实际的 mod 根目录名；插件本身不执行迁移。
 - 托盘/隐藏窗口：**有意差异**——插件是管理器内 WPF 插件页，不是助手进程，产品形态不同。
 
 ---
@@ -142,8 +148,9 @@
 - 不做联网匹配：**有意差异，且是隐私硬约束**。插件不把歌名/歌手/专辑/时长发给第三方，
   也不替用户写助手的 `smtc_lookup.txt`。当用户启用官方助手并打开其 SMTC 页时，联网匹配由
   助手发生——这是上游行为，不是插件行为。
-- 隐私说明与关闭指引未在插件 UI/诊断里出现：**缺失/待评估**（设计文档 `:69,160` 的第二阶段项）。
-  若用户认为"开了 SMTC 就是插件在联网"，这是需要澄清的认知点。
+- 隐私说明与关闭指引：**已闭合（本分支）**——`ExportDiagnostics()` 在 `smtc_online_lyrics=upstream-only`
+  之后写出 `smtc_online_note=`，双语说明明确"插件不联网匹配，联网匹配由助手 SMTC 页控制，
+  可在助手 SMTC 歌词页关闭"。插件仍不代发请求、不写助手的 `smtc_lookup.txt`。
 
 ---
 
@@ -209,30 +216,30 @@
 
 ## 6. 本地音乐默认目录、诊断可见性与其它观察
 
-### 6.1 本地音乐默认目录 —— 缺失/待评估
+### 6.1 本地音乐默认目录 —— 已闭合（本分支）
 
 - 上游：`õ¢+þö¿޻¦µÄ.txt:11` —— "本地歌曲默认放在其中的 Music 文件夹"，即
   `%LOCALAPPDATA%\HD2Music-RustPreview\Data\Music`；exe 偏移 7642050-7642070 含
   `--music-dir` 与 `HD2Music`，偏移 7635975 含 `--music-dir`、`ncm_order.txt`。
-- 本地：`src/Engine.cs:1513` 的 `LocalDefaultFolder => Path.Combine(Root, "本地音乐")`
-  即 `%LOCALAPPDATA%\HD2Phone\本地音乐`；`:1654-1656` 仅在该目录存在时自动加入；
-  用户可通过 `:1572` `PickLocalFolder()` / `:1605` `AddLocalFolder()` 手动添加任意目录。
-- 影响：按上游说明把歌曲放进 `Data\Music` 的新用户，在插件里不会自动看到；反之亦然。
-  老用户不受影响——上游迁移保留原文件，插件也仍能扫到原 `HD2Phone\本地音乐`。
-- 这是**目录约定的差异**，不是数据丢失：两侧都支持自定义目录，且说明明确"保留原路径"。
+- 本地：`LocalDefaultFolder` 仍是 `src/Engine.cs:1517` 的 `Path.Combine(Root, "本地音乐")`；
+  `src/Engine.cs:1629-1645` 的 `LocalDefaultFolders()` 在插件默认目录之后追加
+  `UpstreamMusicRootOverride ?? …\HD2Music-RustPreview\Data` 下的 `Music`，按大小写不敏感去重，
+  且只在目录存在时加入。用户仍可手动添加任意目录。
+- 影响：按上游说明把歌曲放进 `Data\Music` 的新用户现在会自动看到；插件默认目录仍在列表首位，
+  老用户的 `HD2Phone\本地音乐` 不受影响。这是目录约定的合并，不是数据丢失。
 
-### 6.2 F7「连接诊断」读不到插件导出的诊断 —— 缺失/待评估（最具体的可见差异）
+### 6.2 F7「连接诊断」读不到插件导出的诊断 —— 已闭合（本分支）
 
 - 上游 mod 的诊断页读的是 mod 数据根下的文件：
   `out150/modules/module04.lua:4326-4334` —— `read_path(file_path("ncm_helper_diagnostics.txt"), 32768)`、
   `file_path("ncm_diagnostics.txt")`；而 `file_path()` 走 `NET.dir`（`module01.lua:196-214`）。
-- 本地插件导出到插件根：`src/Engine.cs:8724` 写 `Path.Combine(Root, "ncm_diagnostics.txt")`；
-  `:8590` 写 `Root\ncm_helper_diagnostics.txt`。`Root` = `HD2Phone`（`src/Util.cs:19`）。
-- 1.5 会话下 mod 的 `NET.dir` = `HD2Music`（第 2 节），所以插件单独驱动 1.5 时，F7 诊断页
-  读的是 `HD2Music\ncm_diagnostics.txt`，而插件写在 `HD2Phone\ncm_diagnostics.txt`——
-  页面会显示"暂无回报"或看不到插件诊断。1.4.0 下两边同为 `HD2Phone`，不存在该问题。
-- 设计文档 `:201,8688-8689` 把这两个文件留在 `Root` 是刻意选择，但没有把诊断"镜像"到 mod 根，
-  因此产生了这个跨版本副作用。
+- 本地：`src/Engine.cs:8590-8599` 的 `WriteRootFile()` 先写插件根 `Root`（`HD2Phone`），
+  再在 `EffectiveModRoot` 与之不同时写一份到 `ModPath()`（1.5 会话下是 `HD2Music`）；
+  `ncm_diagnostics.txt` 与 `ncm_helper_diagnostics.txt` 都走这条路，旧版 mod 的读取路径不变。
+- 诊断自身也记录两个根：`ExportDiagnostics()` 输出 `state_file=`（`src/Engine.cs:8730`）与
+  `mod_state_root=`（`:8731`），便于在 bug 报告里直接核对 F7 该看哪一侧。
+- 判定：1.4→1.5 的跨版本可见退化已消除；Verify 断言镜像文件存在于 mod 状态根，
+  并断言诊断包含上述两行（`CheckDiagnosticsHelperMirror` / `CheckUpstreamGapFinalGate`）。
 
 ### 6.3 Together 公共大厅 —— 已对齐
 
@@ -261,18 +268,24 @@
 
 ## 7. 按用户影响排序
 
+### 本分支已闭合（差异 1–4，2.6.0）
+
+1. **F7 诊断可见性**（6.2）：`WriteRootFile()` 把 `ncm_diagnostics.txt` /
+   `ncm_helper_diagnostics.txt` 同步到 `ModPath()`；诊断新增 `state_file=` / `mod_state_root=`。
+2. **本地音乐默认目录**（6.1）：`LocalDefaultFolders()` 在插件默认目录后追加上游
+   `…\HD2Music-RustPreview\Data\Music`（存在才加入、去重），按官方说明放歌即可被扫到。
+3. **SMTC 隐私说明**（第 3 节）：诊断里的 `smtc_online_note=` 双语说明明确
+   "插件不联网匹配，联网匹配由助手 SMTC 页控制，可在助手 SMTC 歌词页关闭"。
+4. **数据目录迁移提示**（第 2 节）：诊断里的 `data_dir_note=` 双语说明"旧目录数据由助手补迁、
+   原路径保留"，并把 `MODSTATE` 替换为实际 mod 根目录名；插件不执行迁移。
+
+四项均由 `tests/Verify.cs` 断言（`CheckDiagnosticsHelperMirror`、`CheckUpstreamMusicCandidate`、
+`CheckSmtcPrivacyNote`、`CheckDataDirMigrationNote`、`CheckUpstreamGapFinalGate`）；没有引入
+联网歌词请求、`ncm_mod_settings.txt` 写入或游戏侧开关。
+
 ### 值得考虑（按性价比）
 
-1. **F7 诊断可见性**（6.2）：把 `ncm_diagnostics.txt` / `ncm_helper_diagnostics.txt`
-   同步一份到 `ModPath()`，或在诊断页注明"插件诊断见 `%LOCALAPPDATA%\HD2Phone\...`"。
-   这是唯一一处 1.4→1.5 出现、且用户能在游戏里直接看到的退化。
-2. **本地音乐默认目录**（6.1）：至少在设置/诊断里提示上游默认 `…\HD2Music-RustPreview\Data\Music`，
-   或把该目录加入候选；避免按官方说明放歌却看不到。
-3. **SMTC 隐私说明**（第 3 节）：一句可见文案 + 助手关闭位置，成本极低；
-   必须明确"插件不联网匹配，联网匹配由助手 SMTC 页控制"。
-4. **数据目录迁移提示**（第 2 节）：诊断里已有 `mod_state_root=`，但缺"旧目录数据已由助手补迁、
-   原路径保留"的解释；用户容易误以为设置丢失。
-5. **字形回退与 `ncm_mod_settings.txt`**：不建议插件接管；只在诊断/说明里写清
+1. **字形回退与 `ncm_mod_settings.txt`**：不建议插件接管；只在诊断/说明里写清
    "游戏内 3D 缺字回退与 F7 选项由官方助手负责"。
 
 ### 可安全忽略（游戏侧/产品形态）
@@ -307,6 +320,6 @@
 - `C:\Users\madma\Documents\AI Workspace\qd-plugins\hd2qd-hd2music\src\DataHub.cs`
 - `…\src\DataHub.Import.cs`、`…\src\Rust2Receipt.cs`、`…\src\Engine.cs`、`…\src\Util.cs`
 - `…\src\SmtcFollow.cs`、`…\src\RoomProtocol.cs`、`…\src\RoomTransport.cs`
-- `…\tests\Verify.cs`（`CheckRust2Receipt`、`CheckRust2Handshake`、`CheckRustImport`、`CheckModRootRouting`、`CheckRustLockRoots`、`CheckRustFinalGate`）
+- `…\tests\Verify.cs`（`CheckRust2Receipt`、`CheckRust2Handshake`、`CheckRustImport`、`CheckModRootRouting`、`CheckRustLockRoots`、`CheckRustFinalGate`、`CheckUpstreamGapFinalGate`）
 - `…\docs\superpowers\specs\2026-12-13-hd2music-150-compat-design.md`
 - `…\docs\superpowers\plans\2026-12-13-hd2music-150-compat.md`
