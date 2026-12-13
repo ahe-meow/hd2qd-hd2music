@@ -284,6 +284,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckDiagnosticsLink(asm);
             CheckDiagnosticsHelperMirror(asm);
             CheckDiagnosticsMirror(asm);
+            CheckManiaRunRootFollowsModRoot(asm);
+            CheckCoverRootSwitch(asm);
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
             CheckTogetherUi(asm);
@@ -5690,6 +5692,8 @@ namespace Hd2Qd.HD2Music.Verify
                     .Add(CreateRow(radioType, "Id", "456", "Name", "电台", "Description", "描述"));
                 ((System.Collections.IList)engineType.GetField("_podcastTracks", f).GetValue(engine))
                     .Add(CreateRow(trackType, "Id", "789", "Title", "节目", "Duration", 42.0));
+                ((System.Collections.IList)engineType.GetField("_queueTracks", f).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "1234567890", "Title", "队列歌名", "Artist", "测试"));
                 command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
                 publish.Invoke(engine, null);
                 string path = Path.Combine(root, "ncm_browser.txt");
@@ -5701,7 +5705,8 @@ namespace Hd2Qd.HD2Music.Verify
                 string body = File.ReadAllText(path);
                 foreach (string expected in new[]
                 {
-                    "list=123\t我的歌单", "radio=456\t电台\t描述", "podcast_episode=789\t节目\t42"
+                    "list=123\t我的歌单", "radio=456\t电台\t描述", "podcast_episode=789\t节目\t42",
+                    "track=1\t队列歌名\t测试"
                 })
                 {
                     if (!body.Contains(expected))
@@ -15543,6 +15548,104 @@ namespace Hd2Qd.HD2Music.Verify
         /// <summary>1.5.0 pins the game's data root to HD2Music while plugin settings stay in
         /// HD2Phone. F7 reads ncm_diagnostics.txt / ncm_helper_diagnostics.txt from the mod root,
         /// so a plugin-side mirror has to land there too; legacy sessions stay single-root.</summary>
+        static void CheckCoverRootSwitch(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            MethodInfo sync = engineType.GetMethod("SyncActiveRoots", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", BindingFlags.Instance | BindingFlags.NonPublic);
+            ConstructorInfo hubCtor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            FieldInfo keyField = engineType.GetField("_coverTextureKey", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo rootField = engineType.GetField("_coverRoot", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (sync == null || updateCovers == null || hubCtor == null || keyField == null || rootField == null)
+            {
+                Fail("cover root switch: engine has no cached-root seam");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-verify-cover-legacy-" + Guid.NewGuid().ToString("N"));
+            string rustRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-cover-rust-" + Guid.NewGuid().ToString("N"));
+            string modRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-cover-mod-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rustRoot);
+            Directory.CreateDirectory(modRoot);
+            try
+            {
+                File.WriteAllText(Path.Combine(legacy, "hd2qd_mod_protocol.txt"),
+                    "protocol=rust2\npid=0\nsession=f1cf0ce90f76fb1f01814a70\n");
+                object hub = hubCtor.Invoke(new object[] { legacy, rustRoot, modRoot, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, legacy);
+                engineType.GetField("_dataHub", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, hub);
+                keyField.SetValue(engine, "b561652197d09fa55239fb5d3e7bffc0681e3a1e2107a545c6bed724e7bc8608");
+                rootField.SetValue(engine, legacy);
+                sync.Invoke(engine, null);
+                updateCovers.Invoke(engine, null);
+                if (!string.IsNullOrEmpty((string)keyField.GetValue(engine)))
+                {
+                    Fail("cover key was not invalidated when the active root changed");
+                    return;
+                }
+            }
+            finally
+            {
+                foreach (string dir in new[] { legacy, rustRoot, modRoot })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            Pass("cover cache is invalidated when the active mod root changes");
+        }
+
+        static void CheckManiaRunRootFollowsModRoot(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            MethodInfo sync = engineType.GetMethod("SyncActiveRoots", BindingFlags.Instance | BindingFlags.NonPublic);
+            ConstructorInfo hubCtor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            if (sync == null || hubCtor == null)
+            {
+                Fail("mania run root: engine has no active-root sync seam");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-verify-mania-legacy-" + Guid.NewGuid().ToString("N"));
+            string rustRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-mania-rust-" + Guid.NewGuid().ToString("N"));
+            string modRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-mania-mod-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rustRoot);
+            Directory.CreateDirectory(modRoot);
+            try
+            {
+                File.WriteAllText(Path.Combine(legacy, "hd2qd_mod_protocol.txt"),
+                    "protocol=rust2\npid=0\nsession=f1cf0ce90f76fb1f01814a70\n");
+                object hub = hubCtor.Invoke(new object[] { legacy, rustRoot, modRoot, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, legacy);
+                engineType.GetField("_dataHub", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, hub);
+                sync.Invoke(engine, null);
+                object mania = engineType.GetField("_mania", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                string runRoot = (string)mania.GetType().GetProperty("RootPath").GetValue(mania);
+                if (!string.Equals(runRoot, modRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    Fail("mania run root stayed in HD2Phone after a 1.5.0 handshake: " + runRoot);
+                    return;
+                }
+                mania.GetType().GetMethod("PublishRun").Invoke(mania, null);
+                if (!File.Exists(Path.Combine(modRoot, "ncm_mania_run.txt")))
+                {
+                    Fail("mania run frame was not written to the 1.5.0 mod root");
+                    return;
+                }
+            }
+            finally
+            {
+                foreach (string dir in new[] { legacy, rustRoot, modRoot })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            Pass("mania run frames follow the active 1.5.0 state root");
+        }
+
         static void CheckDiagnosticsMirror(Assembly asm)
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
@@ -18766,14 +18869,14 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.6.0"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.6.0</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.6.0"))
+            if (version == null || version.ToString(3) != "2.6.1"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.6.1</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.6.1"))
             {
-                Fail("upstream gap final gate: release version is not 2.6.0 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.6.1 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.6.0 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.6.1 are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)

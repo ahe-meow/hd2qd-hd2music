@@ -94,6 +94,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _coverUrl = "";
 
+	private string _coverRoot = "";
+
 	private string _coverPreviewKey = "";
 
 	private string _coverTextureKey = "";
@@ -886,6 +888,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch
 			{
+			}
+		}
+		string coverRoot = EffectiveModRoot;
+		if (!string.Equals(_coverRoot, coverRoot, StringComparison.OrdinalIgnoreCase))
+		{
+			_coverRoot = coverRoot;
+			lock (_lock)
+			{
+				_coverTextureKey = "";
+				_coverPreviewKey = "";
+				_miniKey = "";
+				_roomCoverKey = "";
 			}
 		}
 		Track current;
@@ -3253,7 +3267,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			for (int i = 0; i < _queueTracks.Count && i < 15; i++)
 			{
 				Track track = _queueTracks[i];
-				rows.Add("track=" + track.Id + "\t" + Util.Clean(track.Title) + "\t" + Util.Clean(track.Artist) + "\t" + Util.Clean(track.Album));
+				rows.Add("track=" + (_trackFirst + i).ToString(CultureInfo.InvariantCulture) + "\t" + Util.Clean(track.Title) + "\t" + Util.Clean(track.Artist) + "\t" + Util.Clean(track.Album));
 			}
 		}
 		return rows;
@@ -3981,6 +3995,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return Player != null && Player.Active;
 	}
 
+	private void SyncActiveRoots()
+	{
+		if (_dataHub == null)
+		{
+			return;
+		}
+		_dataHub.Peek();
+		if (Player != null)
+		{
+			Player.GameWatch.HeartbeatPath = ModPath("ncm_game_alive.txt");
+		}
+		if (_mania != null)
+		{
+			_mania.SetRunRoot(EffectiveModRoot);
+		}
+	}
+
 	private void LoopRun()
 	{		while (!_stopped)
 		{
@@ -4018,14 +4049,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				// Resolve the active session before writing state: a 1.5.0 mod pins its data
 				// directory on the first fresh ncm_state.txt it sees, and never re-reads it.
-				if (_dataHub != null)
-				{
-					_dataHub.Peek();
-					if (Player != null)
-					{
-						Player.GameWatch.HeartbeatPath = ModPath("ncm_game_alive.txt");
-					}
-				}
+				SyncActiveRoots();
 				Publish();
 				PublishBrowser();
 				if (_dataHub != null && _dataHub.Rust2Pending)

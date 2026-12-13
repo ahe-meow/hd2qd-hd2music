@@ -98,12 +98,22 @@ public sealed class ManiaCatalog
 	internal static Func<string, byte[]> FetchOsz = null;
 
 	readonly string _root;
+
+	string _runRoot;
 	public readonly List<ManiaEntry> Entries = new List<ManiaEntry>();
 	public readonly List<ManiaResult> OnlineResults = new List<ManiaResult>();
 	/// <summary>The single source of truth for the F7 run. Engine writes it through the
 	/// command parser; only these fields are published to ncm_mania_run.txt.</summary>
 	public readonly ManiaSession Session = new ManiaSession();
-	public string RootPath => Path.GetDirectoryName(_root);
+	public string RootPath => _runRoot;
+
+	public void SetRunRoot(string root)
+	{
+		if (!string.IsNullOrEmpty(root))
+		{
+			_runRoot = root;
+		}
+	}
 	public string Query = "";
 	public string Notice = "";
 	public string Selected = "";
@@ -123,6 +133,7 @@ public sealed class ManiaCatalog
 	public ManiaCatalog(string root)
 	{
 		_root = Path.Combine(root, "mania_beatmaps");
+		_runRoot = root;
 	}
 
 	public string Folder => _root;
