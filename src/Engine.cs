@@ -124,6 +124,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	internal static string RustLockRootOverride;
 
+	/// <summary>Test seam that replaces the 1.5.0 helper's Data root while probing its
+	/// default Music folder; null uses the real LocalAppData Data root.</summary>
+	internal static string UpstreamMusicRootOverride;
+
 	public readonly string Root;
 
 	internal string EffectiveModRoot => _dataHub != null ? _dataHub.ModRoot : Root;
@@ -1620,6 +1624,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// Folder changes only edit the folder list; the explicit 扫描 command rescans.
 	}
 
+	/// <summary>The plugin's own default comes first, then the 1.5.0 helper's default music
+	/// library. De-duplicated case-insensitively so one folder cannot be added twice.</summary>
+	private IEnumerable<string> LocalDefaultFolders()
+	{
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		string pluginDefault = LocalDefaultFolder;
+		if (seen.Add(pluginDefault))
+		{
+			yield return pluginDefault;
+		}
+		string upstreamRoot = UpstreamMusicRootOverride
+			?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+				"HD2Music-RustPreview", "Data");
+		string upstreamMusic = Path.Combine(upstreamRoot, "Music");
+		if (seen.Add(upstreamMusic))
+		{
+			yield return upstreamMusic;
+		}
+	}
+
 	void LoadLocalFolders()
 	{
 		lock (_localGate)
@@ -1651,9 +1675,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		catch
 		{
 		}
-		if (_localFolders.Count == 0 && Directory.Exists(LocalDefaultFolder))
+		// The plugin's own default is a legacy fallback: it only fills an empty list, so a
+		// saved user choice is never widened. The upstream helper's Data\Music is different -
+		// it is the official library location (spec 6.1) and must be a candidate whenever it
+		// exists, even beside a saved folder. AddLocalFolderSilent keeps both out of
+		// ncm_local_folders.json, so neither is persisted as a user choice.
+		foreach (string folder in LocalDefaultFolders())
 		{
-			AddLocalFolderSilent(LocalDefaultFolder);
+			if (!Directory.Exists(folder))
+			{
+				continue;
+			}
+			if (string.Equals(folder, LocalDefaultFolder, StringComparison.OrdinalIgnoreCase)
+				&& _localFolders.Count != 0)
+			{
+				continue;
+			}
+			AddLocalFolderSilent(folder);
 		}
 	}
 
@@ -8554,6 +8592,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Diagnostics are read by the game's F7 page from the mod's state root. In a 1.5.0
+	/// session that root is HD2Music, not the plugin's HD2Phone settings folder, so publish to
+	/// both. The legacy path is always written first to keep older mod versions unchanged.</summary>
+	private string WriteRootFile(string name, string content)
+	{
+		string file = Path.Combine(Root, name);
+		Util.AtomicWrite(file, content);
+		if (!string.Equals(EffectiveModRoot, Root, StringComparison.OrdinalIgnoreCase))
+		{
+			Util.AtomicWrite(ModPath(name), content);
+		}
+		return file;
+	}
+
 	/// <summary>Append one plugin-side event to the file the game's diagnostics page labels
 	/// "助手最近日志". The upstream helper writes the same path when it is the one playing; in a
 	/// helper-free run these lines are the only evidence the page has. Never throws: playback,
@@ -8587,8 +8639,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					_diagnosticLog.RemoveAt(0);
 				}
-				Util.AtomicWrite(Path.Combine(Root, "ncm_helper_diagnostics.txt"),
-					string.Join("\n", _diagnosticLog) + "\n");
+				WriteRootFile("ncm_helper_diagnostics.txt", string.Join("\n", _diagnosticLog) + "\n");
 			}
 		}
 		catch
@@ -8686,7 +8737,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("ffmpeg=" + FfmpegPath + " exists=" + (File.Exists(FfmpegPath) ? "yes" : "no"));
 			list.Add("state_file=" + ModPath("ncm_state.txt"));
 			list.Add("mod_state_root=" + EffectiveModRoot);
+			list.Add("data_dir_note=" + I18n.Text("助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。").Replace("MODSTATE", Path.GetFileName(EffectiveModRoot)));
 			list.Add("smtc_online_lyrics=upstream-only");
+			list.Add("smtc_online_note=" + I18n.Text("SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。"));
 			list.Add("account=" + Masked(_account));
 			list.Add("locked_out=" + (_lockedOut ? "yes" : "no"));
 			list.Add("lock_holder=" + ((_lockHolder > 0) ? (_lockHolder.ToString(CultureInfo.InvariantCulture) + " " + HolderName(_lockHolder)) : "-"));
@@ -8721,13 +8774,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				list.Add("diagnostic_audio=" + Util.Clean(_playbackError));
 			}
 		}
-		string file = Path.Combine(Root, "ncm_diagnostics.txt");
-		list.Add("helper_log=" + Util.Clean(ReadHelperLog(Root)));
+		string file = null;
+		list.Add("helper_log=" + Util.Clean(ReadHelperLog(EffectiveModRoot)));
 		try
 		{
 			FileInfo info = new FileInfo(ModPath("ncm_state.txt"));
 			list.Add("state_file_written=" + (info.Exists ? info.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "never"));
-			Util.AtomicWrite(file, string.Join("\n", list) + "\n");
+			file = WriteRootFile("ncm_diagnostics.txt", string.Join("\n", list) + "\n");
 			lock (_lock)
 			{
 				_notice = "已导出诊断：" + file;

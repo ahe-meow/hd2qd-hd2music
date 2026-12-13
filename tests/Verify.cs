@@ -282,6 +282,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUnplayableSkip(asm);
             CheckPlaybackTolerance(asm);
             CheckDiagnosticsLink(asm);
+            CheckDiagnosticsHelperMirror(asm);
             CheckDiagnosticsMirror(asm);
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
@@ -294,6 +295,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLocalFolderBar(asm);
             CheckLocalMusicUi(asm);
             CheckLocalMusicEngine(asm);
+            try { CheckUpstreamMusicCandidate(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("upstream music candidate check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckStartupLoadIsAsync(asm); }
             catch (Exception e)
             {
@@ -375,6 +382,8 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("upstream protocol gaps threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             CheckLyricSyncAndDiagnosticsUi(asm);
+            CheckSmtcPrivacyNote(asm);
+            CheckDataDirMigrationNote(asm);
             CheckQueueFilterFeedback(asm);
             CheckAudioDevices(asm);
             CheckPlaybackHonoursSelectedDevice(asm);
@@ -605,6 +614,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("import cancel check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            CheckUpstreamGapFinalGate(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -6373,6 +6383,133 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>Task 3: the SMTC privacy boundary must be visible in a bug report as a
+        /// localized sentence — online lyric matching belongs to the official helper's SMTC
+        /// page, and the plugin only follows read-only. This check reads a diagnostics export;
+        /// it makes no network call and writes nothing outside its own temp root.</summary>
+        static void CheckSmtcPrivacyNote(Assembly asm)
+        {
+            const string zh = "SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。";
+            const string en = "Online lyric matching belongs to the official helper's SMTC page; this plugin only follows read-only and never sends title, artist, album or duration; turn it off on the helper's SMTC lyrics page.";
+
+            // The exact Chinese sentence is the key; it must live in both Lang files.
+            if (!WordsHas(zh))
+            {
+                Fail("missing bilingual diagnostic key for the SMTC privacy note");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo export = engineType.GetMethod("ExportDiagnostics");
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            FieldInfo mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            if (export == null || mode == null)
+            {
+                Fail("SMTC privacy note: Engine.ExportDiagnostics / I18n._mode seam is missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-smtcnote-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("Player").SetValue(engine, NewStreamPlayer(asm, root));
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                string file = (string)export.Invoke(engine, null);
+                string body = File.ReadAllText(file);
+                if (!body.Contains("smtc_online_note=" + zh))
+                {
+                    Fail("SMTC privacy note: Chinese diagnostics export has no localized sentence:\n" + body);
+                    return;
+                }
+                mode.SetValue(null, "en");
+                file = (string)export.Invoke(engine, null);
+                body = File.ReadAllText(file);
+                if (!body.Contains("smtc_online_note=" + en))
+                {
+                    Fail("SMTC privacy note: English diagnostics export has no localized sentence:\n" + body);
+                    return;
+                }
+                Pass("diagnostics carry the bilingual SMTC privacy boundary");
+            }
+            finally
+            {
+                mode.SetValue(null, saved);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 4: the 1.5.0 data-directory migration note must be visible in a bug
+        /// report as a localized sentence, with the literal MODSTATE placeholder replaced by the
+        /// real mod-root folder name. This check reads a diagnostics export; it performs no
+        /// filesystem migration and writes nothing outside its own temp root.</summary>
+        static void CheckDataDirMigrationNote(Assembly asm)
+        {
+            const string zh = "助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。";
+            const string en = "On first launch the helper migrates HD2Music/HD2Phone data into the new directory and keeps the originals; plugin settings remain in HD2Phone and game state lives in MODSTATE.";
+
+            // The exact Chinese sentence is the key; it must live in both Lang files.
+            if (!WordsHas(zh))
+            {
+                Fail("missing bilingual diagnostic key for the data-directory migration note");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo export = engineType.GetMethod("ExportDiagnostics");
+            PropertyInfo effectiveRoot = engineType.GetProperty("EffectiveModRoot", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            FieldInfo mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            if (export == null || effectiveRoot == null || mode == null)
+            {
+                Fail("data-directory note: Engine.ExportDiagnostics / EffectiveModRoot / I18n._mode seam is missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-datadirnote-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("Player").SetValue(engine, NewStreamPlayer(asm, root));
+            string modRootName = Path.GetFileName((string)effectiveRoot.GetValue(engine));
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                string file = (string)export.Invoke(engine, null);
+                string body = File.ReadAllText(file);
+                if (string.IsNullOrEmpty(modRootName) || !body.Contains(modRootName))
+                {
+                    Fail("data-directory note: export has no mod-root folder name:\n" + body);
+                    return;
+                }
+                string expectedZh = zh.Replace("MODSTATE", modRootName);
+                if (!body.Contains("data_dir_note=" + expectedZh))
+                {
+                    Fail("data-directory note: Chinese diagnostics export has no localized sentence:\n" + body);
+                    return;
+                }
+                mode.SetValue(null, "en");
+                file = (string)export.Invoke(engine, null);
+                body = File.ReadAllText(file);
+                string expectedEn = en.Replace("MODSTATE", modRootName);
+                if (!body.Contains("data_dir_note=" + expectedEn))
+                {
+                    Fail("data-directory note: English diagnostics export has no localized sentence:\n" + body);
+                    return;
+                }
+                Pass("diagnostics carry the bilingual data-directory migration note with the real mod-root folder name");
+            }
+            finally
+            {
+                mode.SetValue(null, saved);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         static bool WordsHas(string key)
         {
             string root = Environment.CurrentDirectory;
@@ -8605,6 +8742,87 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>The 1.5.0 helper keeps its local library under Data\Music. With no plugin-side
+        /// folder settings that existing directory must become a candidate, an absent one must not,
+        /// and the plugin root must stay the LocalDefaultFolder the history/UI rely on.</summary>
+        static void CheckUpstreamMusicCandidate(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            FieldInfo overrideField = engineType.GetField("UpstreamMusicRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo foldersField = engineType.GetField("_localFolders", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo load = engineType.GetMethod("LoadLocalFolders", BindingFlags.Instance | BindingFlags.NonPublic);
+            PropertyInfo defaultFolder = engineType.GetProperty("LocalDefaultFolder", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (overrideField == null || foldersField == null || load == null || defaultFolder == null)
+            {
+                Fail("Engine.UpstreamMusicRootOverride / LoadLocalFolders / LocalDefaultFolder seam is missing");
+                return;
+            }
+            string upstreamTemp = Path.Combine(Path.GetTempPath(), "hd2qd-upstream-music-" + Guid.NewGuid().ToString("N"));
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-upstream-root-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(upstreamTemp, "Music");
+            try
+            {
+                Directory.CreateDirectory(music);
+                Directory.CreateDirectory(root);
+                overrideField.SetValue(null, upstreamTemp);
+
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                load.Invoke(engine, null);
+                var folders = (System.Collections.IList)foldersField.GetValue(engine);
+                if (!folders.Cast<string>().Any(x => string.Equals(x, music, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("an existing upstream Data\\Music folder was not added as a local-music candidate: "
+                        + string.Join(", ", folders.Cast<string>()));
+                    return;
+                }
+                string pluginRoot = (string)defaultFolder.GetValue(engine);
+                if (!string.Equals(pluginRoot, Path.Combine(root, "本地音乐"), StringComparison.Ordinal))
+                {
+                    Fail("LocalDefaultFolder no longer points at the plugin root: " + pluginRoot);
+                    return;
+                }
+
+                // Remove the upstream directory: a fresh Engine must not keep a dead candidate.
+                Directory.Delete(music, true);
+                object second = engineOf(asm);
+                engineType.GetField("Root").SetValue(second, root);
+                load.Invoke(second, null);
+                var secondFolders = (System.Collections.IList)foldersField.GetValue(second);
+                if (secondFolders.Cast<string>().Any(x => string.Equals(x, music, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("an absent upstream Data\\Music folder was still added as a candidate");
+                    return;
+                }
+
+                // A saved custom folder must not hide the upstream default: a user who ever
+                // picked one folder still expects songs in the official Data\Music to appear.
+                Directory.CreateDirectory(music);
+                string custom = Path.Combine(root, "my music");
+                Directory.CreateDirectory(custom);
+                File.WriteAllText(Path.Combine(root, "ncm_local_folders.json"),
+                    "{\"version\":1,\"folders\":[\"" + custom.Replace("\\", "\\\\") + "\"]}");
+                object third = engineOf(asm);
+                engineType.GetField("Root").SetValue(third, root);
+                load.Invoke(third, null);
+                var thirdPaths = ((System.Collections.IList)foldersField.GetValue(third)).Cast<string>().ToList();
+                if (!thirdPaths.Any(x => string.Equals(x, custom, StringComparison.OrdinalIgnoreCase))
+                    || !thirdPaths.Any(x => string.Equals(x, music, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("an existing upstream Data\\Music folder was not added alongside a saved custom folder: "
+                        + string.Join(", ", thirdPaths));
+                    return;
+                }
+                Pass("upstream Data\\Music is a candidate whenever it exists (including beside a saved custom folder), absent otherwise; the plugin root stays the default");
+            }
+            finally
+            {
+                overrideField.SetValue(null, null);
+                try { Directory.Delete(upstreamTemp, true); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         /// <summary>src/Engine.cs from the checkout, whether Verify runs from tests\bin or the root.</summary>
         static string SourceOf(params string[] parts)
         {
@@ -9570,7 +9788,8 @@ namespace Hd2Qd.HD2Music.Verify
             const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
             FieldInfo rowsField = engineType.GetField("_localTracks", f);
             FieldInfo foldersField = engineType.GetField("_localFolders", f);
-            if (command == null || serialize == null || parse == null || rowsField == null || foldersField == null)
+            FieldInfo upstreamOverride = engineType.GetField("UpstreamMusicRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            if (command == null || serialize == null || parse == null || rowsField == null || foldersField == null || upstreamOverride == null)
             {
                 Fail("local index persistence: engine/util persistence seam is missing");
                 return;
@@ -9600,6 +9819,9 @@ namespace Hd2Qd.HD2Music.Verify
             File.WriteAllText(indexFile,
                 (string)serialize.Invoke(null, new object[] { new Dictionary<string, object> {
                     { "version", 1 }, { "tracks", oldRows } } }));
+            // This check pins persisted-folder semantics; keep the ambient 1.5.0 Music
+            // candidate out so the folder count reflects only this fixture.
+            upstreamOverride.SetValue(null, Path.Combine(temp, "no-upstream"));
             engineType.GetField("Root").SetValue(engine, temp);
             try
             {
@@ -9637,6 +9859,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                upstreamOverride.SetValue(null, null);
                 try { Directory.Delete(temp, true); } catch { }
             }
         }
@@ -15242,7 +15465,7 @@ namespace Hd2Qd.HD2Music.Verify
         /// <summary>The game's diagnostics modal reads ncm_helper_diagnostics.txt. When the helper
         /// is not the one running, the plugin has to publish its own events there or the page
         /// shows "未读取到助手日志" — the exact failure this check pins down.</summary>
-        static void CheckDiagnosticsMirror(Assembly asm)
+        static void CheckDiagnosticsHelperMirror(Assembly asm)
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
             MethodInfo note = engineType?.GetMethod("Diagnostic", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
@@ -15314,6 +15537,144 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.0 pins the game's data root to HD2Music while plugin settings stay in
+        /// HD2Phone. F7 reads ncm_diagnostics.txt / ncm_helper_diagnostics.txt from the mod root,
+        /// so a plugin-side mirror has to land there too; legacy sessions stay single-root.</summary>
+        static void CheckDiagnosticsMirror(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            MethodInfo note = engineType?.GetMethod("Diagnostic", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            MethodInfo export = engineType?.GetMethod("ExportDiagnostics");
+            MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            FieldInfo rootField = engineType?.GetField("Root", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo hubField = engineType?.GetField("_dataHub", BindingFlags.NonPublic | BindingFlags.Instance);
+            PropertyInfo effective = engineType?.GetProperty("EffectiveModRoot", BindingFlags.NonPublic | BindingFlags.Instance);
+            if (note == null || export == null || peek == null || ctor == null
+                || rootField == null || hubField == null || effective == null)
+            {
+                Fail("Engine.Diagnostic / ExportDiagnostics / the mod-root mirror surface is missing");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-legacy-" + Guid.NewGuid().ToString("N"));
+            string rustRoot = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-rust-" + Guid.NewGuid().ToString("N"));
+            string modRoot = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-mod-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rustRoot);
+            Directory.CreateDirectory(modRoot);
+            try
+            {
+                File.WriteAllText(Path.Combine(legacy, "hd2qd_mod_protocol.txt"),
+                    "protocol=rust2\npid=0\nsession=f1cf0ce90f76fb1f01814a70\n", Encoding.ASCII);
+                object hub = ctor.Invoke(new object[] { legacy, rustRoot, modRoot, (Func<int>)(() => 0), null });
+                peek.Invoke(hub, null);
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, legacy);
+                hubField.SetValue(engine, hub);
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer");
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(legacy, "ffmpeg.exe"), Path.Combine(legacy, "ncm_game_alive.txt"));
+                engineType.GetField("Player").SetValue(engine, player);
+                if (!Same((string)hubType.GetProperty("ModRoot").GetValue(hub), modRoot))
+                {
+                    Fail("a 1.5.0 protocol marker did not pin the mod-visible root");
+                    return;
+                }
+                note.Invoke(engine, new object[] { "mirror-probe", "line" });
+                // the upstream helper can write its own line into the 1.5.0 mod root only;
+                // the exported helper_log= must surface it, not just the legacy-root copy
+                string modOnlyLine = "mod-root-only-helper-marker";
+                File.AppendAllText(Path.Combine(modRoot, "ncm_helper_diagnostics.txt"), modOnlyLine + "\n");
+                object returned = export.Invoke(engine, null);
+
+                string modHelper = Path.Combine(modRoot, "ncm_helper_diagnostics.txt");
+                if (!File.Exists(modHelper))
+                {
+                    Fail("plugin diagnostics are missing from the 1.5.0 mod root helper log");
+                    return;
+                }
+                string modHelperText = File.ReadAllText(modHelper);
+                if (!modHelperText.Contains("mirror-probe") || !modHelperText.Contains("line"))
+                {
+                    Fail("the mod-root helper log lost the diagnostic event or its detail: " + modHelperText);
+                    return;
+                }
+                string modDiag = Path.Combine(modRoot, "ncm_diagnostics.txt");
+                string modDiagText = File.Exists(modDiag) ? File.ReadAllText(modDiag) : "";
+                if (!modDiagText.Contains("mod_state_root=" + modRoot))
+                {
+                    Fail("the exported diagnostics are missing from the 1.5.0 mod root");
+                    return;
+                }
+                if (!modDiagText.Contains(modOnlyLine))
+                {
+                    Fail("exported helper_log= does not include the 1.5.0 mod-root helper log");
+                    return;
+                }
+                if (!File.Exists(Path.Combine(legacy, "ncm_helper_diagnostics.txt"))
+                    || !File.Exists(Path.Combine(legacy, "ncm_diagnostics.txt")))
+                {
+                    Fail("mirroring into the mod root must keep the legacy HD2Phone files intact");
+                    return;
+                }
+                if (!Same((string)returned, Path.Combine(legacy, "ncm_diagnostics.txt")))
+                {
+                    Fail("ExportDiagnostics must still return the legacy path, got " + returned);
+                    return;
+                }
+
+                // A legacy-only session has no marker: one root, and no stray files in HD2Music.
+                string plainLegacy = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-plain-" + Guid.NewGuid().ToString("N"));
+                string plainMod = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-plain-mod-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(plainLegacy);
+                Directory.CreateDirectory(plainMod);
+                try
+                {
+                    object plainHub = ctor.Invoke(new object[] { plainLegacy, rustRoot, plainMod, (Func<int>)(() => 0), null });
+                    peek.Invoke(plainHub, null);
+                    object plainEngine = engineOf(asm);
+                    rootField.SetValue(plainEngine, plainLegacy);
+                    hubField.SetValue(plainEngine, plainHub);
+                    engineType.GetField("Player").SetValue(plainEngine, Activator.CreateInstance(playerType,
+                        Path.Combine(plainLegacy, "ffmpeg.exe"), Path.Combine(plainLegacy, "ncm_game_alive.txt")));
+                    if (!Same((string)effective.GetValue(plainEngine), plainLegacy))
+                    {
+                        Fail("a legacy-only session must keep the plugin root as the mod-visible root");
+                        return;
+                    }
+                    note.Invoke(plainEngine, new object[] { "legacy-probe", "line" });
+                    export.Invoke(plainEngine, null);
+                    if (File.Exists(Path.Combine(plainMod, "ncm_helper_diagnostics.txt"))
+                        || File.Exists(Path.Combine(plainMod, "ncm_diagnostics.txt")))
+                    {
+                        Fail("a legacy-only session must not write diagnostics into the mod root");
+                        return;
+                    }
+                }
+                finally
+                {
+                    foreach (string dir in new[] { plainLegacy, plainMod })
+                    {
+                        try { Directory.Delete(dir, true); } catch { }
+                    }
+                }
+                Pass("diagnostics mirror into the 1.5.0 mod root while legacy sessions stay single-root");
+            }
+            catch (Exception e)
+            {
+                Exception inner = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("diagnostics mod-root mirror threw " + inner.GetType().Name + ": " + inner.Message);
+            }
+            finally
+            {
+                foreach (string dir in new[] { legacy, rustRoot, modRoot })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
             }
         }
 
@@ -18351,6 +18712,68 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("diagnostics record the 1.5.0 state root and the plugin never calls upstream lyric services");
+        }
+
+        /// <summary>Final gate for the 1.5.0 upstream gap-fill branch. The branch is allowed to add
+        /// diagnostics, file routing and localized explanations only: no upstream lyric endpoints,
+        /// no helper settings-file writes and no game-side F7/relay surface. Also pins the release
+        /// version so the bump cannot be skipped. Reads sources and the loaded assembly; writes nothing.</summary>
+        static void CheckUpstreamGapFinalGate(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            foreach (string marker in new[]
+            {
+                "state_file=", "mod_state_root=", "smtc_online_lyrics=", "smtc_online_note=", "data_dir_note=",
+                "UpstreamMusicRootOverride", "WriteRootFile"
+            })
+            {
+                if (!engine.Contains(marker))
+                {
+                    Fail("upstream gap final gate: Engine.cs lacks " + marker);
+                    return;
+                }
+            }
+
+            foreach (string rel in new[] { "src/Engine.cs", "src/SmtcFollow.cs", "src/DataHub.Import.cs" })
+            {
+                string text = File.ReadAllText(SourceOf(rel.Split('/')));
+                foreach (string forbidden in new[] { "qq.com", "lrclib.net", "ncm_mod_settings.txt", "HD2_TOGETHER_RELAY" })
+                {
+                    if (text.IndexOf(forbidden, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        Fail("upstream gap final gate: " + rel + " must not reference " + forbidden);
+                        return;
+                    }
+                }
+            }
+
+            const string smtcKey = "SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。";
+            const string migrateKey = "助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。";
+            if (!WordsHas(smtcKey) || !WordsHas(migrateKey))
+            {
+                Fail("upstream gap final gate: a localized diagnostics key is missing from the Lang files");
+                return;
+            }
+
+            // AGENTS.md §4 requires either a refreshed docs/window.png or a durable reason for
+            // skipping it. Pin that reason in the research doc so the exemption cannot be lost.
+            const string screenshotNote = "docs/window.png 未更新：本分支没有新增或重排界面控件，仅改变诊断文本与状态栏版本串；截图不用于校验版本号。";
+            if (!File.ReadAllText(SourceOf("docs", "upstream-1.5.0-feature-gap.md")).Contains(screenshotNote))
+            {
+                Fail("upstream gap final gate: docs/upstream-1.5.0-feature-gap.md lacks the durable screenshot-exemption note");
+                return;
+            }
+
+            // The release bump is part of the gate: assembly, project file and status bar must agree.
+            Version version = asm.GetName().Version;
+            if (version == null || version.ToString(3) != "2.6.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.6.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.6.0"))
+            {
+                Fail("upstream gap final gate: release version is not 2.6.0 in the assembly, project file and status bar");
+                return;
+            }
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.6.0 are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
