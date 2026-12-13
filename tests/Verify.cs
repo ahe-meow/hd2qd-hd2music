@@ -133,6 +133,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check139HandshakePayload(asm);
             Check140HandshakePayload(asm);
             CheckRust2Receipt(asm);
+            CheckModRootRouting(asm);
             CheckRust2Handshake(asm);
             try { CheckRustImport(asm); }
             catch (Exception e)
@@ -17950,6 +17951,52 @@ namespace Hd2Qd.HD2Music.Verify
                 result[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
             }
             return result;
+        }
+
+        static void CheckModRootRouting(Assembly asm)
+        {
+            string source = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!source.Contains("internal string ModPath(") || !source.Contains("internal string ModCmdPath("))
+            {
+                Fail("Engine has no active-root path helpers");
+                return;
+            }
+			if (!source.Contains("_dataHub.Peek();") || !source.Contains("_dataHub.Rust2Pending"))
+            {
+                Fail("Engine does not peek the handshake before publishing state");
+                return;
+            }
+            string[] modFiles =
+            {
+                "ncm_state.txt", "ncm_browser.txt", "ncm_spectrum.txt", "ncm_cmd_hd2qd_",
+                "ncm_cover_texture.dat", "ncm_cover_preview.dat", "ncm_mini_cover.dat",
+                "ncm_room_cover.dat", "ncm_recommend_", "ncm_player_appearance.txt",
+                "ncm_spatial_pose.txt", "ncm_spatial.txt", "ncm_game_alive.txt",
+                "ncm_local_folders.json", "ncm_local_index.json", "ncm_local_favorites.json",
+                "ncm_lyric_offsets.txt"
+            };
+            foreach (string file in modFiles)
+            {
+                foreach (string line in source.Split('\n'))
+                {
+                    if (line.Contains("\"" + file) && line.Contains("Path.Combine(")
+                        && !line.Contains("ModPath(") && !line.Contains("ModCmdPath(")
+                        && !line.Contains("root ?? \"\"") && !line.TrimStart().StartsWith("//"))
+                    {
+                        Fail("mod file still bypasses the active root: " + file + " — " + line.Trim());
+                        return;
+                    }
+                }
+            }
+            foreach (string pluginFile in new[] { "ncm_quality_pick.txt", "ncm_plugin_owner.txt", "ncm_session.json" })
+            {
+                if (!source.Contains("\"" + pluginFile + "\""))
+                {
+                    Fail("plugin-side file disappeared: " + pluginFile);
+                    return;
+                }
+            }
+            Pass("mod-facing files follow the active root while plugin settings stay in HD2Phone");
         }
 
         static void CheckRustImport(Assembly asm)
