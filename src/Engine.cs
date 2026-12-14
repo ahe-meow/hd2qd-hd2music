@@ -254,6 +254,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _currentListId = "";
 
+	/// <summary>Upstream 1.5.3 tags each playback command with a ticket when the state advertises
+	/// play_ticket_protocol=1. Echo the last acknowledged ticket so the mod knows its request was
+	/// received instead of waiting on a command file that has already been consumed.</summary>
+	private string _playTicket;
+
+	private string _playAck;
+
 	private int _index = -1;
 
 	private int _trackFirst = 1;
@@ -502,6 +509,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private bool _lyricsEnabled = true;
 
+	// Plugin-owned online-lyric opt-in, restored from its own pick file on every start.
+	// Only SetOnlineLyricMatch writes the file; a load or programmatic sync never does.
+	private bool _onlineLyricMatch;
+
 	private List<Track> _shufflePlan;
 	private int _shufflePlanSignature = 0;
 
@@ -604,6 +615,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _mixAttempt = "";
 
 	private string _lyricsSong = "";
+
+	/// <summary>Upstream 1.5.3 only repaints its F7 lyric hover bubble when preview_rev changes.
+	/// Bump the tick whenever a new row set is committed so reloading the same song still earns a
+	/// fresh revision. The published revision stays empty until the preview file exists on disk.</summary>
+	private int _lyricsRevisionTick;
+
+	private string _lyricPreviewRevision = "";
 
 	private string _spectrumKey = "";
 
@@ -2747,6 +2765,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_recent.RemoveAt(_recent.Count - 1);
 			}
 		}
+		// 1.5.3's recent-play panel reads its counts from ncm_state.txt; a play is recorded once,
+		// here, at the same point as the recent row so the two lists cannot disagree.
+		MusicStats.Record(track.Id, track.Title, DateTime.Now);
 		WriteHistory();
 	}
 
@@ -4757,6 +4778,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			WriteSetting("ncm_lyrics_enabled.txt", _lyricsEnabled ? "1" : "0");
 		}
+		// The online-lyric opt-in is our own choice: restore it from its pick file on every
+		// start (OFF when absent) and mirror it for NeteaseClient, without writing the file.
+		// Only SetOnlineLyricMatch, reached from an explicit UI toggle, writes the pick.
+		_onlineLyricMatch = ReadSetting("ncm_online_lyric_pick.txt", "0") == "1";
+		UiState.OnlineLyricMatch = _onlineLyricMatch;
 		// the helper owns the state file when it holds the lock; never follow from here
 		_smtcFollow = !_lockedOut && ReadSetting("ncm_plugin_smtc.txt", "0") == "1";
 		int savedVolume = 65;
@@ -7382,6 +7408,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				collection = Api.LyricsFor(song);
 			}
+			List<LyricLine> previewLines = null;
+			string revision = "";
 			lock (_lock)
 			{
 				if (_index >= 0 && _index < _queueTracks.Count && _queueTracks[_index].Id == song)
@@ -7389,12 +7417,45 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_lyricsRows.Clear();
 					_lyricsRows.AddRange(collection);
 					_lyricsSong = song;
+					_lyricsRevisionTick++;
+					// snapshot under the lock: Publish and the lyric renderer read the live list
+					previewLines = new List<LyricLine>(_lyricsRows);
+					revision = _lyricsSong + "|" + previewLines.Count.ToString(CultureInfo.InvariantCulture)
+						+ "|" + _lyricsRevisionTick.ToString(CultureInfo.InvariantCulture);
 				}
+			}
+			// A stale revision must not repaint the game's hover bubble with a different file.
+			if (previewLines != null && !string.Equals(revision, _lyricPreviewRevision, StringComparison.Ordinal))
+			{
+				Util.AtomicWrite(ModPath("ncm_lyric_preview.txt"), BuildLyricPreview(revision, previewLines));
+				_lyricPreviewRevision = revision;
 			}
 		}
 		catch
 		{
 		}
+	}
+
+	/// <summary>The 1.5.3 game reads a revision line followed by "&lt;seconds F3&gt; TAB &lt;text&gt;"
+	/// rows from ncm_lyric_preview.txt whenever preview_rev changes. Hovering the progress bar
+	/// picks the line at that time; nothing here seeks the player.</summary>
+	internal static string BuildLyricPreview(string revision, IEnumerable<LyricLine> lines)
+	{
+		var body = new StringBuilder();
+		body.Append(revision ?? "").Append('\n');
+		if (lines != null)
+		{
+			foreach (LyricLine line in lines)
+			{
+				if (line == null)
+				{
+					continue;
+				}
+				body.Append(line.At.ToString("F3", CultureInfo.InvariantCulture))
+					.Append('\t').Append(line.Text ?? "").Append('\n');
+			}
+		}
+		return body.ToString();
 	}
 
 	private void RecordPosition(int index)
@@ -8034,6 +8095,32 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		WriteSetting("ncm_ffmpeg.txt", path);
 	}
 
+	/// <summary>Plugin-owned online-lyric opt-in, restored from ncm_online_lyric_pick.txt on
+	/// start. NeteaseClient reads the mirrored UiState.OnlineLyricMatch flag.</summary>
+	public bool OnlineLyricMatch
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _onlineLyricMatch;
+			}
+		}
+	}
+
+	/// <summary>The only writer of the online-lyric pick file: an explicit toggle from the
+	/// settings sheet. Loading, Snapshot and programmatic sync never save a choice, so an
+	/// external edit or a reflected flag change cannot become a persisted user pick.</summary>
+	public void SetOnlineLyricMatch(bool enabled)
+	{
+		lock (_lock)
+		{
+			_onlineLyricMatch = enabled;
+		}
+		UiState.OnlineLyricMatch = enabled;
+		WriteSetting("ncm_online_lyric_pick.txt", enabled ? "1" : "0");
+	}
+
 	public void SetLyrics(bool enabled)
 	{
 		if (_lockedOut)
@@ -8533,6 +8620,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string text2 = "";
 		string text3 = "";
 		string text4 = "";
+		string previewRevision = "";
 		string state;
 		string account;
 		string notice;
@@ -8613,6 +8701,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list5 = new List<RadioChannel>(_radios);
 			list6 = new List<Track>(_podcastTracks);
 			list7 = new List<LyricLine>(_lyricsRows);
+			previewRevision = _lyricPreviewRevision;
 			searchSerial = _searchSerial;
 			searchKeyword = _searchKeyword;
 			searchState = _searchState;
@@ -8958,6 +9047,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			list8.Add("track=" + (l + 1) + "\t" + text5 + "\t");
 		}
+		list8.Add("play_ticket_protocol=1");
+		if (!string.IsNullOrEmpty(_playAck))
+		{
+			list8.Add("play_ack=" + Util.Clean(_playAck));
+		}
+		if (!string.IsNullOrEmpty(previewRevision))
+		{
+			// the mod reads ncm_lyric_preview.txt only when this revision changes
+			list8.Add("preview_rev=" + Util.Clean(previewRevision));
+		}
+		MusicSnapshot stats = MusicStats.Snapshot();
+		list8.Add("music_stats=" + MusicStats.FormatSummary(stats.Today, stats.Year, stats.Total));
+		list8.Add("music_top=" + MusicStats.FormatTop(stats.Top));
 		OverrideManiaStateRows(list8);
 		AppendRoomRows(list8, index2 + 1);
 		try
@@ -9321,6 +9423,35 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Upstream 1.5.3 prefixes playback commands with "play_request &lt;ticket&gt; " once the
+	/// state advertises play_ticket_protocol=1. Split the ticket from the untouched command so the
+	/// normal dispatcher handles both the new and the legacy form; an unticketed line is passed
+	/// through and reported as false.</summary>
+	internal static bool TryReadPlayRequest(string line, out string ticket, out string command)
+	{
+		const string prefix = "play_request ";
+		if (line != null && line.StartsWith(prefix, StringComparison.Ordinal))
+		{
+			int cut = line.IndexOf(' ', prefix.Length);
+			if (cut > prefix.Length && cut + 1 < line.Length)
+			{
+				ticket = line.Substring(prefix.Length, cut - prefix.Length);
+				command = line.Substring(cut + 1);
+				return true;
+			}
+		}
+		ticket = null;
+		command = line;
+		return false;
+	}
+
+	/// <summary>Called by the command reader only after a ticketed line has been dispatched. The mod
+	/// replaces the ticket on every new play request, so only the latest acknowledgement is kept.</summary>
+	internal void AcknowledgePlayTicket()
+	{
+		_playAck = _playTicket;
+	}
+
 	private void ProcessCommands()
 	{
 		string[] files;
@@ -9365,24 +9496,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		int num3 = -1;
 		for (int i = 0; i < list.Count; i++)
 		{
-			if (list[i].StartsWith("playlist ", StringComparison.Ordinal))
+			string unusedTicket;
+			string commandLine;
+			TryReadPlayRequest(list[i], out unusedTicket, out commandLine);
+			if (commandLine.StartsWith("playlist ", StringComparison.Ordinal))
 			{
 				num2 = i;
 			}
-			if (list[i].StartsWith("track_page ", StringComparison.Ordinal))
+			if (commandLine.StartsWith("track_page ", StringComparison.Ordinal))
 			{
 				num3 = i;
 			}
 		}
 		for (int j = 0; j < list.Count; j++)
 		{
-			if ((j < num2 && list[j].StartsWith("playlist ", StringComparison.Ordinal)) || (j < num3 && list[j].StartsWith("track_page ", StringComparison.Ordinal)))
+			string ticket;
+			string commandLine;
+			bool ticketed = TryReadPlayRequest(list[j], out ticket, out commandLine);
+			if ((j < num2 && commandLine.StartsWith("playlist ", StringComparison.Ordinal)) || (j < num3 && commandLine.StartsWith("track_page ", StringComparison.Ordinal)))
 			{
 				continue;
 			}
 			try
 			{
-				Command(list[j], Now());
+				if (ticketed)
+				{
+					_playTicket = ticket;
+				}
+				Command(commandLine, Now());
+				if (ticketed)
+				{
+					AcknowledgePlayTicket();
+				}
 			}
 			catch
 			{
@@ -9608,10 +9753,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					break;
 				}
+				// Upstream 1.5.3 sends "playlist <id> play"; older mods send the bare id.
+				// Drop the trailing action so both forms resolve to the same list id.
+				string listId = value.EndsWith(" play", StringComparison.Ordinal)
+					? value.Substring(0, value.Length - " play".Length)
+					: value;
 				Playlist playlist;
 				lock (_lock)
 				{
-					playlist = _lists.FirstOrDefault((Playlist p) => p.Id == value) ?? _recommended.FirstOrDefault((Playlist p) => p.Id == value);
+					playlist = _lists.FirstOrDefault((Playlist p) => p.Id == listId) ?? _recommended.FirstOrDefault((Playlist p) => p.Id == listId);
 				}
 				if (playlist != null)
 				{

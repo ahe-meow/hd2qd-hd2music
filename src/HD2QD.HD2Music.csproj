@@ -15,7 +15,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>HD2QD.HD2Music</AssemblyName>
     <RootNamespace>Hd2Qd.HD2Music</RootNamespace>
-    <Version>2.7.0</Version>
+    <Version>2.8.0</Version>
     <Product>HD2QD HD2 Music</Product>
     <Company>ahe-meow</Company>
     <Copyright>MIT License</Copyright>
@@ -47,7 +47,9 @@
     <Compile Include="LyricWord.cs" />
     <Compile Include="Mania.cs" />
     <Compile Include="ModPresence.cs" />
+    <Compile Include="MusicStats.cs" />
     <Compile Include="NeteaseClient.cs" />
+    <Compile Include="OnlineLyricFallback.cs" />
     <Compile Include="OSError.cs" />
     <Compile Include="PcmSource.cs" />
     <Compile Include="PlaybackStatus.cs" />

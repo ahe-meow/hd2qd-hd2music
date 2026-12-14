@@ -801,7 +801,30 @@ public sealed class NeteaseClient
 		{
 			text2 = Util.Str(dictionary7, "lyric");
 		}
-		return Lyrics.Build(obj2, text, text2);
+		List<LyricLine> rows = Lyrics.Build(obj2, text, text2);
+		// Opt-in fallback for the plugin's own playback only. Never runs for SMTC follow.
+		// TrackNames is the existing song-detail lookup built on SongDetailPayload.
+		if (UiState.OnlineLyricMatch && rows.Count == 0)
+		{
+			Track metadata = null;
+			try
+			{
+				Dictionary<string, Track> tracks = TrackNames(new[] { song });
+				if (tracks != null && tracks.TryGetValue(song, out Track found))
+				{
+					metadata = found;
+				}
+			}
+			catch
+			{
+			}
+			if (metadata != null)
+			{
+				rows = OnlineLyricFallback.Resolve(metadata.Title, metadata.Artist, metadata.Album,
+					(int)Math.Round(metadata.Duration), OnlineLyricFallback.HttpGet);
+			}
+		}
+		return rows;
 	}
 
 	/// <summary>/api/v3/song/detail takes <c>c=[{"id":…}]</c>; bare numbers answer HTTP 400,

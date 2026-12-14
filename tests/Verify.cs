@@ -143,7 +143,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckDataHub(asm);
             Check139HandshakePayload(asm);
             Check140HandshakePayload(asm);
-            CheckRust2Receipt(asm);
+            try { CheckRust2Receipt(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Rust2 receipt check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckModRootRouting(asm);
             CheckRustLockRoots(asm);
             CheckRustFinalGate(asm);
@@ -679,6 +684,12 @@ namespace Hd2Qd.HD2Music.Verify
             }
             CheckUpstreamGapFinalGate(asm);
             CheckManiaCouplingFinalGate(asm);
+            Check153Handshake(asm);
+            CheckPlayTicket(asm);
+            CheckLyricPreview(asm);
+            CheckMusicStats(asm);
+            CheckOnlineLyricFallback(asm);
+            CheckOnlineLyricMatchPersists(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -1121,7 +1132,9 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     versions.Add(version);
                 }
-                if (!Regex.IsMatch(session ?? "", "^[0-9a-f]{24}$") || size <= 0 || size > 1048576
+                // Older rows pin the full 24-hex session; 1.5.3 pins the 16-hex build prefix
+                // because its shell appends a per-run suffix.
+                if (!Regex.IsMatch(session ?? "", "^[0-9a-f]{16}([0-9a-f]{8})?$") || size <= 0 || size > 1048576
                     || !Regex.IsMatch(digest ?? "", "^[0-9a-f]{64}$"))
                 {
                     Fail("DataHub payload row is malformed: " + session + " / " + size);
@@ -20408,7 +20421,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string rel in new[] { "src/Engine.cs", "src/SmtcFollow.cs", "src/DataHub.Import.cs" })
             {
                 string text = File.ReadAllText(SourceOf(rel.Split('/')));
-                foreach (string forbidden in new[] { "qq.com", "lrclib.net", "ncm_mod_settings.txt", "HD2_TOGETHER_RELAY" })
+                foreach (string forbidden in new[] { "ncm_mod_settings.txt", "smtc_lookup.txt", "HD2_TOGETHER_RELAY" })
                 {
                     if (text.IndexOf(forbidden, StringComparison.OrdinalIgnoreCase) >= 0)
                     {
@@ -20437,18 +20450,18 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.7.0"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.7.0</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.7.0"))
+            if (version == null || version.ToString(3) != "2.8.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.0"))
             {
-                Fail("upstream gap final gate: release version is not 2.7.0 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.8.0 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.7.0 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.0 are in place");
         }
 
         /// <summary>Final gate for the mania 1.5.0 coupling-fix branch. Pins the six production
-        /// seams delivered by Tasks 1-7, the 2.7.0 release bump and the research-doc verdicts
+        /// seams delivered by Tasks 1-7, the 2.8.0 release bump and the research-doc verdicts
         /// (fixed gaps closed, intentional divergences and unverified items untouched). Reads
         /// sources and the loaded assembly; writes nothing.</summary>
         static void CheckManiaCouplingFinalGate(Assembly asm)
@@ -20474,11 +20487,11 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.7.0"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.7.0</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.7.0"))
+            if (version == null || version.ToString(3) != "2.8.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.0"))
             {
-                Fail("mania coupling final gate: release version is not 2.7.0 in the assembly, project file and status bar");
+                Fail("mania coupling final gate: release version is not 2.8.0 in the assembly, project file and status bar");
                 return;
             }
 
@@ -20532,7 +20545,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
 
-            Pass("mania coupling final gate: six seams, version 2.7.0 and research verdicts are in place");
+            Pass("mania coupling final gate: six seams, version 2.8.0 and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
@@ -20838,7 +20851,8 @@ namespace Hd2Qd.HD2Music.Verify
                 byte[] nonce = new byte[12];
                 Buffer.BlockCopy(receipt, 5, nonce, 0, 12);
                 byte[] expected = (byte[])asm.GetType("Hd2Qd.HD2Music.Rust2Receipt")
-                    .GetMethod("Seal", BindingFlags.Public | BindingFlags.Static)
+                    .GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                        new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]) }, null)
                     .Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce });
                 if (delivered.Length != stream.Length || !zeroed
                     || !Same(BitConverter.ToString(receipt), BitConverter.ToString(expected)))
@@ -20954,11 +20968,14 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Rust2Receipt primitive is missing");
                 return;
             }
-            MethodInfo seal = type.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo seal = type.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]) }, null);
+            MethodInfo sealExtended = type.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]), typeof(string) }, null);
             MethodInfo random = type.GetMethod("RandomNonce", BindingFlags.Public | BindingFlags.Static);
-            if (seal == null || random == null)
+            if (seal == null || sealExtended == null || random == null)
             {
-                Fail("Rust2Receipt is missing Seal or RandomNonce");
+                Fail("Rust2Receipt is missing a Seal overload or RandomNonce");
                 return;
             }
             byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
@@ -20972,6 +20989,15 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Rust2 receipt vector mismatch: " + actual);
                 return;
             }
+            object extendedKey = type.GetField("ExtendedChannelKeyHex", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+            byte[] extended = (byte[])sealExtended.Invoke(null, new object[] { unlock, request, nonce, extendedKey });
+            if (extendedKey == null || extended.Length != 65
+                || !Same(Encoding.ASCII.GetString(extended, 0, 5), "HD2R2")
+                || Same(BitConverter.ToString(extended), BitConverter.ToString(receipt)))
+            {
+                Fail("the 1.5.3 channel key must produce a distinct 65-byte HD2R2 receipt");
+                return;
+            }
             byte[] a = (byte[])random.Invoke(null, null);
             byte[] b = (byte[])random.Invoke(null, null);
             if (a == null || b == null || a.Length != 12 || b.Length != 12 || Same(BitConverter.ToString(a), BitConverter.ToString(b)))
@@ -20980,6 +21006,839 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("Rust2 receipt matches the fixed HD2R2 vector and uses a fresh 12-byte nonce");
+        }
+
+        /// <summary>1.5.3 keeps every older Known row intact and seals the unlock with its own
+        /// channel key; a 1.5.0 handshake must still get the 1.5.0 receipt. These are source pins
+        /// because both channel keys are protocol constants and the row shape is the routing
+        /// contract between the handshake session and the receipt delivered to the game.</summary>
+        static void Check153Handshake(Assembly asm)
+        {
+            const string v150Session = "Session = \"f1cf0ce90f76fb1f01814a70\"";
+            const string v153Session = "Session = \"f3e2d492cac28f23\"";
+            const string v150Key = "acd6a048fe56b55d777751a60f0d43cb3272d0415398b5b4fd6828da5e13a1f3";
+            const string v153Key = "43573ae5afa5a0b8e0793050663ed8c59e2b87733b678fc9703f62111abecaa9";
+            // Exact protocol constants for the 1.5.3 build. The stream digest is pinned in the
+            // Known row itself; the unlock header is deliberately user-imported and never embedded
+            // in product source, so its digest can only be pinned here in Verify. Keeping both as
+            // literals means a swap or typo cannot hide behind the shape-only 64-hex check.
+            const string v153StreamDigest = "e580647aa1b287f031b8eacc5b5367e70cb6686673ac7510f66677304572e9e9";
+            const string v153UnlockDigest = "41262a5c6472a33a2d2d260ee4c43f6dbf724c822a0e6423c926aff1666d122d";
+            string hub = File.ReadAllText(SourceOf("src", "DataHub.cs"));
+            string receipt = File.ReadAllText(SourceOf("src", "Rust2Receipt.cs"));
+
+            Func<string, string> rowOf = marker =>
+            {
+                int start = hub.IndexOf(marker, StringComparison.Ordinal);
+                if (start < 0) return "";
+                int next = hub.IndexOf("new Payload", start + marker.Length, StringComparison.Ordinal);
+                return hub.Substring(start, (next < 0 ? hub.Length : next) - start);
+            };
+            foreach (string session in new[] { v150Session, v153Session })
+            {
+                if (!hub.Contains(session))
+                {
+                    Fail("1.5.3 handshake: DataHub.cs lacks " + session);
+                    return;
+                }
+            }
+            string row153 = rowOf(v153Session);
+            if (!row153.Contains("Extended = true") || !row153.Contains("Size = 354386L"))
+            {
+                Fail("the 1.5.3 row must set Extended = true and pin size 354386");
+                return;
+            }
+            if (!Regex.IsMatch(v153StreamDigest, "^[0-9a-f]{64}$")
+                || !row153.Contains("Digest = \"" + v153StreamDigest + "\""))
+            {
+                Fail("the 1.5.3 row must pin the exact stream digest " + v153StreamDigest);
+                return;
+            }
+            // The unlock header stays user-imported and is never embedded in product source, so
+            // its digest can only be pinned here. Keep it an exact literal and distinct from the
+            // stream digest so a swap or typo cannot pass as a shape-only check.
+            if (!Regex.IsMatch(v153UnlockDigest, "^[0-9a-f]{64}$")
+                || Same(v153UnlockDigest, v153StreamDigest))
+            {
+                Fail("1.5.3 handshake: unlock_digest must be a distinct 64-hex SHA-256 pin");
+                return;
+            }
+            string row150 = rowOf(v150Session);
+            if (!row150.Contains("Size = 348069L") || row150.Contains("Extended = true"))
+            {
+                Fail("the 1.5.0 row must keep its 348069 pin and stay unextended");
+                return;
+            }
+            foreach (string key in new[] { v150Key, v153Key })
+            {
+                if (!Regex.IsMatch(key, "^[0-9a-f]{64}$") || !receipt.Contains(key))
+                {
+                    Fail("1.5.3 handshake: Rust2Receipt.cs lacks a 32-byte channel key " + key);
+                    return;
+                }
+            }
+            if (!hub.Contains("DeliverRust2(string request, byte[] unlock, bool extended)")
+                || !receipt.Contains("Seal(byte[] unlock, byte[] request, byte[] nonce, string channelKeyHex)"))
+            {
+                Fail("1.5.3 handshake must route the row's extended flag into a channel-key Seal overload");
+                return;
+            }
+
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Type payload = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static).FieldType.GetElementType();
+            FieldInfo imported = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo find = hubType.GetMethod("FindRow", BindingFlags.NonPublic | BindingFlags.Instance);
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            if (find == null || ctor == null || payload.GetField("Extended") == null)
+            {
+                Fail("1.5.3 handshake: FindRow, the dual-root constructor or Payload.Extended is missing");
+                return;
+            }
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-verify-153-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            object savedImported = imported.GetValue(null);
+            try
+            {
+                // Isolate the store so this check never reads the user's imported rows.
+                imported.SetValue(null, Activator.CreateInstance(typeof(List<>).MakeGenericType(payload)));
+                object hubProbe = ctor.Invoke(new object[] { temp, temp, temp, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                object selected153 = find.Invoke(hubProbe, new object[] { "f3e2d492cac28f23693bd91d" });
+                object selected150 = find.Invoke(hubProbe, new object[] { "f1cf0ce90f76fb1f01814a70" });
+                if (selected153 == null || !(bool)payload.GetField("Extended").GetValue(selected153)
+                    || selected150 == null || (bool)payload.GetField("Extended").GetValue(selected150))
+                {
+                    Fail("the 1.5.3 session prefix must select the extended row while 1.5.0 stays unextended");
+                    return;
+                }
+            }
+            finally
+            {
+                imported.SetValue(null, savedImported);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            Pass("1.5.3 handshake row, both channel keys and prefix-routed extended receipt are pinned");
+        }
+
+        static void CheckPlayTicket(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+
+            // The protocol seams a 1.5.3 mod looks for: the parser, the opt-in row and
+            // the echo row. Keep the field names pinned too so a later refactor cannot
+            // drop the acknowledgement while leaving an orphan marker behind.
+            foreach (string marker in new[]
+            {
+                "TryReadPlayRequest", "play_ticket_protocol=1", "play_ack=",
+                "AcknowledgePlayTicket", "_playTicket", "_playAck"
+            })
+            {
+                if (!engine.Contains(marker))
+                {
+                    Fail("play ticket: Engine.cs lacks " + marker);
+                    return;
+                }
+            }
+
+            // The length-8 switch owns "playlist". A 1.5.3 mod sends "playlist <id> play"
+            // while older mods send the bare id, so case 'p' must trim the trailing action
+            // before the id reaches _lists or either form would miss the same list.
+            int start = engine.IndexOf("case 8:", StringComparison.Ordinal);
+            int end = start < 0 ? -1 : engine.IndexOf("case 10:", start, StringComparison.Ordinal);
+            if (start < 0 || end < 0)
+            {
+                Fail("play ticket: Engine.cs lacks the case 8 playlist switch");
+                return;
+            }
+            string case8 = engine.Substring(start, end - start);
+            int caseP = case8.IndexOf("case 'p':", StringComparison.Ordinal);
+            if (caseP < 0)
+            {
+                Fail("play ticket: the case 8 switch lacks a case 'p' playlist block");
+                return;
+            }
+            string playlistCase = case8.Substring(caseP);
+            int strip = playlistCase.IndexOf("\" play\"", StringComparison.Ordinal);
+            int lookup = playlistCase.IndexOf("_lists.FirstOrDefault", StringComparison.Ordinal);
+            if (strip < 0 || lookup < 0 || strip > lookup)
+            {
+                Fail("play ticket: case 'p' must strip a trailing \" play\" before looking up _lists");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo tryRead = engineType.GetMethod("TryReadPlayRequest",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (tryRead == null || tryRead.ReturnType != typeof(bool))
+            {
+                Fail("play ticket: Engine.TryReadPlayRequest(string, out string, out string) is missing");
+                return;
+            }
+
+            // An unticketed line must be rejected and passed through unchanged so older
+            // mods keep working; a ticketed one must yield the id and the bare command.
+            object[] plain = new object[] { "playlist 12345 play", null, null };
+            bool plainResult = (bool)tryRead.Invoke(null, plain);
+            if (plainResult || (string)plain[1] != null || (string)plain[2] != "playlist 12345 play")
+            {
+                Fail("play ticket: TryReadPlayRequest must reject an unticketed line and pass it through unchanged");
+                return;
+            }
+            object[] ticketed = new object[] { "play_request 1760000000_000123 playlist 12345 play", null, null };
+            bool ticketedResult = (bool)tryRead.Invoke(null, ticketed);
+            if (!ticketedResult || (string)ticketed[1] != "1760000000_000123"
+                || (string)ticketed[2] != "playlist 12345 play")
+            {
+                Fail("play ticket: TryReadPlayRequest did not split the ticket from its command");
+                return;
+            }
+
+            // Source order alone cannot catch a semantic slip in the case 'p' strip
+            // (EndsWith -> StartsWith, a wrong substring length, or looking up value
+            // instead of listId). Drive the real Command path for both spellings and
+            // require them to resolve the very same list from _lists. Reset to a
+            // sentinel before each call so a form that matches nothing is detected.
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            FieldInfo listsField = engineType.GetField("_lists", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo currentIdField = engineType.GetField("_currentListId", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (command == null || listsField == null || currentIdField == null)
+            {
+                Fail("play ticket: Engine.Command/_lists/_currentListId seams are missing");
+                return;
+            }
+            object probe = Activator.CreateInstance(engineType,
+                Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
+            try
+            {
+                object list = Activator.CreateInstance(playlistType);
+                playlistType.GetField("Id").SetValue(list, "153-target");
+                playlistType.GetField("Name").SetValue(list, "TARGET");
+                ((System.Collections.IList)listsField.GetValue(probe)).Add(list);
+
+                currentIdField.SetValue(probe, "SENTINEL");
+                command.Invoke(probe, new object[] { "playlist 153-target", 0.0 });
+                string bareId = (string)currentIdField.GetValue(probe);
+
+                currentIdField.SetValue(probe, "SENTINEL");
+                command.Invoke(probe, new object[] { "playlist 153-target play", 0.0 });
+                string actionId = (string)currentIdField.GetValue(probe);
+
+                if (bareId != "153-target" || actionId != "153-target")
+                {
+                    Fail("play ticket: playlist <id> and playlist <id> play must resolve to the same list (bare="
+                        + bareId + ", play=" + actionId + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)probe).Dispose(); } catch { }
+            }
+
+            // Source markers cannot prove the echo. Drive a ticketed play_request line through
+            // the real command-file reader, then publish and require the ticket in ncm_state.txt.
+            string playAckRoot = Path.Combine(Path.GetTempPath(), "hd2qd-playack-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(playAckRoot);
+            object ackEngine = engineOf(asm);
+            try
+            {
+                engineType.GetField("Root").SetValue(ackEngine, playAckRoot);
+                FieldInfo ackField = engineType.GetField("_playAck", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (ackField == null)
+                {
+                    Fail("play ticket: Engine._playAck seam is missing");
+                    return;
+                }
+                const string ackTicket = "1760000000_000777";
+                object ackList = Activator.CreateInstance(playlistType);
+                playlistType.GetField("Id").SetValue(ackList, "153-ack");
+                playlistType.GetField("Name").SetValue(ackList, "ACK");
+                ((System.Collections.IList)listsField.GetValue(ackEngine)).Add(ackList);
+                File.WriteAllText(Path.Combine(playAckRoot, "ncm_cmd_playack.txt"),
+                    "play_request " + ackTicket + " playlist 153-ack\n", Encoding.ASCII);
+                engineType.GetMethod("ProcessCommands", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(ackEngine, null);
+                if (!string.Equals((string)ackField.GetValue(ackEngine), ackTicket, StringComparison.Ordinal))
+                {
+                    Fail("play ticket: ProcessCommands did not echo the ticket into _playAck");
+                    return;
+                }
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(playAckRoot, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(ackEngine, player);
+                engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(ackEngine, null);
+                string state = File.ReadAllText(Path.Combine(playAckRoot, "ncm_state.txt"));
+                if (!state.Contains("play_ack=" + ackTicket + "\n"))
+                {
+                    Fail("play ticket: ncm_state.txt lacks play_ack=" + ackTicket + ":\n" + state);
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)ackEngine).Dispose(); } catch { }
+                try { Directory.Delete(playAckRoot, true); } catch { }
+            }
+            Pass("play ticket parser, state rows, command-file ack and legacy-compatible playlist play are pinned");
+        }
+
+        /// <summary>The 1.5.3 mod reads ncm_lyric_preview.txt only when preview_rev changes: the
+        /// first line is the revision and every following line is &lt;seconds F3&gt; TAB &lt;lyric&gt;.
+        /// Pin the format at runtime, not just with source markers, and drive the real LoadLyrics /
+        /// Publish path so the file and the state row are both produced from _lyricsRows.</summary>
+        static void CheckLyricPreview(Assembly asm)
+        {
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string load = MethodBody(engineSource, "private void LoadLyrics(string song, string localPath = \"\")");
+            string publishBody = MethodBody(engineSource, "private void Publish()");
+            if (load == null || publishBody == null
+                || !load.Contains("_lyricsRevisionTick++")
+                || !load.Contains("new List<LyricLine>(_lyricsRows)")
+                || !load.Contains("ncm_lyric_preview.txt")
+                || !load.Contains("_lyricPreviewRevision")
+                || !load.Contains("string.Equals(revision, _lyricPreviewRevision")
+                || !publishBody.Contains("preview_rev="))
+            {
+                Fail("lyric preview: LoadLyrics must tick the revision and write from a _lyricsRows snapshot, and Publish must add preview_rev=");
+                return;
+            }
+            const string writer = "ModPath(\"ncm_lyric_preview.txt\")";
+            if (!load.Contains(writer)
+                || engineSource.Split(new[] { writer }, StringSplitOptions.None).Length - 1 != 1)
+            {
+                Fail("lyric preview: ncm_lyric_preview.txt must have exactly one write site, from _lyricsRows");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            MethodInfo build = engineType.GetMethod("BuildLyricPreview",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            ParameterInfo[] buildArgs = build?.GetParameters();
+            Type typedLines = typeof(List<>).MakeGenericType(lineType);
+            if (build == null || build.ReturnType != typeof(string) || buildArgs == null || buildArgs.Length != 2
+                || buildArgs[0].ParameterType != typeof(string)
+                || !buildArgs[1].ParameterType.IsAssignableFrom(typedLines))
+            {
+                Fail("lyric preview: Engine.BuildLyricPreview(string, IEnumerable<LyricLine>) is missing");
+                return;
+            }
+
+            var lines = (System.Collections.IList)Activator.CreateInstance(typedLines);
+            Action<double, string> addLine = (at, text) =>
+            {
+                object row = Activator.CreateInstance(lineType);
+                lineType.GetField("At").SetValue(row, at);
+                lineType.GetField("Text").SetValue(row, text);
+                lines.Add(row);
+            };
+            addLine(0.0, "第一句");
+            addLine(12.345, "second line");
+            string output = build.Invoke(null, new object[] { "song-1|2|7", lines }) as string ?? "";
+            string[] rows = output.Split('\n');
+            if (rows.Length != 4 || rows[0] != "song-1|2|7" || rows[3] != ""
+                || rows[1] != "0.000\t第一句" || rows[2] != "12.345\tsecond line")
+            {
+                Fail("lyric preview: BuildLyricPreview must emit the revision then <seconds F3> TAB <text> rows: "
+                    + output.Replace("\n", "\\n"));
+                return;
+            }
+            foreach (string row in rows.Skip(1).Take(rows.Length - 2))
+            {
+                if (!Regex.IsMatch(row, @"^\d+\.\d+\t"))
+                {
+                    Fail("lyric preview: row does not match ^\\d+\\.\\d+\\t: " + row);
+                    return;
+                }
+            }
+
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo loadLyrics = engineType.GetMethod("LoadLyrics", f);
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            FieldInfo revisionField = engineType.GetField("_lyricPreviewRevision", f);
+            FieldInfo tickField = engineType.GetField("_lyricsRevisionTick", f);
+            FieldInfo rootField = engineType.GetField("Root");
+            if (loadLyrics == null || publish == null || revisionField == null || tickField == null
+                || rootField == null)
+            {
+                Fail("lyric preview: LoadLyrics/Publish/revision seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-lyricpreview-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                rootField.SetValue(engine, root);
+                // Publish reports Player.GameWatch, so give it the same probe the other
+                // state-file checks use instead of depending on a background connect.
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                engineType.GetField("_lyricsEnabled", f).SetValue(engine, true);
+                Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "song-1");
+                ((System.Collections.IList)engineType.GetField("_queueTracks", f).GetValue(engine)).Add(track);
+                engineType.GetField("_index", f).SetValue(engine, 0);
+                string lrc = Path.Combine(root, "song.lrc");
+                File.WriteAllText(lrc, "[00:00.00]第一句\n[00:12.34]second line\n", Encoding.UTF8);
+
+                loadLyrics.Invoke(engine, new object[] { "song-1", lrc });
+                string previewFile = Path.Combine(root, "ncm_lyric_preview.txt");
+                if (!File.Exists(previewFile))
+                {
+                    Fail("lyric preview: LoadLyrics did not publish ncm_lyric_preview.txt");
+                    return;
+                }
+                string preview = File.ReadAllText(previewFile);
+                string revision = revisionField.GetValue(engine) as string ?? "";
+                if ((int)tickField.GetValue(engine) != 1 || revision != "song-1|2|1"
+                    || preview.Split('\n')[0] != revision || !preview.Contains("0.000\t第一句"))
+                {
+                    Fail("lyric preview: file/revision did not follow the replaced _lyricsRows: "
+                        + preview.Replace("\n", "\\n") + " rev=" + revision);
+                    return;
+                }
+
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (!state.Contains("preview_rev=" + revision))
+                {
+                    Fail("lyric preview: ncm_state.txt does not advertise preview_rev=" + revision);
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("lyric preview format, single _lyricsRows writer, revision gate and state row are pinned");
+        }
+
+        /// <summary>1.5.3 reads playback statistics from ncm_state.txt. Pin the exact strings the
+        /// mod displays, then drive the real Record/Snapshot/Publish path with isolated dates so
+        /// the local-date/year counts, the most-recent tie-break and the 2000-row cap are proven
+        /// at runtime rather than by source markers alone.</summary>
+        static void CheckMusicStats(Assembly asm)
+        {
+            Type statsType = asm.GetType("Hd2Qd.HD2Music.MusicStats");
+            if (statsType == null)
+            {
+                Fail("music stats: Hd2Qd.HD2Music.MusicStats is missing");
+                return;
+            }
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags inf = BindingFlags.Instance | BindingFlags.Public;
+            MethodInfo summary = statsType.GetMethod("FormatSummary", sf);
+            MethodInfo top = statsType.GetMethod("FormatTop", sf);
+            MethodInfo record = statsType.GetMethod("Record", sf);
+            MethodInfo snapshot = statsType.GetMethod("Snapshot", sf);
+            FieldInfo rootOverride = statsType.GetField("RootOverride", sf);
+            if (summary == null || top == null || record == null || snapshot == null || rootOverride == null)
+            {
+                Fail("music stats: FormatSummary/FormatTop/Record/Snapshot/RootOverride seams are missing");
+                return;
+            }
+            string summaryText = summary.Invoke(null, new object[] { 2, 9, 11 }) as string;
+            string topText = top.Invoke(null, new object[] { "晴天" }) as string;
+            if (summaryText != "今日 2 · 本年 9 · 11 首" || topText != "年度常听  晴天")
+            {
+                Fail("music stats: FormatSummary(2,9,11)=\"" + (summaryText ?? "null")
+                    + "\" FormatTop(晴天)=\"" + (topText ?? "null") + "\"");
+                return;
+            }
+
+            Func<object, string, int> number = (snap, name) =>
+                (int)snap.GetType().GetField(name, inf).GetValue(snap);
+            Func<object, string, string> titleOf = (snap, name) =>
+                (string)snap.GetType().GetField(name, inf).GetValue(snap);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-musicstats-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string savedRoot = rootOverride.GetValue(null) as string;
+            DateTime now = DateTime.Now;
+            Action<string, string, DateTime> add = (id, title, at) =>
+                record.Invoke(null, new object[] { id, title, at });
+            try
+            {
+                rootOverride.SetValue(null, root);
+                add("s1", "晴天", now);
+                add("s2", "晴天", now);
+                add("s3", "晴天", now);
+                add("s4", "雨天", now);
+                add("s5", "雨天", now);
+                add("s6", "雪天", now.AddYears(-2));
+                object snap = snapshot.Invoke(null, null);
+                if (number(snap, "Today") != 5 || number(snap, "Year") != 5 || number(snap, "Total") != 6
+                    || titleOf(snap, "Top") != "晴天")
+                {
+                    Fail("music stats: snapshot = today " + number(snap, "Today") + ", year " + number(snap, "Year")
+                        + ", total " + number(snap, "Total") + ", top " + titleOf(snap, "Top")
+                        + " (expected 5/5/6/晴天)");
+                    return;
+                }
+
+                // Equal counts must break toward the title with the newer last play, not the first.
+                File.Delete(Path.Combine(root, "ncm_music_stats.json"));
+                add("t1", "甲", now.AddMinutes(-10));
+                add("t2", "甲", now.AddMinutes(-9));
+                add("t3", "乙", now.AddMinutes(-8));
+                add("t4", "乙", now.AddMinutes(-7));
+                snap = snapshot.Invoke(null, null);
+                if (titleOf(snap, "Top") != "乙")
+                {
+                    Fail("music stats: a tied most-played title must use the newer play (top=" + titleOf(snap, "Top") + ")");
+                    return;
+                }
+
+                // Seed a full file, then one more play must evict the oldest and keep exactly 2000.
+                var seeded = new List<Dictionary<string, object>>();
+                for (int i = 0; i < 2000; i++)
+                {
+                    seeded.Add(new Dictionary<string, object>
+                    {
+                        { "id", "c" + i }, { "title", "旧" + i }, { "ticks", now.AddMinutes(-3000 + i).Ticks }
+                    });
+                }
+                File.WriteAllText(Path.Combine(root, "ncm_music_stats.json"),
+                    new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(seeded), Encoding.UTF8);
+                add("new", "新", now);
+                snap = snapshot.Invoke(null, null);
+                if (number(snap, "Total") != 2000 || titleOf(snap, "Top") != "新")
+                {
+                    Fail("music stats: the file must cap at 2000 rows and keep the newest (total="
+                        + number(snap, "Total") + ", top=" + titleOf(snap, "Top") + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                rootOverride.SetValue(null, savedRoot);
+                try { Directory.Delete(root, true); } catch { }
+            }
+
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string recordHistory = MethodBody(engineSource, "void RecordHistory(Track track)");
+            string publishBody = MethodBody(engineSource, "private void Publish()");
+            if (recordHistory == null || !recordHistory.Contains("MusicStats.Record(")
+                || publishBody == null || !publishBody.Contains("music_stats=")
+                || !publishBody.Contains("music_top="))
+            {
+                Fail("music stats: RecordHistory must call MusicStats.Record and Publish must add both state rows");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo engineRoot = engineType.GetField("Root");
+            if (publish == null || engineRoot == null)
+            {
+                Fail("music stats: Engine.Publish/Root seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string stateRoot = Path.Combine(Path.GetTempPath(), "hd2qd-musicstats-state-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stateRoot);
+            savedRoot = rootOverride.GetValue(null) as string;
+            try
+            {
+                rootOverride.SetValue(null, stateRoot);
+                engineRoot.SetValue(engine, stateRoot);
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(stateRoot, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(stateRoot, "ncm_state.txt"));
+                if (!state.Contains("music_stats=") || !state.Contains("music_top="))
+                {
+                    Fail("music stats: ncm_state.txt lacks music_stats= or music_top=:\n" + state);
+                    return;
+                }
+            }
+            finally
+            {
+                rootOverride.SetValue(null, savedRoot);
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(stateRoot, true); } catch { }
+            }
+            Pass("music stats strings, local date/year counts, tie-break, 2000 cap and 1.5.3 state rows are pinned");
+        }
+
+        /// <summary>Task 5: opt-in QQ/LRCLIB lyric matching. The resolver is driven with an
+        /// injected send so QQ hit, QQ miss -&gt; LRCLIB hit and both miss are proven without a
+        /// network; source checks pin the opt-in gate, the default-off switch, bilingual labels
+        /// and the narrowed upstream-gap forbidden list.</summary>
+        static void CheckOnlineLyricFallback(Assembly asm)
+        {
+            const string rowKey = "联网补词";
+            const string switchKey = "开启联网补词（QQ 音乐 / LRCLIB）";
+            const string noteKey = "联网补词说明";
+
+            string resolverPath = SourceOf("src", "OnlineLyricFallback.cs");
+            if (!File.Exists(resolverPath))
+            {
+                Fail("online lyric: src/OnlineLyricFallback.cs is missing");
+                return;
+            }
+            string resolver = File.ReadAllText(resolverPath);
+            foreach (string marker in new[]
+            {
+                "https://u.y.qq.com/cgi-bin/musicu.fcg",
+                "https://y.qq.com/portal/player.html",
+                "g_tk=5381",
+                "format=json",
+                "music.search.SearchCgiService",
+                "DoSearchForQQMusicDesktop",
+                "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
+                "https://lrclib.net/api/get",
+                "syncedLyrics"
+            })
+            {
+                if (!resolver.Contains(marker))
+                {
+                    Fail("online lyric: resolver lacks pinned marker " + marker);
+                    return;
+                }
+            }
+            if (resolver.IndexOf("ncm_mod_settings.txt", StringComparison.OrdinalIgnoreCase) >= 0
+                || resolver.IndexOf("smtc_lookup.txt", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Fail("online lyric: the resolver must not write the mod or helper settings files");
+                return;
+            }
+
+            // LyricsFor must call Resolve behind the opt-in gate, after Netease rows are empty.
+            string client = File.ReadAllText(SourceOf("src", "NeteaseClient.cs"));
+            int forAt = client.IndexOf("public List<LyricLine> LyricsFor(string song)", StringComparison.Ordinal);
+            if (forAt < 0)
+            {
+                Fail("online lyric: NeteaseClient.LyricsFor is missing");
+                return;
+            }
+            int detailAt = client.IndexOf("SongDetailPayload(IEnumerable<string> ids)", forAt, StringComparison.Ordinal);
+            string forBody = client.Substring(forAt, (detailAt < 0 ? client.Length : detailAt) - forAt);
+            int gateAt = forBody.IndexOf("if (UiState.OnlineLyricMatch", StringComparison.Ordinal);
+            int resolveAt = forBody.IndexOf(".Resolve(", StringComparison.Ordinal);
+            if (gateAt < 0 || resolveAt < gateAt || !forBody.Contains("Count == 0") || !forBody.Contains("TrackNames("))
+            {
+                Fail("online lyric: LyricsFor must call Resolve only behind OnlineLyricMatch && empty rows, using TrackNames/SongDetailPayload metadata");
+                return;
+            }
+
+            Type uiType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            FieldInfo flag = uiType?.GetField("OnlineLyricMatch", BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance);
+            if (flag == null || flag.FieldType != typeof(bool))
+            {
+                Fail("online lyric: UiState.OnlineLyricMatch (bool) is missing");
+                return;
+            }
+            if ((bool)flag.GetValue(flag.IsStatic ? null : Activator.CreateInstance(uiType)))
+            {
+                Fail("online lyric: OnlineLyricMatch must default to false");
+                return;
+            }
+            string view = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            if (!view.Contains("Content = \"" + switchKey + "\"") || !view.Contains("_engine.SetOnlineLyricMatch("))
+            {
+                Fail("online lyric: the settings sheet switch must write through Engine.SetOnlineLyricMatch");
+                return;
+            }
+            foreach (string key in new[] { rowKey, switchKey, noteKey })
+            {
+                if (!WordsHas(key))
+                {
+                    Fail("online lyric: bilingual key is missing: " + key);
+                    return;
+                }
+            }
+
+            // The final gate keeps the helper-settings and relay guards but no longer forbids
+            // the two lyric domains: the plugin now calls them behind the visible switch.
+            string verify = File.ReadAllText(SourceOf("tests", "Verify.cs"));
+            int gateStart = verify.IndexOf("static void CheckUpstreamGapFinalGate", StringComparison.Ordinal);
+            int gateStop = gateStart < 0 ? -1 : verify.IndexOf("static void CheckManiaCouplingFinalGate", gateStart, StringComparison.Ordinal);
+            if (gateStart < 0 || gateStop < 0)
+            {
+                Fail("online lyric: cannot locate the upstream gap final gate");
+                return;
+            }
+            string gate = verify.Substring(gateStart, gateStop - gateStart);
+            if (gate.IndexOf("qq.com", StringComparison.OrdinalIgnoreCase) >= 0
+                || gate.IndexOf("lrclib.net", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Fail("online lyric: the upstream gap final gate still forbids the lyric domains");
+                return;
+            }
+            foreach (string kept in new[] { "ncm_mod_settings.txt", "smtc_lookup.txt", "HD2_TOGETHER_RELAY" })
+            {
+                if (!gate.Contains(kept))
+                {
+                    Fail("online lyric: the upstream gap final gate lost its " + kept + " guard");
+                    return;
+                }
+            }
+
+            Type lyricType = asm.GetType("Hd2Qd.HD2Music.OnlineLyricFallback");
+            MethodInfo resolve = lyricType?.GetMethod("Resolve", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (resolve == null)
+            {
+                Fail("online lyric: OnlineLyricFallback.Resolve(title, artist, album, durationSec, send) is missing");
+                return;
+            }
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            Func<object, string> textOf = row => (string)lineType.GetField("Text").GetValue(row);
+            Func<object, string> transOf = row => (string)lineType.GetField("Translation").GetValue(row);
+
+            // QQ hit: search envelope and lyric request must carry the pinned fields, and LRCLIB
+            // must never be consulted.
+            var qqSeen = new List<string>();
+            Func<string, string> qqHit = url =>
+            {
+                qqSeen.Add(url);
+                string decoded = Uri.UnescapeDataString(url);
+                if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                {
+                    if (!decoded.Contains("g_tk=5381") || !decoded.Contains("format=json")
+                        || !decoded.Contains("music.search.SearchCgiService") || !decoded.Contains("DoSearchForQQMusicDesktop"))
+                        throw new InvalidOperationException("QQ search lost a pinned field: " + decoded);
+                    return "{\"req\":{\"data\":{\"body\":{\"songlist\":[{\"songmid\":\"MOCKMID\"}]}}}}";
+                }
+                if (decoded.Contains("c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"))
+                {
+                    if (!decoded.Contains("songmid=MOCKMID")) throw new InvalidOperationException("QQ lyric lost songmid: " + decoded);
+                    return "{\"lyric\":\"[00:01.00]QQ line\\n[00:02.00]QQ second\",\"translyric\":\"[00:01.00]QQ translation\"}";
+                }
+                throw new InvalidOperationException("QQ hit must not call LRCLIB: " + url);
+            };
+            object qqRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, qqHit });
+            var qqList = new List<object>();
+            foreach (object row in (System.Collections.IEnumerable)qqRows) qqList.Add(row);
+            if (qqList.Count != 2 || textOf(qqList[0]) != "QQ line" || transOf(qqList[0]) != "QQ translation" || qqSeen.Count != 2)
+            {
+                Fail("online lyric: QQ hit fixture returned " + qqList.Count + " rows over " + qqSeen.Count + " requests");
+                return;
+            }
+
+            // QQ miss -> LRCLIB hit: metadata must reach api/get and syncedLyrics must build rows.
+            var fbSeen = new List<string>();
+            Func<string, string> fallbackHit = url =>
+            {
+                fbSeen.Add(url);
+                string decoded = Uri.UnescapeDataString(url);
+                if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                    return "{\"req\":{\"data\":{\"body\":{\"songlist\":[]}}}}";
+                if (decoded.Contains("c.y.qq.com")) throw new InvalidOperationException("QQ miss must not request a lyric");
+                if (decoded.Contains("lrclib.net/api/get"))
+                {
+                    if (!decoded.Contains("track_name=Title") || !decoded.Contains("artist_name=Artist") || !decoded.Contains("duration=123"))
+                        throw new InvalidOperationException("LRCLIB lost metadata: " + decoded);
+                    return "{\"syncedLyrics\":\"[00:03.00]LRCLIB line\"}";
+                }
+                throw new InvalidOperationException("unexpected request: " + url);
+            };
+            object fbRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, fallbackHit });
+            var fbList = new List<object>();
+            foreach (object row in (System.Collections.IEnumerable)fbRows) fbList.Add(row);
+            if (fbList.Count != 1 || textOf(fbList[0]) != "LRCLIB line" || fbSeen.Count != 2)
+            {
+                Fail("online lyric: QQ-miss/LRCLIB-hit fixture returned " + fbList.Count + " rows over " + fbSeen.Count + " requests");
+                return;
+            }
+
+            // Both miss, and a throwing transport, must yield an empty list rather than an exception.
+            Func<string, string> miss = url => "{}";
+            Func<string, string> broken = url => { throw new InvalidOperationException("offline"); };
+            object missRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, miss });
+            object brokenRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, broken });
+            if (((System.Collections.ICollection)missRows).Count != 0 || ((System.Collections.ICollection)brokenRows).Count != 0)
+            {
+                Fail("online lyric: a miss or a failed request must produce an empty lyric list");
+                return;
+            }
+            Pass("online lyric: opt-in gate, default-off switch, bilingual key, narrowed guard and three Resolve fixtures pass");
+        }
+
+        /// <summary>The opt-in is a user choice: only an explicit Engine.SetOnlineLyricMatch must
+        /// write ncm_online_lyric_pick.txt, a fresh Engine restores it, and no file means OFF.</summary>
+        static void CheckOnlineLyricMatchPersists(Assembly asm)
+        {
+            const string pick = "ncm_online_lyric_pick.txt";
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            MethodInfo setter = engineType.GetMethod("SetOnlineLyricMatch", new[] { typeof(bool) });
+            FieldInfo flag = stateType.GetField("OnlineLyricMatch", BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            MethodInfo start = engineType.GetMethod("Start", Type.EmptyTypes);
+            FieldInfo rootField = engineType.GetField("Root");
+            if (setter == null || flag == null || !flag.IsStatic || flag.FieldType != typeof(bool)
+                || snapshot == null || start == null || rootField == null)
+            {
+                Fail("online lyric: Engine.SetOnlineLyricMatch(bool) and a static bool UiState.OnlineLyricMatch are required for persistence");
+                return;
+            }
+            bool saved = (bool)flag.GetValue(null);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-onlinepick-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = null;
+            object second = null;
+            try
+            {
+                // No pick file: startup leaves the opt-in OFF and must not manufacture a choice.
+                flag.SetValue(null, false);
+                engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                start.Invoke(engine, null);
+                snapshot.Invoke(engine, null);
+                if ((bool)flag.GetValue(null))
+                {
+                    Fail("online lyric: OnlineLyricMatch must default to OFF when no pick file exists");
+                    return;
+                }
+                if (File.Exists(Path.Combine(root, pick)))
+                {
+                    Fail("online lyric: startup wrote a pick file without an explicit user choice");
+                    return;
+                }
+                // Explicit UI toggle is the only writer of the pick file.
+                setter.Invoke(engine, new object[] { true });
+                string written = File.Exists(Path.Combine(root, pick)) ? File.ReadAllText(Path.Combine(root, pick)).Trim() : "";
+                if (written != "1" || !(bool)flag.GetValue(null))
+                {
+                    Fail("online lyric: an explicit toggle must write " + pick + "=1 and enable the opt-in");
+                    return;
+                }
+                // A programmatic change to the flag (sync or external writer) must not be saved.
+                flag.SetValue(null, false);
+                snapshot.Invoke(engine, null);
+                if (File.ReadAllText(Path.Combine(root, pick)).Trim() != "1")
+                {
+                    Fail("online lyric: a programmatic flag change overwrote the persisted user pick");
+                    return;
+                }
+                // A fresh Engine restores the choice from the pick file, regardless of the static.
+                ((IDisposable)engine).Dispose();
+                engine = null;
+                flag.SetValue(null, false);
+                second = engineOf(asm);
+                rootField.SetValue(second, root);
+                start.Invoke(second, null);
+                snapshot.Invoke(second, null);
+                if (!(bool)flag.GetValue(null))
+                {
+                    Fail("online lyric: a fresh Engine did not read the persisted opt-in back as ON");
+                    return;
+                }
+                Pass("online lyric: default-OFF, explicit toggle persists, and a fresh Engine reads the pick back as ON");
+            }
+            finally
+            {
+                try { if (engine != null) ((IDisposable)engine).Dispose(); } catch { }
+                try { if (second != null) ((IDisposable)second).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+                flag.SetValue(null, saved);
+            }
         }
 
         static bool Same(string left, string right) =>
