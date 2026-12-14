@@ -21166,6 +21166,49 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("play ticket: TryReadPlayRequest did not split the ticket from its command");
                 return;
             }
+
+            // Source order alone cannot catch a semantic slip in the case 'p' strip
+            // (EndsWith -> StartsWith, a wrong substring length, or looking up value
+            // instead of listId). Drive the real Command path for both spellings and
+            // require them to resolve the very same list from _lists. Reset to a
+            // sentinel before each call so a form that matches nothing is detected.
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            FieldInfo listsField = engineType.GetField("_lists", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo currentIdField = engineType.GetField("_currentListId", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (command == null || listsField == null || currentIdField == null)
+            {
+                Fail("play ticket: Engine.Command/_lists/_currentListId seams are missing");
+                return;
+            }
+            object probe = Activator.CreateInstance(engineType,
+                Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
+            try
+            {
+                object list = Activator.CreateInstance(playlistType);
+                playlistType.GetField("Id").SetValue(list, "153-target");
+                playlistType.GetField("Name").SetValue(list, "TARGET");
+                ((System.Collections.IList)listsField.GetValue(probe)).Add(list);
+
+                currentIdField.SetValue(probe, "SENTINEL");
+                command.Invoke(probe, new object[] { "playlist 153-target", 0.0 });
+                string bareId = (string)currentIdField.GetValue(probe);
+
+                currentIdField.SetValue(probe, "SENTINEL");
+                command.Invoke(probe, new object[] { "playlist 153-target play", 0.0 });
+                string actionId = (string)currentIdField.GetValue(probe);
+
+                if (bareId != "153-target" || actionId != "153-target")
+                {
+                    Fail("play ticket: playlist <id> and playlist <id> play must resolve to the same list (bare="
+                        + bareId + ", play=" + actionId + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)probe).Dispose(); } catch { }
+            }
             Pass("play ticket parser, state rows and legacy-compatible playlist play are pinned");
         }
 
