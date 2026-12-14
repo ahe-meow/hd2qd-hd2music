@@ -20450,18 +20450,18 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.7.0"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.7.0</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.7.0"))
+            if (version == null || version.ToString(3) != "2.8.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.0"))
             {
-                Fail("upstream gap final gate: release version is not 2.7.0 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.8.0 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.7.0 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.0 are in place");
         }
 
         /// <summary>Final gate for the mania 1.5.0 coupling-fix branch. Pins the six production
-        /// seams delivered by Tasks 1-7, the 2.7.0 release bump and the research-doc verdicts
+        /// seams delivered by Tasks 1-7, the 2.8.0 release bump and the research-doc verdicts
         /// (fixed gaps closed, intentional divergences and unverified items untouched). Reads
         /// sources and the loaded assembly; writes nothing.</summary>
         static void CheckManiaCouplingFinalGate(Assembly asm)
@@ -20487,11 +20487,11 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.7.0"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.7.0</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.7.0"))
+            if (version == null || version.ToString(3) != "2.8.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.0"))
             {
-                Fail("mania coupling final gate: release version is not 2.7.0 in the assembly, project file and status bar");
+                Fail("mania coupling final gate: release version is not 2.8.0 in the assembly, project file and status bar");
                 return;
             }
 
@@ -20545,7 +20545,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
 
-            Pass("mania coupling final gate: six seams, version 2.7.0 and research verdicts are in place");
+            Pass("mania coupling final gate: six seams, version 2.8.0 and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
