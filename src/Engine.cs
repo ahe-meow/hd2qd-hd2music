@@ -8628,6 +8628,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			|| line.StartsWith("lyric_pos=", StringComparison.Ordinal)
 			|| line.StartsWith("lyric_index=", StringComparison.Ordinal)
 			|| line.StartsWith("lyric_at=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_until=", StringComparison.Ordinal)
 			|| line.StartsWith("lyric_total=", StringComparison.Ordinal)
 			|| line.StartsWith("lyric_prefix=", StringComparison.Ordinal)
 			|| line.StartsWith("lyric_marks=", StringComparison.Ordinal)

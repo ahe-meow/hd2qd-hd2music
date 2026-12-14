@@ -17176,6 +17176,22 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("mania now-playing: Snapshot still reports the queue track");
                     return;
                 }
+                // Seed a queue song that is "playing" with timed lyrics so Publish would emit
+                // lyric_at=/lyric_until= for the queue track; the chart override must drop both.
+                Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+                engineType.GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, "playing");
+                engineType.GetField("_lyricsEnabled", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, true);
+                var lyricRows = (System.Collections.IList)engineType
+                    .GetField("_lyricsRows", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                object firstLine = Activator.CreateInstance(lineType);
+                lineType.GetField("At").SetValue(firstLine, 0.0);
+                lineType.GetField("Text").SetValue(firstLine, "第一句");
+                object secondLine = Activator.CreateInstance(lineType);
+                lineType.GetField("At").SetValue(secondLine, 12.345);
+                lineType.GetField("Text").SetValue(secondLine, "second line");
+                lyricRows.Clear();
+                lyricRows.Add(firstLine);
+                lyricRows.Add(secondLine);
                 publish.Invoke(engine, null);
                 string body = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
                 if (!body.Contains("title=Bad Apple!!") || !body.Contains("artist=nomico")
@@ -17187,6 +17203,12 @@ namespace Hd2Qd.HD2Music.Verify
                 if (body.Split('\n').Any(l => l.StartsWith("lyric=")))
                 {
                     Fail("mania now-playing: queue lyrics were not cleared for chart audio");
+                    return;
+                }
+                if (body.Split('\n').Any(l => l.StartsWith("lyric_at=", StringComparison.Ordinal)
+                    || l.StartsWith("lyric_until=", StringComparison.Ordinal)))
+                {
+                    Fail("mania now-playing: queue lyric_at/lyric_until were not cleared for chart audio:\n" + body);
                     return;
                 }
             }
@@ -21693,6 +21715,7 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!state.Contains("lyric_until=12.345\n"))
                 {
                     Fail("lyric until: ncm_state.txt must publish the next line time as lyric_until (first line ends at 12.345):\n" + state);
+                    return;
                 }
                 else
                 {
