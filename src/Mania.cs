@@ -73,6 +73,13 @@ public sealed class ManiaSession
 	public bool Automatic;
 	public double Until;
 	public object Token;
+	/// <summary>Queue playback displaced by this chart run. Engine saves these the moment the
+	/// chart takes over StreamPlayer and replays them when the run ends, so leaving a chart does
+	/// not leave its audio running under the queue's title (or a silent queue row on screen).</summary>
+	public string QueueMedia = "";
+	public object QueueToken;
+	public double QueuePosition;
+	public string QueueState = "";
 }
 
 /// <summary>One Sayobot beatmapset as the 1.3.9 F7 online page draws it: sid, title, artist,
@@ -1140,6 +1147,11 @@ public sealed class ManiaCatalog
 		Session.CoverUrl = "";
 		Session.Token = null;
 		Session.Position = -3001;
+		// The run is over: do not keep a saved queue slot that a second leave could replay.
+		Session.QueueMedia = "";
+		Session.QueueToken = null;
+		Session.QueuePosition = 0;
+		Session.QueueState = "";
 		RunPhase = "";
 		try { File.Delete(Path.Combine(RootPath, "ncm_mania_run.txt")); } catch { }
 		try

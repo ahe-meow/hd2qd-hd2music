@@ -3495,6 +3495,99 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>The chart takes over StreamPlayer on ready. Save the queue slot it displaces
+	/// (media, token, position, state) so EndManiaRun can put it back instead of leaving a
+	/// silent queue row on screen with the queue's title.</summary>
+	private void CaptureQueueForMania()
+	{
+		if (_mania == null || Player == null)
+		{
+			return;
+		}
+		string url = Player.Url ?? "";
+		object current = Player.PlaybackGame;
+		if (string.IsNullOrEmpty(url) || current == null)
+		{
+			// Replay straight from the results screen has no queue audio in the player (the
+			// chart's Result closed it). Keep the slot saved by the first run of this chain.
+			return;
+		}
+		ManiaSession session = _mania.Session;
+		session.QueueMedia = url;
+		session.QueueToken = current;
+		session.QueuePosition = Math.Max(0.0, Player.Status.Pos);
+		lock (_lock)
+		{
+			session.QueueState = _state;
+		}
+	}
+
+	/// <summary>The single teardown for a chart run: stop the chart audio that owns StreamPlayer,
+	/// clear the run frame, then resume the saved queue slot. Done/error stay visible to the mod
+	/// until it sends leave; the keep deadline covers a mod that never sends it at all.</summary>
+	private void EndManiaRun(bool restoreQueue)
+	{
+		if (_mania == null)
+		{
+			return;
+		}
+		ManiaSession session = _mania.Session;
+		string media = session.QueueMedia;
+		object token = session.QueueToken;
+		double position = session.QueuePosition;
+		string state = session.QueueState;
+		try
+		{
+			if (Player != null)
+			{
+				Player.Stop();
+			}
+		}
+		catch
+		{
+		}
+		_mania.Leave();
+		bool restored = false;
+		if (restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null
+			&& token == Player.GameWatch.Token)
+		{
+			try
+			{
+				double duration = 0.0;
+				if (_index >= 0 && _index < _queueTracks.Count)
+				{
+					duration = _queueTracks[_index].Duration;
+				}
+				ApplyAudioDevice();
+				if (Player.Start(media, token, position, state == "paused", duration))
+				{
+					lock (_lock)
+					{
+						_state = string.IsNullOrEmpty(state) ? "playing" : state;
+						_notice = "";
+						_resumePosition = null;
+					}
+					restored = true;
+				}
+			}
+			catch
+			{
+			}
+		}
+		if (!restored)
+		{
+			// The chart audio has been stopped but no queue audio replaced it. Step() only resyncs
+			// _state while Player.Active, so leaving "playing" here would show a silent queue row
+			// with a playing badge. Park the transport and tell the user to start it again.
+			lock (_lock)
+			{
+				_state = "paused";
+				_notice = "谱面已结束，队列已暂停，点播放继续";
+				_resumePosition = null;
+			}
+		}
+	}
+
 	/// <summary>The mod sends its next-frame intent through ncm_cmd_*; keep is a deadline
 	/// refresh, not a phase change, and leave tears the session down. Never publish a second
 	/// copy of the run state: ManiaCatalog.Session is the only writer.</summary>
@@ -3626,6 +3719,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		case "ready":
 			if (_mania.Session.Phase == "ready")
 			{
+				// Save the queue slot before the chart audio below replaces it; without this the
+				// run ends with a silent queue row wearing the queue's title.
+				CaptureQueueForMania();
 				string media = _mania.Session.Media;
 				double duration = _mania.Session.End / 1000.0;
 				object token = _mania.Session.Token;
@@ -3666,7 +3762,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_mania.Touch(Now() + 5.0);
 			break;
 		case "leave":
-			_mania.Leave();
+			EndManiaRun(true);
 			_mania.Notice = "已离开谱面";
 			break;
 		}
@@ -3687,6 +3783,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			int? result = Player.Result();
 			if (result.HasValue)
 			{
+				// done/error are terminal phases the mod uses to show results or replay. Keep the
+				// run frame until its leave command; EndManiaRun then stops the chart and restores
+				// the queue. A mod that never sends leave is caught by the keep deadline below.
 				int ended = (int)Math.Round(Player.EndedPosition * 1000.0) - 3000;
 				if (result.Value != 0)
 				{
@@ -3706,7 +3805,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		if (_mania.Session.Until > 0 && Now() > _mania.Session.Until)
 		{
-			_mania.Leave();
+			// A mod that stopped sending keep (game closed, results abandoned) never sends
+			// leave, so the plugin owns teardown here as well.
+			EndManiaRun(true);
 			_mania.Notice = "已离开谱面";
 		}
 	}

@@ -437,6 +437,18 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Mania play chain check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaLifecycleRestoresQueue(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania lifecycle restore check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaTeardownParksWhenRestoreFails(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania teardown park check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckManiaPcUi(asm); }
             catch (Exception e)
             {
@@ -7962,6 +7974,221 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
             Pass("Mania 1.3.9 chain: 8-field rows, note pages, space-separated run, ready/playing/keep/replay/leave");
+        }
+
+        /// <summary>Task 1: an abandoned or completed chart must not leave its audio running while
+        /// the queue's title is on screen. EndManiaRun stops the chart player, clears the run frame
+        /// and resumes the queue media that was saved when the chart took over the player.</summary>
+        static void CheckManiaLifecycleRestoresQueue(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo end = engineType.GetMethod("EndManiaRun", nf);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            MethodInfo publish = engineType.GetMethod("Publish", nf);
+            if (end == null || snapshot == null || publish == null || sessionType == null || trackType == null
+                || sessionType.GetField("QueueMedia") == null || sessionType.GetField("QueueToken") == null
+                || sessionType.GetField("QueuePosition") == null || sessionType.GetField("QueueState") == null)
+            {
+                Fail("mania lifecycle: EndManiaRun or saved-queue session seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-lifecycle-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object player = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                object mania = engineType.GetField("_mania", nf).GetValue(engine);
+                mania.GetType().GetMethod("SetRunRoot").Invoke(mania, new object[] { root });
+                object gameWatch = player.GetType().GetField("GameWatch").GetValue(player);
+                object token = gameWatch.GetType().GetProperty("Token").GetValue(gameWatch);
+
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "queue-1", "Title", "队列歌曲", "Artist", "队列歌手",
+                        "CoverUrl", "http://example.invalid/queue.jpg", "Duration", 180.0));
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+                engineType.GetField("_state", nf).SetValue(engine, "playing");
+
+                object session = mania.GetType().GetField("Session").GetValue(mania);
+                const string chartTitle = "谱面歌曲";
+                const string queueMedia = "http://127.0.0.1:1/queue-stream.mp3";
+                sessionType.GetField("Phase").SetValue(session, "playing");
+                sessionType.GetField("Title").SetValue(session, chartTitle);
+                sessionType.GetField("Artist").SetValue(session, "谱面歌手");
+                sessionType.GetField("QueueMedia").SetValue(session, queueMedia);
+                sessionType.GetField("QueueToken").SetValue(session, token);
+                sessionType.GetField("QueuePosition").SetValue(session, 42.5);
+                sessionType.GetField("QueueState").SetValue(session, "playing");
+
+                // chart audio owns the player before teardown: Stop must clear this, Start must replace it
+                player.GetType().GetField("Url").SetValue(player, "http://127.0.0.1:1/chart.mp3");
+                player.GetType().GetField("Active").SetValue(player, true);
+                object status = player.GetType().GetField("Status").GetValue(player);
+                status.GetType().GetField("Pos").SetValue(status, 1.0);
+
+                mania.GetType().GetMethod("PublishRun").Invoke(mania, null);
+                if (!File.Exists(Path.Combine(root, "ncm_mania_run.txt")))
+                {
+                    Fail("mania lifecycle: run frame fixture was not written");
+                    return;
+                }
+                publish.Invoke(engine, null);
+                if (!File.ReadAllText(Path.Combine(root, "ncm_state.txt")).Contains("title=" + chartTitle))
+                {
+                    Fail("mania lifecycle: ncm_state.txt fixture did not carry chart metadata");
+                    return;
+                }
+
+                end.Invoke(engine, new object[] { true });
+
+                if (!string.IsNullOrEmpty((string)sessionType.GetField("Phase").GetValue(session)))
+                {
+                    Fail("mania lifecycle: EndManiaRun did not clear the chart phase");
+                    return;
+                }
+                if (File.Exists(Path.Combine(root, "ncm_mania_run.txt")))
+                {
+                    Fail("mania lifecycle: EndManiaRun left ncm_mania_run.txt behind");
+                    return;
+                }
+                string restarted = (string)player.GetType().GetField("Url").GetValue(player);
+                object restartedStatus = player.GetType().GetField("Status").GetValue(player);
+                double restartedPos = (double)restartedStatus.GetType().GetField("Pos").GetValue(restartedStatus);
+                if (!Same(restarted, queueMedia) || Math.Abs(restartedPos - 42.5) > 0.001)
+                {
+                    Fail("mania lifecycle: queue media was not restarted at its saved position: url=" + restarted + " pos=" + restartedPos);
+                    return;
+                }
+                object state = snapshot.Invoke(engine, null);
+                string title = (string)state.GetType().GetField("Title").GetValue(state);
+                if (title != "队列歌曲")
+                {
+                    Fail("mania lifecycle: Snapshot still reports the chart instead of the queue track: " + title);
+                    return;
+                }
+                publish.Invoke(engine, null);
+                string body = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (body.Contains(chartTitle) || !body.Contains("title=队列歌曲"))
+                {
+                    Fail("mania lifecycle: ncm_state.txt still reports the chart: " + body);
+                    return;
+                }
+                if (!Same((string)engineType.GetField("_state", nf).GetValue(engine), "playing"))
+                {
+                    Fail("mania lifecycle: player state was not restored from the saved queue state");
+                    return;
+                }
+            }
+            finally
+            {
+                if (player != null)
+                {
+                    try { player.GetType().GetMethod("Stop").Invoke(player, null); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania lifecycle: EndManiaRun stops chart audio, clears the run and restores queue playback");
+        }
+
+        /// <summary>Fix for the code-review finding: when no queue slot was captured, or the saved
+        /// URL could not be restarted, EndManiaRun stops the chart player but leaves _state as
+        /// "playing". Step() only resyncs _state while Player.Active, so the queue row keeps a
+        /// playing badge over silence. Teardown must park the transport and say the queue is
+        /// paused in both languages.</summary>
+        static void CheckManiaTeardownParksWhenRestoreFails(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo end = engineType.GetMethod("EndManiaRun", nf);
+            MethodInfo wordsGet = asm.GetType("Hd2Qd.HD2Music.Words", true)
+                .GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo noticeField = engineType.GetField("_notice", nf);
+            if (end == null || wordsGet == null || stateField == null || noticeField == null
+                || sessionType == null || trackType == null)
+            {
+                Fail("mania teardown park: engine / Words / session seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-park-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object player = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                object mania = engineType.GetField("_mania", nf).GetValue(engine);
+                mania.GetType().GetMethod("SetRunRoot").Invoke(mania, new object[] { root });
+                object session = mania.GetType().GetField("Session").GetValue(mania);
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "queue-1", "Title", "队列歌曲", "Artist", "队列歌手",
+                        "CoverUrl", "http://example.invalid/queue.jpg", "Duration", 180.0));
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+
+                // Both ways a restore can fail: no slot was captured, and a saved slot whose
+                // token no longer matches Player.GameWatch (Start cannot bring the queue back).
+                foreach (string kind in new[] { "no-slot", "stale-token" })
+                {
+                    stateField.SetValue(engine, "playing");
+                    noticeField.SetValue(engine, "");
+                    sessionType.GetField("Phase").SetValue(session, "playing");
+                    sessionType.GetField("Title").SetValue(session, "谱面歌曲");
+                    sessionType.GetField("QueuePosition").SetValue(session, 12.0);
+                    sessionType.GetField("QueueState").SetValue(session, "playing");
+                    sessionType.GetField("QueueMedia").SetValue(session,
+                        kind == "no-slot" ? "" : "http://127.0.0.1:1/queue-stream.mp3");
+                    sessionType.GetField("QueueToken").SetValue(session,
+                        kind == "no-slot" ? null : new object());
+                    player.GetType().GetField("Url").SetValue(player, "http://127.0.0.1:1/chart.mp3");
+                    player.GetType().GetField("Active").SetValue(player, true);
+                    object status = player.GetType().GetField("Status").GetValue(player);
+                    status.GetType().GetField("Pos").SetValue(status, 1.0);
+
+                    end.Invoke(engine, new object[] { true });
+
+                    string state = (string)stateField.GetValue(engine);
+                    if (state == "playing" || state == "loading" || state == "buffering")
+                    {
+                        Fail("mania teardown park (" + kind + "): _state left as " + state + " over a silent queue");
+                        return;
+                    }
+                    string notice = (string)noticeField.GetValue(engine);
+                    if (string.IsNullOrEmpty(notice))
+                    {
+                        Fail("mania teardown park (" + kind + "): no notice explains the paused queue");
+                        return;
+                    }
+                    string zh = (string)wordsGet.Invoke(null, new object[] { "zh-CN", notice });
+                    string en = (string)wordsGet.Invoke(null, new object[] { "en", notice });
+                    if (string.IsNullOrEmpty(en) || en == notice || en == zh
+                        || !(zh.Contains("暂停") || zh.Contains("空闲"))
+                        || !(en.ToLowerInvariant().Contains("paused") || en.ToLowerInvariant().Contains("idle")))
+                    {
+                        Fail("mania teardown park (" + kind + "): notice \"" + notice
+                            + "\" is not a bilingual paused/idle queue message: zh=\"" + zh + "\" en=\"" + en + "\"");
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                if (player != null)
+                {
+                    try { player.GetType().GetMethod("Stop").Invoke(player, null); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania teardown parks state and shows a bilingual paused notice when the queue cannot be restored");
         }
 
         /// <summary>Task 1 PC window: the catalog already offers search/more/download/art, but the
