@@ -9121,8 +9121,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list8.Add("preview_rev=" + Util.Clean(previewRevision));
 		}
 		MusicSnapshot stats = MusicStats.Snapshot();
-		list8.Add("music_stats=" + MusicStats.FormatSummary(stats.Today, stats.Year, stats.Total));
-		list8.Add("music_top=" + MusicStats.FormatTop(stats.Top));
+		if (stats.Total > 0)
+		{
+			// The 1.5.3 mod renders the "年度常听" label and gates its F7 stats block on these
+			// rows, so omit them entirely until there is at least one play.
+			list8.Add("music_stats=" + MusicStats.FormatSummary(stats.Today, stats.Year, stats.Total));
+			string top = MusicStats.FormatTop(stats.Top);
+			if (!string.IsNullOrEmpty(top))
+			{
+				list8.Add("music_top=" + top);
+			}
+		}
 		OverrideManiaStateRows(list8);
 		AppendRoomRows(list8, index2 + 1);
 		try

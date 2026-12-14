@@ -21723,10 +21723,12 @@ namespace Hd2Qd.HD2Music.Verify
             }
             string summaryText = summary.Invoke(null, new object[] { 2, 9, 11 }) as string;
             string topText = top.Invoke(null, new object[] { "晴天" }) as string;
-            if (summaryText != "今日 2 · 本年 9 · 11 首" || topText != "年度常听  晴天")
+            string topEmpty = top.Invoke(null, new object[] { "" }) as string;
+            if (summaryText != "今日 2 · 本年 9 · 11 首" || topText != "晴天" || topEmpty != "")
             {
                 Fail("music stats: FormatSummary(2,9,11)=\"" + (summaryText ?? "null")
-                    + "\" FormatTop(晴天)=\"" + (topText ?? "null") + "\"");
+                    + "\" FormatTop(晴天)=\"" + (topText ?? "null")
+                    + "\" FormatTop()=\"" + (topEmpty ?? "null") + "\"");
                 return;
             }
 
@@ -21772,7 +21774,7 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
 
-                // FormatTop prints "年度常听": a prior-year heavy hitter must not outrank a
+                // The top is this year's winner: a prior-year heavy hitter must not outrank a
                 // current-year winner, even though Today/Year/Total still count every row.
                 File.Delete(Path.Combine(root, "ncm_music_stats.json"));
                 for (int i = 0; i < 12; i++)
@@ -21850,9 +21852,17 @@ namespace Hd2Qd.HD2Music.Verify
                 engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
                 publish.Invoke(engine, null);
                 string state = File.ReadAllText(Path.Combine(stateRoot, "ncm_state.txt"));
-                if (!state.Contains("music_stats=") || !state.Contains("music_top="))
+                if (state.Contains("music_stats=") || state.Contains("music_top="))
                 {
-                    Fail("music stats: ncm_state.txt lacks music_stats= or music_top=:\n" + state);
+                    Fail("music stats: zero plays must omit music_stats= and music_top=:\n" + state);
+                    return;
+                }
+                record.Invoke(null, new object[] { "p1", "晴天", DateTime.Now });
+                publish.Invoke(engine, null);
+                state = File.ReadAllText(Path.Combine(stateRoot, "ncm_state.txt"));
+                if (!state.Contains("music_stats=") || !state.Contains("music_top=晴天\n"))
+                {
+                    Fail("music stats: ncm_state.txt must carry music_stats= and a bare music_top=晴天:\n" + state);
                     return;
                 }
             }
