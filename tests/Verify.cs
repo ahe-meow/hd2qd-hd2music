@@ -1234,8 +1234,12 @@ namespace Hd2Qd.HD2Music.Verify
                 byte[] key = payload.GetField("Unlock")?.GetValue(row) as byte[];
                 if (key != null)
                 {
+                    bool rust2 = (bool)payload.GetField("Rust2").GetValue(row);
                     string after = (string)payload.GetField("UnlockedDigest").GetValue(row);
-                    if (key.Length != 32 || !Regex.IsMatch(after ?? "", "^[0-9a-f]{64}$"))
+                    // 1.5.x delivers the unlock inside a signed receipt instead of overwriting
+                    // data.dat's header, so it has no unlocked-header digest. Check153Handshake
+                    // pins that key against the helper manifest's unlock_digest instead.
+                    if (key.Length != 32 || (!rust2 && !Regex.IsMatch(after ?? "", "^[0-9a-f]{64}$")))
                     {
                         Fail("DataHub unlock header is malformed: " + session);
                         return;
@@ -21147,12 +21151,13 @@ namespace Hd2Qd.HD2Music.Verify
             const string v153Session = "Session = \"f3e2d492cac28f23\"";
             const string v150Key = "acd6a048fe56b55d777751a60f0d43cb3272d0415398b5b4fd6828da5e13a1f3";
             const string v153Key = "43573ae5afa5a0b8e0793050663ed8c59e2b87733b678fc9703f62111abecaa9";
-            // Exact protocol constants for the 1.5.3 build. The stream digest is pinned in the
-            // Known row itself; the unlock header is deliberately user-imported and never embedded
-            // in product source, so its digest can only be pinned here in Verify. Keeping both as
-            // literals means a swap or typo cannot hide behind the shape-only 64-hex check.
+            // Exact protocol constants for the 1.5.3 build. The stream digest and the recovered
+            // 32-byte unlock key are pinned in the Known row itself; Verify pins their exact values
+            // here so a swap or typo cannot hide behind a shape-only 64-hex check. sha256(unlock)
+            // must equal the helper manifest's unlock_digest, independent of the stream digest.
             const string v153StreamDigest = "e580647aa1b287f031b8eacc5b5367e70cb6686673ac7510f66677304572e9e9";
             const string v153UnlockDigest = "41262a5c6472a33a2d2d260ee4c43f6dbf724c822a0e6423c926aff1666d122d";
+            const string v153UnlockHex = "f7d009af8d99ddf6aab330973f4506715fda52e9cbbd0d7251470179e162c5a9";
             string hub = File.ReadAllText(SourceOf("src", "DataHub.cs"));
             string receipt = File.ReadAllText(SourceOf("src", "Rust2Receipt.cs"));
 
@@ -21183,19 +21188,21 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("the 1.5.3 row must pin the exact stream digest " + v153StreamDigest);
                 return;
             }
-            // The unlock header stays user-imported and is never embedded in product source, so
-            // its digest can only be pinned here. Keep it an exact literal and distinct from the
-            // stream digest so a swap or typo cannot pass as a shape-only check.
+            // 1.5.3 embeds the recovered unlock in its Known row so a shell that never imported a
+            // release ZIP still gets a receipt. Keep both literals exact and distinct so a swap or
+            // typo cannot pass as a shape-only check. The exact bytes are checked at runtime below.
             if (!Regex.IsMatch(v153UnlockDigest, "^[0-9a-f]{64}$")
-                || Same(v153UnlockDigest, v153StreamDigest))
+                || Same(v153UnlockDigest, v153StreamDigest)
+                || !Regex.IsMatch(v153UnlockHex, "^[0-9a-f]{64}$")
+                || !row153.Contains("Unlock = new byte[]"))
             {
-                Fail("1.5.3 handshake: unlock_digest must be a distinct 64-hex SHA-256 pin");
-                return;
+                Fail("1.5.3 handshake: the Known row must embed the built-in 32-byte unlock and pin its digest");
             }
             string row150 = rowOf(v150Session);
-            if (!row150.Contains("Size = 348069L") || row150.Contains("Extended = true"))
+            if (!row150.Contains("Size = 348069L") || row150.Contains("Extended = true")
+                || row150.Contains("Unlock = new byte[]"))
             {
-                Fail("the 1.5.0 row must keep its 348069 pin and stay unextended");
+                Fail("the 1.5.0 row must keep its 348069 pin, stay unextended and rely on the imported store");
                 return;
             }
             foreach (string key in new[] { v150Key, v153Key })
@@ -21239,13 +21246,75 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("the 1.5.3 session prefix must select the extended row while 1.5.0 stays unextended");
                     return;
                 }
+
+                // The built-in unlock is the whole fix for a shell whose unlocks.json has no 1.5.3
+                // row: check the exact bytes AND that they hash to the manifest's unlock_digest.
+                Func<byte[], string> hexOf = bytes => BitConverter.ToString(bytes).Replace("-", "");
+                Func<byte[], string> shaOf = bytes => hexOf(
+                    System.Security.Cryptography.SHA256.Create().ComputeHash(bytes));
+                FieldInfo unlockField = payload.GetField("Unlock");
+                FieldInfo digestField = payload.GetField("Digest");
+                byte[] unlock153 = (byte[])unlockField.GetValue(selected153);
+                bool unlockPinned = unlock153 != null && unlock153.Length == 32
+                    && Same(hexOf(unlock153), v153UnlockHex)
+                    && Same(shaOf(unlock153), v153UnlockDigest);
+                if (!unlockPinned)
+                {
+                    Fail("the 1.5.3 row must carry the exact 32-byte unlock whose SHA-256 is " + v153UnlockDigest);
+                }
+                // A built-in unlock must actually answer a 1.5.3 shell: no "unknown version" note,
+                // a resolved version and a delivered extended receipt, with an empty import store.
+                // Only the stream digest is swapped (as in CheckRust2Handshake) so a fabricated body
+                // can stand in for the real 354386-byte stream without touching the unlock.
+                string savedDigest = (string)digestField.GetValue(selected153);
+                string legacyRoot = Path.Combine(temp, "legacy");
+                string rustRoot = Path.Combine(temp, "rust");
+                string modRoot = Path.Combine(temp, "mod");
+                Directory.CreateDirectory(legacyRoot);
+                Directory.CreateDirectory(rustRoot);
+                Directory.CreateDirectory(modRoot);
+                try
+                {
+                    byte[] stream = new byte[354386];
+                    for (int i = 0; i < stream.Length; i++)
+                    {
+                        stream[i] = (byte)(i * 29 + 7);
+                    }
+                    digestField.SetValue(selected153, shaOf(stream).ToLowerInvariant());
+                    File.WriteAllBytes(Path.Combine(legacyRoot, "hd2_music_stream.bin"), stream);
+                    File.WriteAllText(Path.Combine(rustRoot, "hd2_music_start.dat"),
+                        "f3e2d492cac28f23693bd91d:1765600000:0x55aa\n", Encoding.ASCII);
+                    object probe = ctor.Invoke(new object[]
+                    {
+                        legacyRoot, rustRoot, modRoot, (Func<int>)(() => 0), (Action<string>)(s => { })
+                    });
+                    MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+                    hubType.GetField("_nextScan", BindingFlags.NonPublic | BindingFlags.Instance)
+                        .SetValue(probe, DateTime.MinValue);
+                    tick.Invoke(probe, null);
+                    string note = (string)hubType.GetProperty("Note").GetValue(probe);
+                    string visible = (string)hubType.GetProperty("ModVersion").GetValue(probe);
+                    if (note == "未知版本，需要导入发布 ZIP" || visible != "1.5.3"
+                        || !(bool)hubType.GetProperty("Handshaked").GetValue(probe)
+                        || !File.Exists(Path.Combine(rustRoot, "hd2_music_ready.dat"))
+                        || !File.Exists(Path.Combine(rustRoot, "hd2_music_data.dat")))
+                    {
+                        Fail("a 1.5.3 row with its built-in unlock must deliver without an import: note="
+                            + note + " version=" + visible);
+                        return;
+                    }
+                }
+                finally
+                {
+                    digestField.SetValue(selected153, savedDigest);
+                }
             }
             finally
             {
                 imported.SetValue(null, savedImported);
                 try { Directory.Delete(temp, true); } catch { }
             }
-            Pass("1.5.3 handshake row, both channel keys and prefix-routed extended receipt are pinned");
+            Pass("1.5.3 handshake row pins its exact built-in unlock, both channel keys and delivery without an import");
         }
 
         static void CheckPlayTicket(Assembly asm)

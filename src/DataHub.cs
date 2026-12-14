@@ -173,6 +173,15 @@ sealed partial class DataHub
 			Version = "1.5.3",
 			Size = 354386L,
 			Digest = "e580647aa1b287f031b8eacc5b5367e70cb6686673ac7510f66677304572e9e9",
+			// Recovered from the 1.5.3 helper: sha256(Unlock) is the manifest's unlock_digest.
+			// Unlike 1.5.0 this row carries the key itself, so a shell with no imported
+			// unlocks.json row still gets a receipt.
+			Unlock = new byte[]
+			{
+				0xf7, 0xd0, 0x09, 0xaf, 0x8d, 0x99, 0xdd, 0xf6, 0xaa, 0xb3, 0x30, 0x97,
+				0x3f, 0x45, 0x06, 0x71, 0x5f, 0xda, 0x52, 0xe9, 0xcb, 0xbd, 0x0d, 0x72,
+				0x51, 0x47, 0x01, 0x79, 0xe1, 0x62, 0xc5, 0xa9
+			},
 			Rust2 = true,
 			Extended = true
 		}
