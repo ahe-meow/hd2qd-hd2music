@@ -732,6 +732,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckOnlineLyricMatchPersists(asm);
             CheckAuditStateGuards(asm);
             CheckPlayCancelsLyricLookup(asm);
+            CheckSeekSerialOnPlay(asm);
             CheckFmRefillRecordsNewSong(asm);
             CheckPlayAckSessionPersist(asm);
             CheckReleaseWorkflowGate(asm);
@@ -787,6 +788,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("online lyric persists", () => CheckOnlineLyricMatchPersists(asm));
             gate("audit guards", () => CheckAuditStateGuards(asm));
             gate("play cancels lyrics", () => CheckPlayCancelsLyricLookup(asm));
+            gate("seek serial per play", () => CheckSeekSerialOnPlay(asm));
             gate("fm refill stats", () => CheckFmRefillRecordsNewSong(asm));
             gate("play ack session", () => CheckPlayAckSessionPersist(asm));
             gate("release gate", () => CheckReleaseWorkflowGate(asm));
@@ -22025,21 +22027,29 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo rootField = engineType.GetField("Root");
             FieldInfo listIdField = engineType.GetField("_currentListId", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (publish == null || rootField == null || listIdField == null)
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            Type statsType = asm.GetType("Hd2Qd.HD2Music.MusicStats");
+            FieldInfo statsRoot = statsType == null ? null : statsType.GetField("RootOverride",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (publish == null || rootField == null || listIdField == null || lockedOut == null
+                || playerField == null || statsRoot == null)
             {
-                Fail("state source: Publish/Root/_currentListId seams are missing");
+                Fail("state source: Publish/Root/_currentListId/_lockedOut/Player/MusicStats.RootOverride seams are missing");
                 return;
             }
             object engine = engineOf(asm);
             string root = Path.Combine(Path.GetTempPath(), "hd2qd-source-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
+            string savedStatsRoot = statsRoot.GetValue(null) as string;
             try
             {
+                statsRoot.SetValue(null, root);
                 rootField.SetValue(engine, root);
                 Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
                 object player = Activator.CreateInstance(playerType,
                     Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
-                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                playerField.SetValue(engine, player);
 
                 listIdField.SetValue(engine, "735040");
                 publish.Invoke(engine, null);
@@ -22061,7 +22071,12 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                // Neither Dispose's SaveQueue/stop-file deletes nor Publish's stats read may
+                // touch the real %LOCALAPPDATA%\HD2Phone.
+                lockedOut.SetValue(engine, true);
+                playerField.SetValue(engine, null);
                 try { ((IDisposable)engine).Dispose(); } catch { }
+                statsRoot.SetValue(null, savedStatsRoot);
                 try { Directory.Delete(root, true); } catch { }
             }
             Pass("state source: online/local vocabulary published for the 1.5.3 mod");
@@ -22079,14 +22094,32 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo podcastPlay = engineType.GetMethod("PodcastPlay", new[] { typeof(string), typeof(string) });
             FieldInfo listId = engineType.GetField("_currentListId", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo serial = engineType.GetField("_searchSerial", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (searchPlay == null || podcastPlay == null || listId == null || serial == null)
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            if (searchPlay == null || podcastPlay == null || listId == null || serial == null
+                || rootField == null || lockedOut == null || playerField == null)
             {
-                Fail("pending play: SearchPlay/PodcastPlay/list-id seams are missing");
+                Fail("pending play: SearchPlay/PodcastPlay/list-id/Root/_lockedOut/Player seams are missing");
                 return;
             }
+            // The online helper (2.8.1 holder and the 1.5.3 helper) publishes search-<serial>;
+            // the delegate must accept both that id and the bare "search" one, and echo it back.
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string delegateBody = MethodBody(engineSource, "void DelegateSearchPlay(int index)");
+            if (delegateBody == null
+                || !delegateBody.Contains("StartsWith(\"search-\"")
+                || !delegateBody.Contains("\"track_play \" + listId"))
+            {
+                Fail("pending play: DelegateSearchPlay must accept search-<serial> list ids and echo listId in track_play");
+                return;
+            }
+            string tempRoot = Path.Combine(Path.GetTempPath(), "hd2qd-pendingplay-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
             object probe = Activator.CreateInstance(engineType, Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
             try
             {
+                rootField.SetValue(probe, tempRoot);
                 serial.SetValue(probe, 42);
                 ((System.Collections.IList)engineType.GetField("_searchResults", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(probe)).Add(Activator.CreateInstance(trackType));
                 searchPlay.Invoke(probe, new object[] { 0 });
@@ -22110,7 +22143,12 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                // Root is temp and Dispose must not write ncm_queue.json or delete the real
+                // owner/state files under %LOCALAPPDATA%\HD2Phone.
+                lockedOut.SetValue(probe, true);
+                playerField.SetValue(probe, null);
                 try { ((IDisposable)probe).Dispose(); } catch { }
+                try { Directory.Delete(tempRoot, true); } catch { }
             }
             Pass("pending play: search-/radio_ list ids match the 1.5.3 confirm contract");
         }
@@ -22340,6 +22378,76 @@ namespace Hd2Qd.HD2Music.Verify
                 try { ((IDisposable)probe).Dispose(); } catch { }
             }
             Pass("play requests bump the lyric serial synchronously in all seven entry paths");
+        }
+
+        /// <summary>1.5.3's online.confirm_play only opens the Now page when seek_serial differs
+        /// from the serial of the play it sent. Seek/Audition bumped _seekSerial, but a normal
+        /// StartPlayAt never did, so a new song kept the old serial. Drive the real StartPlayAt
+        /// on a probe with a StreamPlayer (so Player.GameWatch.Token works) and no Api (the
+        /// PreferredStream lookup throws and is caught), inside a temp Root.</summary>
+        static void CheckSeekSerialOnPlay(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type statsType = asm.GetType("Hd2Qd.HD2Music.MusicStats");
+            MethodInfo startAt = engineType.GetMethod("StartPlayAt", nf);
+            FieldInfo seekSerial = engineType.GetField("_seekSerial", nf);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo statsRoot = statsType == null ? null : statsType.GetField("RootOverride",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (startAt == null || seekSerial == null || rootField == null || lockedOut == null
+                || playerField == null || statsRoot == null)
+            {
+                Fail("seek serial: StartPlayAt/_seekSerial/Root/_lockedOut/Player/MusicStats.RootOverride seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-seekserial-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string savedStatsRoot = statsRoot.GetValue(null) as string;
+            object probe = engineOf(asm);
+            object player = null;
+            try
+            {
+                statsRoot.SetValue(null, root);
+                rootField.SetValue(probe, root);
+                player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                playerField.SetValue(probe, player);
+                object row = Activator.CreateInstance(trackType);
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(probe)).Add(row);
+                int before = (int)seekSerial.GetValue(probe);
+                startAt.Invoke(probe, new object[] { 0, 0.0, false });
+                int after = (int)seekSerial.GetValue(probe);
+                if (after != before + 1)
+                {
+                    Fail("seek serial: StartPlayAt must bump _seekSerial by exactly 1 (before "
+                        + before + ", after " + after + ")");
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e;
+                Fail("seek serial: StartPlayAt threw " + cause.GetType().Name + ": " + cause.Message);
+                return;
+            }
+            finally
+            {
+                statsRoot.SetValue(null, savedStatsRoot);
+                lockedOut.SetValue(probe, true);
+                playerField.SetValue(probe, null);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                if (player != null)
+                {
+                    try { playerType.GetMethod("Close").Invoke(player, null); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("seek serial: every StartPlayAt bumps _seekSerial so the 1.5.3 confirm_play opens the Now page");
         }
 
         /// <summary>A failed FM row retried with keepResumeAttempts must not silence the stats of

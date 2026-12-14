@@ -4154,9 +4154,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				Thread.Sleep(250);
 				Dictionary<string, string> state = HelperState();
-				if (Value(state, "search_state") == "ready" && Value(state, "list_id") == "search" && IntValue(state, "count") > index)
+				string listId = Value(state, "list_id");
+				if (Value(state, "search_state") == "ready"
+					&& (listId == "search" || listId.StartsWith("search-", StringComparison.Ordinal))
+					&& IntValue(state, "count") > index)
 				{
-					SendCommand("track_play search " + (index + 1).ToString(CultureInfo.InvariantCulture));
+					SendCommand("track_play " + listId + " " + (index + 1).ToString(CultureInfo.InvariantCulture));
 					return;
 				}
 			}
@@ -7020,6 +7023,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			track = _queueTracks[index];
 			RecordPosition(index);
 			_index = index;
+			// 1.5.3's online.confirm_play only opens the Now page when seek_serial differs from
+			// the serial it sent with the play, so every new play start needs a new serial.
+			_seekSerial++;
 			// a manual start (Next, a row click, F7) must consume the shuffle plan too; only
 			// the seamless prefetch used to, so every Next picked the same plan head again.
 			NoteTrackStartedLocked(_index);
