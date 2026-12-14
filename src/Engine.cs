@@ -3593,26 +3593,33 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return;
 		}
 		ManiaSession session = _mania.Session;
+		// CaptureQueueForMania only runs on the mod's ready command, so during loading/ready (or
+		// after a failed chart start) the queue still owns StreamPlayer and no slot was saved.
+		// Stopping it and parking to paused there would kill normal playback and never resume it.
+		bool owned = session.PlayerOwned;
 		string media = session.QueueMedia;
 		object token = session.QueueToken;
 		double position = session.QueuePosition;
 		string state = session.QueueState;
-		try
+		if (owned)
 		{
-			if (Player != null)
+			try
 			{
-				Player.Stop();
+				if (Player != null)
+				{
+					Player.Stop();
+				}
 			}
-		}
-		catch
-		{
+			catch
+			{
+			}
 		}
 		// Put the queue's cover back before clearing the chart session: the chart keys are still
 		// on ManiaSession here, and the rewrite must use the queue track that _index points at.
 		RestoreQueueCovers();
 		_mania.Leave();
 		bool restored = false;
-		if (restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null
+		if (owned && restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null
 			&& token == Player.GameWatch.Token)
 		{
 			try
@@ -3638,11 +3645,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 			}
 		}
-		if (!restored)
+		if (owned && !restored)
 		{
 			// The chart audio has been stopped but no queue audio replaced it. Step() only resyncs
 			// _state while Player.Active, so leaving "playing" here would show a silent queue row
-			// with a playing badge. Park the transport and tell the user to start it again.
+			// with a playing badge. Park the transport and tell the user to start it again. A run
+			// that never owned the player keeps the queue's own playback and state untouched.
 			lock (_lock)
 			{
 				_state = "paused";
@@ -3883,7 +3891,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					try
 					{
 						ApplyAudioDevice();
-						Player.Stop();
+						// Start() closes the previous source itself. Stopping here first would kill
+						// the displaced queue even when the chart decode then fails.
 						started = Player.Start(media, token, 0.0, false, duration);
 					}
 					catch
@@ -3891,6 +3900,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						started = false;
 					}
 				}
+				// Ownership begins only when chart audio actually took over StreamPlayer. Until
+				// this succeeds the queue still owns the player and teardown must leave it playing.
+				_mania.Session.PlayerOwned = started;
 				if (started)
 				{
 					_mania.SetPlaying(-3000);
