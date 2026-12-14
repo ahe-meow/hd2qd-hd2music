@@ -723,6 +723,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPlayTicket(asm);
             CheckLyricPreview(asm);
             CheckMusicStats(asm);
+            CheckStateSource(asm);
             CheckResumeRetriesDoNotInflateStats(asm);
             CheckOnlineLyricFallback(asm);
             CheckSupersededLyricWorkStops(asm);
@@ -775,6 +776,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("play ticket", () => CheckPlayTicket(asm));
             gate("lyric preview", () => CheckLyricPreview(asm));
             gate("music stats", () => CheckMusicStats(asm));
+            gate("state source", () => CheckStateSource(asm));
             gate("resume stats", () => CheckResumeRetriesDoNotInflateStats(asm));
             gate("online lyric", () => CheckOnlineLyricFallback(asm));
             gate("lyric supersede", () => CheckSupersededLyricWorkStops(asm));
@@ -21841,6 +21843,65 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(stateRoot, true); } catch { }
             }
             Pass("music stats strings, local date/year counts, tie-break, 2000 cap and 1.5.3 state rows are pinned");
+        }
+
+        /// <summary>1.5.3 compares the state row <c>source</c> to the helper's own vocabulary
+        /// (<c>online</c>/<c>local</c>/<c>smtc</c>) before it confirms a play and opens the Now
+        /// page. The plugin used to publish the list id there, so the confirm never fired and a
+        /// false "未确认播放" toast appeared after 15 s.</summary>
+        static void CheckStateSource(Assembly asm)
+        {
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string publishBody = MethodBody(engineSource, "private void Publish()");
+            if (publishBody == null || !publishBody.Contains("source="))
+            {
+                Fail("state source: Publish must add source=");
+                return;
+            }
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo listIdField = engineType.GetField("_currentListId", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (publish == null || rootField == null || listIdField == null)
+            {
+                Fail("state source: Publish/Root/_currentListId seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-source-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                rootField.SetValue(engine, root);
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+
+                listIdField.SetValue(engine, "735040");
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (!state.Contains("source=online\n"))
+                {
+                    Fail("state source: an online list must publish source=online:\n" + state);
+                    return;
+                }
+
+                listIdField.SetValue(engine, "local");
+                publish.Invoke(engine, null);
+                state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (!state.Contains("source=local\n") || state.Contains("source=online\n"))
+                {
+                    Fail("state source: local playback must publish source=local:\n" + state);
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("state source: online/local vocabulary published for the 1.5.3 mod");
         }
 
         /// <summary>A resume retry replays the same track up to four times but is still one play:

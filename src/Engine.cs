@@ -8730,6 +8730,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		bool flag;
 		string localMode;
 		string localQuery;
+		// the helper's own vocabulary, not the list id (see the assignment below)
+		string source;
 		// queue/query/recent rows are built from these copies: the worker mutates the live lists,
 		// and enumerating one mid-edit throws inside the frame, silently dropping it
 		string queueQuery;
@@ -8743,6 +8745,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			notice = _notice;
 			currentList = _currentList;
 			currentListId = _currentListId;
+			// 1.5.3 compares source to the helper's own vocabulary before it confirms a play and
+			// opens the Now page; publishing the list id here made that confirm never fire.
+			source = string.Equals(currentListId, "local", StringComparison.Ordinal) ? "local" : "online";
 			index2 = _index;
 			trackFirst = _trackFirst;
 			count = _queueTracks.Count;
@@ -8916,7 +8921,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			localMode = _localMode;
 			localQuery = _localQuery;
-			list8.Add("source=" + Util.Clean(_currentListId));
+			list8.Add("source=" + source);
 			list8.Add("local_notice=" + Util.Clean(_localNotice));
 			list8.Add("local_busy=" + (_localBusy ? 1 : 0));
 			list8.Add("local_ready=" + (_localReady ? 1 : 0));
