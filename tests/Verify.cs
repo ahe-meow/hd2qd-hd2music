@@ -69,8 +69,24 @@ namespace Hd2Qd.HD2Music.Verify
         static int Main(string[] args)
         {
             EnsureApp();
-            string path = Path.GetFullPath(args.Length > 0 ? args[0] : @"release\HD2QD.HD2Music.dll");
-            Console.WriteLine("verifying " + path);
+            // --ci runs the protocol/state gates only: hosted runners have no stable dispatcher
+            // for the off-screen WPF repaint checks, but the handshake, import, text and audit
+            // assertions must still gate a release.
+            bool ciOnly = false;
+            var paths = new List<string>();
+            foreach (string arg in args)
+            {
+                if (string.Equals(arg, "--ci", StringComparison.OrdinalIgnoreCase))
+                {
+                    ciOnly = true;
+                }
+                else
+                {
+                    paths.Add(arg);
+                }
+            }
+            string path = Path.GetFullPath(paths.Count > 0 ? paths[0] : @"release\HD2QD.HD2Music.dll");
+            Console.WriteLine("verifying " + path + (ciOnly ? " (CI protocol subset)" : ""));
             if (!File.Exists(path))
             {
                 return Fail("file is missing");
@@ -105,6 +121,13 @@ namespace Hd2Qd.HD2Music.Verify
             Directory.CreateDirectory(rustLockRoot);
             verifyEngine.GetField("LockRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, legacyLockRoot);
             verifyEngine.GetField("RustLockRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, rustLockRoot);
+
+            if (ciOnly)
+            {
+                RunCiSubset(asm);
+                Console.WriteLine(_failed == 0 ? "OK: CI protocol subset passed" : _failed + " check(s) failed");
+                return _failed == 0 ? 0 : 1;
+            }
 
             if (asm.GetName().Name != "HD2QD.HD2Music")
             {
@@ -688,11 +711,64 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPlayTicket(asm);
             CheckLyricPreview(asm);
             CheckMusicStats(asm);
+            CheckResumeRetriesDoNotInflateStats(asm);
             CheckOnlineLyricFallback(asm);
+            CheckSupersededLyricWorkStops(asm);
             CheckOnlineLyricMatchPersists(asm);
+            CheckAuditStateGuards(asm);
+            CheckReleaseWorkflowGate(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
+        }
+
+        /// <summary>CI-safe subset: everything that pins a protocol, a state transition or a
+        /// documented string, with no off-screen WPF repaint or dispatcher timing involved.</summary>
+        static void RunCiSubset(Assembly asm)
+        {
+            Action<string, Action> gate = (name, check) =>
+            {
+                try { check(); }
+                catch (Exception e)
+                {
+                    Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e;
+                    Fail("CI " + name + " threw " + cause.GetType().FullName + ": " + cause.Message);
+                }
+            };
+            Type plugin = null;
+            gate("plugin", () => { plugin = CheckPlugin(asm); });
+            if (plugin == null)
+            {
+                return;
+            }
+            gate("resources", () => CheckResources(asm));
+            gate("references", () => CheckReferences(asm));
+            gate("text", () => CheckText(asm, plugin));
+            gate("weapi", () => CheckWeapiFallback(asm));
+            gate("datahub", () => CheckDataHub(asm));
+            gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
+            gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
+            gate("1.5.3 handshake", () => Check153Handshake(asm));
+            gate("rust2 receipt", () => CheckRust2Receipt(asm));
+            gate("rust import", () => CheckRustImport(asm));
+            gate("rust final gate", () => CheckRustFinalGate(asm));
+            gate("rust lock roots", () => CheckRustLockRoots(asm));
+            gate("mod root routing", () => CheckModRootRouting(asm));
+            gate("song detail payload", () => CheckSongDetailPayload(asm));
+            gate("history ids", () => CheckHistoryIds(asm));
+            gate("play ticket", () => CheckPlayTicket(asm));
+            gate("lyric preview", () => CheckLyricPreview(asm));
+            gate("music stats", () => CheckMusicStats(asm));
+            gate("resume stats", () => CheckResumeRetriesDoNotInflateStats(asm));
+            gate("online lyric", () => CheckOnlineLyricFallback(asm));
+            gate("lyric supersede", () => CheckSupersededLyricWorkStops(asm));
+            gate("online lyric persists", () => CheckOnlineLyricMatchPersists(asm));
+            gate("audit guards", () => CheckAuditStateGuards(asm));
+            gate("release gate", () => CheckReleaseWorkflowGate(asm));
+            gate("unknown session", () => CheckUnknownSessionHandshake(asm));
+            gate("stale request", () => CheckStaleRequestKeepsVersion(asm));
+            gate("upstream gap gate", () => CheckUpstreamGapFinalGate(asm));
+            gate("mania coupling gate", () => CheckManiaCouplingFinalGate(asm));
         }
 
         static Type CheckPlugin(Assembly asm)
@@ -4265,7 +4341,7 @@ namespace Hd2Qd.HD2Music.Verify
                 object track = Activator.CreateInstance(trackType);
                 trackType.GetField("Id").SetValue(track, "999999");
                 trackType.GetField("Title").SetValue(track, "newest");
-                engineType.GetMethod("RecordHistory", nf).Invoke(engine, new object[] { track });
+                engineType.GetMethod("RecordHistory", nf).Invoke(engine, new object[] { track, true });
                 if (recent.Count != 150 || (string)recent[0].GetType().GetField("Id").GetValue(recent[0]) != "999999")
                 {
                     Fail("the recent history is not capped at 150: " + recent.Count);
@@ -4969,7 +5045,7 @@ namespace Hd2Qd.HD2Music.Verify
                 trackType.GetField("Id").SetValue(track, "3463596882");
                 trackType.GetField("Title").SetValue(track, "Online track");
                 trackType.GetField("LocalPath").SetValue(track, "");
-                record.Invoke(engine, new object[] { track });
+                record.Invoke(engine, new object[] { track, true });
                 var rows = (System.Collections.IList)recent.GetValue(engine);
                 if (rows == null || rows.Count == 0
                     || (string)rows[0].GetType().GetField("Id").GetValue(rows[0]) != "3463596882")
@@ -21492,6 +21568,25 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
 
+                // FormatTop prints "年度常听": a prior-year heavy hitter must not outrank a
+                // current-year winner, even though Today/Year/Total still count every row.
+                File.Delete(Path.Combine(root, "ncm_music_stats.json"));
+                for (int i = 0; i < 12; i++)
+                {
+                    add("old" + i, "去年神曲", now.AddYears(-1).AddDays(i));
+                }
+                add("n1", "今年冠军", now.AddDays(-3));
+                add("n2", "今年冠军", now.AddDays(-2));
+                add("n3", "今年冠军", now.AddDays(-1));
+                snap = snapshot.Invoke(null, null);
+                if (titleOf(snap, "Top") != "今年冠军" || number(snap, "Year") != 3 || number(snap, "Total") != 15)
+                {
+                    Fail("music stats: a prior-year heavy hitter must not win 年度常听 (top="
+                        + titleOf(snap, "Top") + ", year=" + number(snap, "Year")
+                        + ", total=" + number(snap, "Total") + ")");
+                    return;
+                }
+
                 // Seed a full file, then one more play must evict the oldest and keep exactly 2000.
                 var seeded = new List<Dictionary<string, object>>();
                 for (int i = 0; i < 2000; i++)
@@ -21519,7 +21614,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
 
             string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string recordHistory = MethodBody(engineSource, "void RecordHistory(Track track)");
+            string recordHistory = MethodBody(engineSource, "void RecordHistory(Track track, bool recordStat = true)");
             string publishBody = MethodBody(engineSource, "private void Publish()");
             if (recordHistory == null || !recordHistory.Contains("MusicStats.Record(")
                 || publishBody == null || !publishBody.Contains("music_stats=")
@@ -21564,6 +21659,80 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(stateRoot, true); } catch { }
             }
             Pass("music stats strings, local date/year counts, tie-break, 2000 cap and 1.5.3 state rows are pinned");
+        }
+
+        /// <summary>A resume retry replays the same track up to four times but is still one play:
+        /// only the first StartPlayAt may add a MusicStats row.</summary>
+        static void CheckResumeRetriesDoNotInflateStats(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string record = MethodBody(engine, "void RecordHistory(Track track, bool recordStat = true)");
+            string start = MethodBody(engine, "private void StartPlayAt(int index, double position, bool keepResumeAttempts = false)");
+            if (record == null || start == null)
+            {
+                Fail("resume stats: RecordHistory/StartPlayAt signatures changed");
+                return;
+            }
+            string recordCode = WithoutComments(record);
+            int guard = recordCode.IndexOf("if (recordStat)", StringComparison.Ordinal);
+            int stat = recordCode.IndexOf("MusicStats.Record(", StringComparison.Ordinal);
+            if (guard < 0 || stat < guard || !start.Contains("RecordHistory(track, !keepResumeAttempts)"))
+            {
+                Fail("resume stats: a resume retry must keep the recent row but skip MusicStats.Record");
+                return;
+            }
+            Pass("resume stats: retries keep the recent row without inflating year/total counts");
+        }
+
+        /// <summary>Hardening gates from the whole-repo audit: cross-thread opt-in visibility,
+        /// the preview revision under the same lock Publish reads, a session-stamped play ack,
+        /// and an importer that tries every .exe for a valid Rust manifest.</summary>
+        static void CheckAuditStateGuards(Assembly asm)
+        {
+            string ui = File.ReadAllText(SourceOf("src", "UiState.cs"));
+            if (!ui.Contains("public static volatile bool OnlineLyricMatch;"))
+            {
+                Fail("audit guards: UiState.OnlineLyricMatch must be volatile for the worker/UI handoff");
+                return;
+            }
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string load = MethodBody(engine, "private void LoadLyrics(string song, string localPath = \"\")");
+            if (load == null)
+            {
+                Fail("audit guards: LoadLyrics signature changed");
+                return;
+            }
+            int revisionWrite = load.IndexOf("_lyricPreviewRevision = revision;", StringComparison.Ordinal);
+            int lockBefore = load.LastIndexOf("lock (_lock)", revisionWrite, StringComparison.Ordinal);
+            if (revisionWrite < 0 || lockBefore < 0 || load.IndexOf('}', lockBefore) < revisionWrite)
+            {
+                Fail("audit guards: the preview revision write must be under _lock like Publish's read");
+                return;
+            }
+            foreach (string marker in new[] { "private string _playAckSession = \"\";", "string CurrentAckSession()", "_playAckSession = CurrentAckSession();" })
+            {
+                if (!engine.Contains(marker))
+                {
+                    Fail("audit guards: Engine lost the session-stamped play ack seam " + marker);
+                    return;
+                }
+            }
+            string import = File.ReadAllText(SourceOf("src", "DataHub.Import.cs"));
+            if (import.Contains("ResolveVersion(")
+                || !import.Contains("exeCandidates.OrderByDescending(")
+                || !import.Contains("manifest = ParseRustManifest(bytes);")
+                || !import.Contains("\"unlock_digest\") >= 0 ? 1 : 0"))
+            {
+                Fail("audit guards: the importer must try every .exe (preferring unlock_digest) and drop dead ResolveVersion");
+                return;
+            }
+            string stats = File.ReadAllText(SourceOf("src", "MusicStats.cs"));
+            if (stats.Contains("public string Id;") || stats.Contains("{ \"id\", item.Id }"))
+            {
+                Fail("audit guards: the unused persisted PlayEvent.Id field/key must stay deleted");
+                return;
+            }
+            Pass("audit guards: volatile opt-in, locked preview revision, session ack and manifest scan are pinned");
         }
 
         /// <summary>Task 5: opt-in QQ/LRCLIB lyric matching. The resolver is driven with an
@@ -21620,10 +21789,10 @@ namespace Hd2Qd.HD2Music.Verify
             int detailAt = client.IndexOf("SongDetailPayload(IEnumerable<string> ids)", forAt, StringComparison.Ordinal);
             string forBody = client.Substring(forAt, (detailAt < 0 ? client.Length : detailAt) - forAt);
             int gateAt = forBody.IndexOf("if (UiState.OnlineLyricMatch", StringComparison.Ordinal);
-            int resolveAt = forBody.IndexOf(".Resolve(", StringComparison.Ordinal);
+            int resolveAt = forBody.IndexOf(".ResolveGated(", StringComparison.Ordinal);
             if (gateAt < 0 || resolveAt < gateAt || !forBody.Contains("Count == 0") || !forBody.Contains("TrackNames("))
             {
-                Fail("online lyric: LyricsFor must call Resolve only behind OnlineLyricMatch && empty rows, using TrackNames/SongDetailPayload metadata");
+                Fail("online lyric: LyricsFor must call ResolveGated only behind OnlineLyricMatch && empty rows, using TrackNames/SongDetailPayload metadata");
                 return;
             }
 
@@ -21758,6 +21927,146 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("online lyric: opt-in gate, default-off switch, bilingual key, narrowed guard and three Resolve fixtures pass");
+        }
+
+        /// <summary>AGENTS.md §4/§5: the release workflow must gate on Verify before attesting,
+        /// and publish with a committed, bilingual notes file instead of generated notes.</summary>
+        static void CheckReleaseWorkflowGate(Assembly asm)
+        {
+            string workflow = File.ReadAllText(SourceOf(".github", "workflows", "release.yml"));
+            int verifyAt = workflow.IndexOf("Verify protocol and state gates", StringComparison.Ordinal);
+            int attest = workflow.IndexOf("Attest build provenance", StringComparison.Ordinal);
+            if (verifyAt < 0 || attest < 0 || verifyAt > attest)
+            {
+                Fail("release gate: a Verify step must precede Attest build provenance");
+                return;
+            }
+            if (!workflow.Contains("Verify.exe \"out/HD2QD.HD2Music.dll\" --ci")
+                || workflow.Contains("--generate-notes"))
+            {
+                Fail("release workflow must run the CI-safe Verify subset and never use --generate-notes");
+                return;
+            }
+            if (!workflow.Contains("--notes-file $notes") || !workflow.Contains("docs/release-notes/v$version.md"))
+            {
+                Fail("release workflow must publish with a committed --notes-file");
+                return;
+            }
+            string notes = File.ReadAllText(SourceOf("docs", "release-notes", "v2.8.0.md"));
+            foreach (string section in new[]
+            {
+                "## 中文", "## English", "### 兼容性", "### 新功能", "### 修复", "### 稳定性", "### 验证",
+                "### Compatibility", "### New features", "### Fixes", "### Stability", "### Verification"
+            })
+            {
+                if (!notes.Contains(section))
+                {
+                    Fail("release notes v2.8.0.md lacks the section " + section);
+                    return;
+                }
+            }
+            if (notes.IndexOf("TODO", StringComparison.OrdinalIgnoreCase) >= 0
+                || notes.IndexOf("TBD", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Fail("release notes contain a placeholder");
+                return;
+            }
+            string verifySource = File.ReadAllText(SourceOf("tests", "Verify.cs"));
+            if (!verifySource.Contains("\"--ci\"") || !verifySource.Contains("RunCiSubset(asm)"))
+            {
+                Fail("Verify must expose a --ci flag that runs the protocol/state subset");
+                return;
+            }
+            Pass("release gate: CI Verify precedes attestation, notes are bilingual and generated notes are removed");
+        }
+
+        /// <summary>A newer lyric request or Stop must cut an in-flight opt-in chain short. Drive
+        /// ResolveGated with a transport that supersedes the request after the first HTTP call:
+        /// no second call may be issued and no stale rows may be returned. Source pins make sure
+        /// the Engine generation reaches every network step and is bumped by Stop/Dispose.</summary>
+        static void CheckSupersededLyricWorkStops(Assembly asm)
+        {
+            Type lyricType = asm.GetType("Hd2Qd.HD2Music.OnlineLyricFallback", true);
+            MethodInfo gated = lyricType.GetMethod("ResolveGated", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            MethodInfo plain = lyricType.GetMethod("Resolve", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (gated == null || plain == null)
+            {
+                Fail("lyric supersede: ResolveGated(..., Func<bool>) and the 5-arg Resolve seam must both exist");
+                return;
+            }
+
+            // Superseded after QQ search: the lyric, LRCLIB and any later call must never happen.
+            bool current = true;
+            int calls = 0;
+            Func<string, string> supersedingSend = url =>
+            {
+                calls++;
+                current = false;
+                string decoded = Uri.UnescapeDataString(url);
+                if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                {
+                    return "{\"req\":{\"data\":{\"body\":{\"songlist\":[{\"songmid\":\"MOCKMID\"}]}}}}";
+                }
+                throw new InvalidOperationException("a superseded chain issued another request: " + url);
+            };
+            object rows = gated.Invoke(null, new object[]
+            {
+                "Title", "Artist", "Album", 123, supersedingSend, (Func<bool>)(() => current)
+            });
+            if (calls != 1 || ((System.Collections.ICollection)rows).Count != 0)
+            {
+                Fail("lyric supersede: expected exactly one call and no rows after supersede, got "
+                    + calls + " call(s) and " + ((System.Collections.ICollection)rows).Count + " row(s)");
+                return;
+            }
+
+            // Already superseded before the first step: not even the search may be sent.
+            calls = 0;
+            Func<string, string> countingSend = url => { calls++; return "{}"; };
+            object stale = gated.Invoke(null, new object[]
+            {
+                "Title", "Artist", "Album", 123, countingSend, (Func<bool>)(() => false)
+            });
+            if (calls != 0 || ((System.Collections.ICollection)stale).Count != 0)
+            {
+                Fail("lyric supersede: a stale request must issue zero calls, got " + calls);
+                return;
+            }
+
+            string resolver = File.ReadAllText(SourceOf("src", "OnlineLyricFallback.cs"));
+            string gatedBody = MethodBody(resolver, "internal static List<LyricLine> ResolveGated(");
+            if (gatedBody == null || Regex.Matches(WithoutComments(gatedBody), "!current\\(\\)").Count < 5)
+            {
+                Fail("lyric supersede: ResolveGated must re-check the gate before each of its network steps");
+                return;
+            }
+            string client = File.ReadAllText(SourceOf("src", "NeteaseClient.cs"));
+            string forBody = MethodBody(client, "public List<LyricLine> LyricsFor(string song, Func<bool> stillCurrent)");
+            if (forBody == null || !forBody.Contains("ResolveGated(")
+                || Regex.Matches(WithoutComments(forBody), "current\\(\\)").Count < 4)
+            {
+                Fail("lyric supersede: the gated LyricsFor must thread the gate through both Netease calls and the fallback");
+                return;
+            }
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            foreach (string marker in new[]
+            {
+                "private int _lyricRequestSerial;", "Interlocked.Increment(ref _lyricRequestSerial)",
+                "Volatile.Read(ref _lyricRequestSerial)", "Api.LyricsFor(song, stillCurrent)"
+            })
+            {
+                if (!engine.Contains(marker))
+                {
+                    Fail("lyric supersede: Engine lacks the generation seam " + marker);
+                    return;
+                }
+            }
+            if (Regex.Matches(engine, "Interlocked\\.Increment\\(ref _lyricRequestSerial\\)").Count < 5)
+            {
+                Fail("lyric supersede: the serial must be bumped on load, Stop, Dispose and both opt-in toggles");
+                return;
+            }
+            Pass("lyric supersede: a newer request/Stop cuts the chain after one call and stale rows are dropped");
         }
 
         /// <summary>The opt-in is a user choice: only an explicit Engine.SetOnlineLyricMatch must

@@ -37,7 +37,6 @@ internal static class MusicStats
 
 	sealed class PlayEvent
 	{
-		public string Id;
 		public string Title;
 		public long Ticks;
 	}
@@ -66,7 +65,6 @@ internal static class MusicStats
 				List<PlayEvent> events = Load();
 				events.Add(new PlayEvent
 				{
-					Id = id ?? "",
 					Title = Util.Clean(title),
 					Ticks = Local(at).Ticks
 				});
@@ -117,10 +115,14 @@ internal static class MusicStats
 				{
 					result.Today++;
 				}
-				if (at.Year == now.Year)
+				if (at.Year != now.Year)
 				{
-					result.Year++;
+					// FormatTop prints "年度常听": the top must be this year's winner, so a
+					// prior-year heavy hitter is excluded from counts/latest. Today/Year/Total
+					// still describe the whole file and stay unchanged.
+					continue;
 				}
+				result.Year++;
 				if (string.IsNullOrEmpty(item.Title))
 				{
 					continue;
@@ -206,7 +208,6 @@ internal static class MusicStats
 				}
 				events.Add(new PlayEvent
 				{
-					Id = Util.Str(obj, "id", ""),
 					Title = Util.Str(obj, "title", ""),
 					Ticks = ticks
 				});
@@ -227,7 +228,7 @@ internal static class MusicStats
 			{
 				rows.Add(new Dictionary<string, object>
 				{
-					{ "id", item.Id }, { "title", item.Title }, { "ticks", item.Ticks }
+					{ "title", item.Title }, { "ticks", item.Ticks }
 				});
 			}
 			Util.AtomicWrite(StatsFile, Util.Serialize(rows));

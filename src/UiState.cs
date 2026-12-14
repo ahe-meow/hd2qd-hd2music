@@ -140,8 +140,10 @@ public sealed class UiState
 	/// <summary>Opt-in QQ/LRCLIB lyric matching for the plugin's own playback, off by default.
 	/// Static because NeteaseClient.LyricsFor has no snapshot reference; UiState remains the one
 	/// state source. Engine restores it from ncm_online_lyric_pick.txt on start and is the only
-	/// writer (via SetOnlineLyricMatch from the settings switch); the view never mutates it.</summary>
-	public static bool OnlineLyricMatch;
+	/// writer (via SetOnlineLyricMatch from the settings switch); the view never mutates it.
+	/// Volatile because NeteaseClient reads it on the command worker while the UI thread toggles
+	/// it, so the opt-in is observed on the very next lyric lookup.</summary>
+	public static volatile bool OnlineLyricMatch;
 
 	public int LyricOffsetMs;
 

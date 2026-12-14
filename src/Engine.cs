@@ -261,6 +261,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _playAck;
 
+	/// <summary>The (pid, handshaked) pair the current _playAck belongs to. A new game session
+	/// must not advertise the previous one's ticket, so a change clears the acknowledgement.</summary>
+	private string _playAckSession = "";
+
 	private int _index = -1;
 
 	private int _trackFirst = 1;
@@ -622,6 +626,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private int _lyricsRevisionTick;
 
 	private string _lyricPreviewRevision = "";
+
+	/// <summary>Bumped on every lyric load and on Stop/Dispose. LoadLyrics captures a serial and
+	/// passes a gate down to NeteaseClient/OnlineLyricFallback so a superseded look-up stops
+	/// issuing HTTP calls and its stale rows are never applied.</summary>
+	private int _lyricRequestSerial;
 
 	private string _spectrumKey = "";
 
@@ -1369,6 +1378,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	public void Dispose()
 	{
 		_stopped = true;
+		Interlocked.Increment(ref _lyricRequestSerial);
 		CancelModImport();
 		try
 		{
@@ -2741,7 +2751,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	void RecordHistory(Track track)
+	void RecordHistory(Track track, bool recordStat = true)
 	{
 		if (track == null || string.IsNullOrEmpty(track.Id))
 		{
@@ -2766,8 +2776,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 		}
 		// 1.5.3's recent-play panel reads its counts from ncm_state.txt; a play is recorded once,
-		// here, at the same point as the recent row so the two lists cannot disagree.
-		MusicStats.Record(track.Id, track.Title, DateTime.Now);
+		// here, at the same point as the recent row so the two lists cannot disagree. A resume
+		// retry (keepResumeAttempts) replays the same track several times but is still one play.
+		if (recordStat)
+		{
+			MusicStats.Record(track.Id, track.Title, DateTime.Now);
+		}
 		WriteHistory();
 	}
 
@@ -4366,6 +4380,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_dataHub.Tick();
 					}
 					Player.GameWatch.Modern = _dataHub.Handshaked;
+					// A new game session (new pid, or a fresh handshake for the current pid)
+					// must not advertise the previous session's play ticket acknowledgement.
+					string ackSession = CurrentAckSession();
+					if (!string.Equals(ackSession, _playAckSession, StringComparison.Ordinal))
+					{
+						_playAckSession = ackSession;
+						_playAck = null;
+					}
 				}
 				if (DateTime.UtcNow >= _nextTrace)
 				{
@@ -7061,7 +7083,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 		}
 		LoadLyrics(track.Id, track.LocalPath);
-		RecordHistory(track);
+		RecordHistory(track, !keepResumeAttempts);
 	}
 
 	/// <summary>How many times a broken stream is retried before its track is given up on: one for
@@ -7398,6 +7420,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		try
 		{
+			// A newer load or a Stop bumps the serial; every network step down the stack checks
+			// this gate, and stale rows are dropped before they can touch _lyricsRows or the
+			// preview file.
+			int serial = Interlocked.Increment(ref _lyricRequestSerial);
+			Func<bool> stillCurrent = () => Volatile.Read(ref _lyricRequestSerial) == serial;
 			List<LyricLine> collection;
 			if (!string.IsNullOrEmpty(localPath))
 			{
@@ -7406,10 +7433,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			else
 			{
-				collection = Api.LyricsFor(song);
+				collection = Api.LyricsFor(song, stillCurrent);
+			}
+			if (!stillCurrent())
+			{
+				return;
 			}
 			List<LyricLine> previewLines = null;
 			string revision = "";
+			bool previewChanged = false;
 			lock (_lock)
 			{
 				if (_index >= 0 && _index < _queueTracks.Count && _queueTracks[_index].Id == song)
@@ -7422,13 +7454,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					previewLines = new List<LyricLine>(_lyricsRows);
 					revision = _lyricsSong + "|" + previewLines.Count.ToString(CultureInfo.InvariantCulture)
 						+ "|" + _lyricsRevisionTick.ToString(CultureInfo.InvariantCulture);
+					previewChanged = !string.Equals(revision, _lyricPreviewRevision, StringComparison.Ordinal);
 				}
 			}
 			// A stale revision must not repaint the game's hover bubble with a different file.
-			if (previewLines != null && !string.Equals(revision, _lyricPreviewRevision, StringComparison.Ordinal))
+			// The file is written first; only then is the revision published under the same lock
+			// Publish reads, so the two sides always observe a consistent pair.
+			if (previewChanged)
 			{
 				Util.AtomicWrite(ModPath("ncm_lyric_preview.txt"), BuildLyricPreview(revision, previewLines));
-				_lyricPreviewRevision = revision;
+				lock (_lock)
+				{
+					_lyricPreviewRevision = revision;
+				}
 			}
 		}
 		catch
@@ -7822,6 +7860,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void StopPlayback()
 	{
+		// Any in-flight opt-in lyric look-up must stop before its rows can repaint a stopped player.
+		Interlocked.Increment(ref _lyricRequestSerial);
 		if (_lockedOut)
 		{
 			SendCommand("stop");
@@ -8113,6 +8153,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// external edit or a reflected flag change cannot become a persisted user pick.</summary>
 	public void SetOnlineLyricMatch(bool enabled)
 	{
+		// Turning the opt-in off mid-flight must cut an in-progress QQ/LRCLIB chain short.
+		Interlocked.Increment(ref _lyricRequestSerial);
 		lock (_lock)
 		{
 			_onlineLyricMatch = enabled;
@@ -8123,6 +8165,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void SetLyrics(bool enabled)
 	{
+		Interlocked.Increment(ref _lyricRequestSerial);
 		if (_lockedOut)
 		{
 			WriteSetting("ncm_lyrics_pick.txt", enabled ? "1" : "0");
@@ -9445,11 +9488,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return false;
 	}
 
+	/// <summary>Identity of the game session a play ticket acknowledgement belongs to: the
+	/// running pid plus whether we have handshaked for it. Both factors flip on a new game.</summary>
+	string CurrentAckSession()
+	{
+		return Player.GameWatch.Pid.ToString(CultureInfo.InvariantCulture)
+			+ "|" + ((_dataHub != null && _dataHub.Handshaked) ? "1" : "0");
+	}
+
 	/// <summary>Called by the command reader only after a ticketed line has been dispatched. The mod
 	/// replaces the ticket on every new play request, so only the latest acknowledgement is kept.</summary>
 	internal void AcknowledgePlayTicket()
 	{
 		_playAck = _playTicket;
+		// Stamp the ack with the session it was earned in. The heartbeat loop then clears it
+		// only when the session actually changes, never just because it noticed the first tick.
+		_playAckSession = CurrentAckSession();
 	}
 
 	private void ProcessCommands()

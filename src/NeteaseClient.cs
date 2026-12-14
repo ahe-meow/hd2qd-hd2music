@@ -761,10 +761,28 @@ public sealed class NeteaseClient
 
 	public List<LyricLine> LyricsFor(string song)
 	{
+		return LyricsFor(song, null);
+	}
+
+	/// <summary>When <paramref name="stillCurrent"/> is supplied it is re-checked before every
+	/// network step, so a newer play request or Stop can cut a slow opt-in lookup short instead
+	/// of holding the single command worker through all six sequential HTTP calls.</summary>
+	public List<LyricLine> LyricsFor(string song, Func<bool> stillCurrent)
+	{
+		Func<bool> current = () => stillCurrent == null || stillCurrent();
+		var emptyRows = new List<LyricLine>();
+		if (!current())
+		{
+			return emptyRows;
+		}
 		Session session = SideSession("ncm_public_lyrics.json");
 		Dictionary<string, object> dictionary;
 		try
 		{
+			if (!current())
+			{
+				return emptyRows;
+			}
 			dictionary = ApiCallOn(session, "/api/song/lyric/v1", new Dictionary<string, object>
 			{
 				{ "id", song },
@@ -783,7 +801,7 @@ public sealed class NeteaseClient
 		string obj2 = ((dictionary2 != null) ? Util.Str(dictionary2, "lyric") : null);
 		string text = ((dictionary3 != null) ? Util.Str(dictionary3, "lyric") : null);
 		List<LyricLine> list = Lyrics.WordLyrics(obj2);
-		if (string.IsNullOrEmpty(text) && list.Count == 0)
+		if (string.IsNullOrEmpty(text) && list.Count == 0 && current())
 		{
 			Dictionary<string, object> dictionary4 = ApiCallOn(session, "/api/song/lyric", new Dictionary<string, object>
 			{
@@ -804,7 +822,7 @@ public sealed class NeteaseClient
 		List<LyricLine> rows = Lyrics.Build(obj2, text, text2);
 		// Opt-in fallback for the plugin's own playback only. Never runs for SMTC follow.
 		// TrackNames is the existing song-detail lookup built on SongDetailPayload.
-		if (UiState.OnlineLyricMatch && rows.Count == 0)
+		if (UiState.OnlineLyricMatch && rows.Count == 0 && current())
 		{
 			Track metadata = null;
 			try
@@ -820,11 +838,11 @@ public sealed class NeteaseClient
 			}
 			if (metadata != null)
 			{
-				rows = OnlineLyricFallback.Resolve(metadata.Title, metadata.Artist, metadata.Album,
-					(int)Math.Round(metadata.Duration), OnlineLyricFallback.HttpGet);
+				rows = OnlineLyricFallback.ResolveGated(metadata.Title, metadata.Artist, metadata.Album,
+					(int)Math.Round(metadata.Duration), OnlineLyricFallback.HttpGet, current);
 			}
 		}
-		return rows;
+		return current() ? rows : emptyRows;
 	}
 
 	/// <summary>/api/v3/song/detail takes <c>c=[{"id":…}]</c>; bare numbers answer HTTP 400,

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -102,18 +103,6 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			rows.AddRange(_imported);
 		}
 		return rows;
-	}
-
-	string ResolveVersion(string session)
-	{
-		foreach (Payload item in Rows())
-		{
-			if (string.Equals(item.Session, session, StringComparison.OrdinalIgnoreCase))
-			{
-				return item.Version ?? "";
-			}
-		}
-		return "";
 	}
 
 	void EnsureImported()
@@ -472,27 +461,46 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			{
 				List<ZipArchiveEntry> entries = new List<ZipArchiveEntry>(zip.Entries);
 				ZipArchiveEntry python = entries.Find(entry => Normalize(entry.FullName).EndsWith("/runtime/python.exe", StringComparison.OrdinalIgnoreCase));
-				ZipArchiveEntry rustExe = null;
-				byte[] rustBytes = null;
 				if (python == null)
 				{
-					rustExe = entries.Find(entry => Normalize(entry.FullName).EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
-					if (rustExe != null)
+					// No Python helper: the 1.5.x release ships a Rust exe with the manifest embedded.
+					// A ZIP can hold several exes (launcher, installer, the actual helper), so take the
+					// first one that really parses as a manifest, preferring those carrying
+					// unlock_digest. Picking the first .exe by name stranded valid releases.
+					var exeCandidates = new List<byte[]>();
+					foreach (ZipArchiveEntry exe in entries.FindAll(entry =>
+						Normalize(entry.FullName).EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
 					{
-						rustBytes = ReadAll(rustExe.Open(), (int)MaxEntryBytes);
-						if (IndexAscii(rustBytes, "unlock_digest") < 0)
+						try
 						{
-							rustBytes = null;
+							exeCandidates.Add(ReadAll(exe.Open(), (int)MaxEntryBytes));
+						}
+						catch
+						{
 						}
 					}
-					if (rustBytes == null)
+					RustManifest manifest = null;
+					foreach (byte[] bytes in exeCandidates.OrderByDescending(
+						b => IndexAscii(b, "unlock_digest") >= 0 ? 1 : 0))
+					{
+						try
+						{
+							manifest = ParseRustManifest(bytes);
+							break;
+						}
+						catch
+						{
+							// keep looking: a later exe may be the real Rust manifest
+						}
+					}
+					if (manifest == null)
 					{
 						throw new InvalidDataException("release ZIP has neither a Python helper nor a Rust manifest");
 					}
 					Match versionMatch = Regex.Match(Path.GetFileNameWithoutExtension(zipPath), @"(\d+\.\d+\.\d+)");
 					version = versionMatch.Success ? versionMatch.Groups[1].Value : "unknown";
 					SetProgress("正在解压发布包…", 55);
-					row = CreateRustRow(ParseRustManifest(rustBytes), version);
+					row = CreateRustRow(manifest, version);
 				}
 				else
 				{

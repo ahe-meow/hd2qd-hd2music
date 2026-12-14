@@ -1,12 +1,18 @@
-# Release workflow for HD2QD.HD2Music. Pushing a tag such as v2.3.8:
+# Release workflow for HD2QD.HD2Music. Pushing a tag such as v2.8.0:
 #   1. builds the system-decoder plugin on a runner GitHub hosts with that assembly version;
-#   2. has GitHub attest that the DLL was built from that tag's commit (build provenance);
-#   3. publishes the release with the DLL attached.
-# The community list's check requires step 2 for every version added after 2026-11-29 (see
+#   2. runs Verify's CI-safe protocol/state gate against that exact DLL;
+#   3. has GitHub attest that the DLL was built from that tag's commit (build provenance);
+#   4. publishes the release with the DLL attached and the committed bilingual notes.
+# The community list's check requires step 3 for every version added after 2026-11-29 (see
 # pat-pat-patrick/hd2qd-plugins, README, Community plugins, Requirements 2). Do not upload a DLL
 # by hand afterwards: a file built anywhere else has no attestation.
 # There is no embedded-ffmpeg build: playback uses Windows Media Foundation, and ffmpeg.exe is
 # an optional external fallback the player supplies.
+#
+# AGENTS.md §5: the notes in docs/release-notes/ must be previewed and APPROVED by the user
+# before the tag is pushed / this workflow is triggered. Never let an auto-generated body be the
+# final notes: a human-approved, complete Chinese + English document replaces it. DLLs come only from
+# this Actions build, with provenance.
 name: Release
 
 on:
@@ -37,8 +43,21 @@ jobs:
             -p:BaseIntermediateOutputPath=obj/default/ -p:Version=$version -o out
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      # build.bat runs tests/Verify.exe locally. Its off-screen WPF repaint checks are
-      # timing-sensitive on hosted runners, so they do not gate a release here.
+      # build.bat runs the full Verify suite locally, but its off-screen WPF repaint checks
+      # are timing-sensitive on hosted runners. --ci keeps the protocol/state gates (handshake,
+      # import, tickets, text, statistics, lyric supersede) and skips those visual checks, so
+      # a release is still gated on the assertions that protect users.
+      - name: Build the verification harness
+        shell: pwsh
+        run: |
+          dotnet build tests/Verify.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Verify protocol and state gates (CI-safe subset)
+        shell: pwsh
+        run: |
+          .\tests\bin\Release\net48\Verify.exe "out/HD2QD.HD2Music.dll" --ci
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
@@ -51,5 +70,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = "$env:GITHUB_REF_NAME".TrimStart("v")
+          # AGENTS.md §5: an approved notes file must be committed for this exact version.
+          $notes = "docs/release-notes/v$version.md"
+          if (-not (Test-Path $notes)) { throw "missing approved bilingual release notes: $notes" }
           gh release create "$env:GITHUB_REF_NAME" "out/HD2QD.HD2Music.dll" `
-            --verify-tag --title "HD2 音乐 $version" --generate-notes
+            --verify-tag --title "HD2 音乐 $version" --notes-file $notes

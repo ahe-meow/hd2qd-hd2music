@@ -28,13 +28,24 @@ internal static class OnlineLyricFallback
     /// (or a throwing transport) return an empty list so the player simply shows no lyric.</summary>
     internal static List<LyricLine> Resolve(string title, string artist, string album, int durationSec, Func<string, string> send)
     {
+        return ResolveGated(title, artist, album, durationSec, send, null);
+    }
+
+    /// <summary>Same chain as <see cref="Resolve"/>, but re-checks <paramref name="stillCurrent"/>
+    /// before every network step. The opt-in can issue up to three sequential HTTP calls here;
+    /// on the command worker a newer play request or Stop must be able to cut the chain short
+    /// instead of waiting for every response. A superseded chain returns an empty list.</summary>
+    internal static List<LyricLine> ResolveGated(string title, string artist, string album, int durationSec,
+        Func<string, string> send, Func<bool> stillCurrent)
+    {
         var empty = new List<LyricLine>();
         if (send == null)
         {
             return empty;
         }
+        Func<bool> current = () => stillCurrent == null || stillCurrent();
         string query = Join(title, artist, album);
-        if (string.IsNullOrEmpty(query))
+        if (string.IsNullOrEmpty(query) || !current())
         {
             return empty;
         }
@@ -61,6 +72,10 @@ internal static class OnlineLyricFallback
             {
                 { "g_tk", "5381" }, { "format", "json" }, { "data", Util.Serialize(payload) }
             });
+            if (!current())
+            {
+                return empty;
+            }
             Dictionary<string, object> root = Util.Obj(Util.Parse(send(searchUrl)));
             Dictionary<string, object> body = Walk(Walk(Walk(root, "req"), "data"), "body");
             foreach (object item in Util.List(body != null && body.TryGetValue("songlist", out object list) ? list : null))
@@ -77,7 +92,7 @@ internal static class OnlineLyricFallback
             // A malformed or unreachable search is a miss, not a reason to fail playback.
         }
 
-        if (!string.IsNullOrEmpty(songmid))
+        if (!string.IsNullOrEmpty(songmid) && current())
         {
             try
             {
@@ -85,10 +100,14 @@ internal static class OnlineLyricFallback
                 {
                     { "songmid", songmid }, { "g_tk", "5381" }, { "format", "json" }, { "nobase64", "1" }
                 });
+                if (!current())
+                {
+                    return empty;
+                }
                 Dictionary<string, object> lyricRoot = Util.Obj(Util.Parse(send(lyricUrl)));
                 string lyric = Plain(Util.Str(lyricRoot, "lyric"));
                 string translation = Plain(Util.Str(lyricRoot, "translyric"));
-                if (!string.IsNullOrEmpty(lyric))
+                if (!string.IsNullOrEmpty(lyric) && current())
                 {
                     List<LyricLine> rows = Lyrics.Build("", lyric, translation);
                     if (rows.Count > 0)
@@ -103,6 +122,10 @@ internal static class OnlineLyricFallback
             }
         }
 
+        if (!current())
+        {
+            return empty;
+        }
         try
         {
             string lrclibUrl = LrclibUrl + HttpJson.Query(new Dictionary<string, string>
@@ -111,9 +134,13 @@ internal static class OnlineLyricFallback
                 { "artist_name", artist ?? "" },
                 { "duration", durationSec.ToString(CultureInfo.InvariantCulture) }
             });
+            if (!current())
+            {
+                return empty;
+            }
             Dictionary<string, object> lrclibRoot = Util.Obj(Util.Parse(send(lrclibUrl)));
             string synced = Util.Str(lrclibRoot, "syncedLyrics");
-            if (!string.IsNullOrEmpty(synced))
+            if (!string.IsNullOrEmpty(synced) && current())
             {
                 List<LyricLine> rows = Lyrics.Build("", synced, "");
                 if (rows.Count > 0)
