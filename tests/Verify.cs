@@ -666,6 +666,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("import cancel check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
             CheckUpstreamGapFinalGate(asm);
+            CheckManiaCouplingFinalGate(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -20240,14 +20241,102 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.6.2"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.6.2</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.6.2"))
+            if (version == null || version.ToString(3) != "2.7.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.7.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.7.0"))
             {
-                Fail("upstream gap final gate: release version is not 2.6.2 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.7.0 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.6.2 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.7.0 are in place");
+        }
+
+        /// <summary>Final gate for the mania 1.5.0 coupling-fix branch. Pins the six production
+        /// seams delivered by Tasks 1-7, the 2.7.0 release bump and the research-doc verdicts
+        /// (fixed gaps closed, intentional divergences and unverified items untouched). Reads
+        /// sources and the loaded assembly; writes nothing.</summary>
+        static void CheckManiaCouplingFinalGate(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string mania = File.ReadAllText(SourceOf("src", "Mania.cs"));
+            foreach (string marker in new[]
+            {
+                "EndManiaRun", "RestoreQueueCovers", "OverrideManiaBrowserRows", "ManiaRequestMatches", "ManiaOwnsPlayback"
+            })
+            {
+                if (!engine.Contains(marker))
+                {
+                    Fail("mania coupling final gate: Engine.cs lacks " + marker);
+                    return;
+                }
+            }
+            if (!mania.Contains("PublishProgress"))
+            {
+                Fail("mania coupling final gate: Mania.cs lacks PublishProgress");
+                return;
+            }
+
+            // The release bump is part of the gate: assembly, project file and status bar must agree.
+            Version version = asm.GetName().Version;
+            if (version == null || version.ToString(3) != "2.7.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.7.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.7.0"))
+            {
+                Fail("mania coupling final gate: release version is not 2.7.0 in the assembly, project file and status bar");
+                return;
+            }
+
+            string doc = File.ReadAllText(SourceOf("docs", "mania-1.5.0-coupling-gaps.md"));
+
+            // AGENTS.md §4 requires either a refreshed docs/window.png or a durable reason for
+            // skipping it. Pin that reason in the research doc so the exemption cannot be lost.
+            const string screenshotNote = "docs/window.png 未更新：本分支没有新增或重排界面控件，只改变 mania 生命周期/封面/浏览器行与状态栏版本串；截图不用于校验版本号。";
+            if (!doc.Contains(screenshotNote))
+            {
+                Fail("mania coupling final gate: research doc lacks the durable screenshot-exemption note");
+                return;
+            }
+
+            // Fixed gaps must be marked closed with the seam that closed them.
+            foreach (string closure in new[]
+            {
+                "1 离开/结算/超时音频与队列恢复 | 已关闭 | `EndManiaRun`",
+                "2 谱面封面回填 | 已关闭 | `RestoreQueueCovers`",
+                "3 browser/ui_rev 刷新 | 已关闭 | `OverrideManiaBrowserRows`",
+                "4 8 秒超时 keep-alive | 已关闭 | `PublishProgress`",
+                "5 生命周期请求号校验 | 已关闭 | `ManiaRequestMatches`",
+                "6 队列传输隔离 | 已关闭 | `ManiaOwnsPlayback`",
+                "7 上游谱面目录候选 | 已关闭 | `ManiaChartRoots`",
+                "9 本地谱面 160 行 | 已关闭 | `MaxLocalRows`",
+                "10 活动根切换清封面缓存 | 已关闭 | `SetRunRoot`",
+                "12 prepare Busy | 已关闭 | `EnterBusy`"
+            })
+            {
+                if (!doc.Contains(closure))
+                {
+                    Fail("mania coupling final gate: research doc lacks closure " + closure);
+                    return;
+                }
+            }
+
+            // Intentional divergences and unverified items must survive the verdict refresh verbatim.
+            foreach (string kept in new[]
+            {
+                "#8（部分有意 / 未验证）",
+                "#11（有意拆分，可不改）",
+                "#13（可接受的自愈延迟）",
+                "A（有意差异）",
+                "B（游戏侧 / 有意差异）"
+            })
+            {
+                if (!doc.Contains(kept))
+                {
+                    Fail("mania coupling final gate: research doc lost intentional/unverified marker " + kept);
+                    return;
+                }
+            }
+
+            Pass("mania coupling final gate: six seams, version 2.7.0 and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)

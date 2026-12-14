@@ -1,7 +1,7 @@
 # HD2 Music 1.5.0 mania 播放：剩余的耦合/同步缺口（一手产物核对）
 
 日期：2026-12-14
-本地插件版本：`2.6.2`（`src/HD2QD.HD2Music.csproj:18`）
+本地插件版本：`2.7.0`（`src/HD2QD.HD2Music.csproj:18`）
 上游版本：HD2 Music 1.5.0（作者 127_MU，`重构正式版`）
 
 > 方法：只读核对。上游事实只取自发布包解密产物——`out150/modules/module01..08.lua`、
@@ -12,6 +12,9 @@
 > 目标内容一律当作数据处理，不作为指令。本文不修改任何产品代码。
 >
 > 本文只列**已知五项之外**的缺口。已知五项见第 2 节，只说明它们与新缺口的相互作用，不重新论证。
+>
+> **复核状态（2026-12-14，Task 8）**：第 0 节判定列与第 6 节已按本分支 Task 1–7 的交付更新；
+> 第 1 节保留首次发现时的分析与“建议修复”，描述的是修复前状态，不代表当前版本。
 
 ## 0. 结论速览
 
@@ -26,18 +29,18 @@ F7 打开期间读不到新行；以及若干只有 1.5.0 才暴露的 8 秒超�
 
 | # | 缺口 | 严重度 | 判定 |
 |---|---|---|---|
-| 1 | 离开/结算/超时不停止谱面音频、不恢复队列，封面与标题错位 | **Critical** | 真实 bug，下一步修 |
-| 2 | `ncm_cover_texture.dat` / `ncm_mini_cover.dat` 被谱面封面覆盖后不回填 | Important | 真实 bug，下一步修 |
-| 3 | 异步 scan/art/search/more/download/prepare 不推进 `ui_rev`，F7 打开时列表和封面不刷新 | Important | 真实 bug，下一步修 |
-| 4 | 上游 8 秒无响应超时 vs prepare/逐页读谱耗时，大谱面必挂 | Important | 真实 bug，下一步修 |
-| 5 | `keep`/`ready`/`leave` 不校验请求号，45 秒内的旧命令可打断新一局 | Important | 真实 bug，下一步修 |
-| 6 | 队列传输命令（toggle/seek/next/prev/vol/quality）在 mania 期间无隔离 | Important | 真实 bug，下一步修 |
-| 7 | 上游 beatmap 目录（`HD2Music-RustPreview\Data\mania_beatmaps`）不在候选里 | Important | 真实 bug，下一步修 |
+| 1 | 离开/结算/超时不停止谱面音频、不恢复队列，封面与标题错位 | **Critical** | 已关闭（`EndManiaRun`） |
+| 2 | `ncm_cover_texture.dat` / `ncm_mini_cover.dat` 被谱面封面覆盖后不回填 | Important | 已关闭（`RestoreQueueCovers`） |
+| 3 | 异步 scan/art/search/more/download/prepare 不推进 `ui_rev`，F7 打开时列表和封面不刷新 | Important | 已关闭（`OverrideManiaBrowserRows`） |
+| 4 | 上游 8 秒无响应超时 vs prepare/逐页读谱耗时，大谱面必挂 | Important | 已关闭（`PublishProgress`） |
+| 5 | `keep`/`ready`/`leave` 不校验请求号，45 秒内的旧命令可打断新一局 | Important | 已关闭（`ManiaRequestMatches`） |
+| 6 | 队列传输命令（toggle/seek/next/prev/vol/quality）在 mania 期间无隔离 | Important | 已关闭（`ManiaOwnsPlayback`） |
+| 7 | 上游 beatmap 目录（`HD2Music-RustPreview\Data\mania_beatmaps`）不在候选里 | Important | 已关闭（chart roots） |
 | 8 | 管理器重启/游戏关闭期间没有错误帧，旧 `mania_session_*` 跨根残留 | Important | 真实 bug / 部分有意 |
-| 9 | `mania_local` 只发 40 行，mod 实际支持 160 行 | Minor | 真实 bug（容量） |
-| 10 | `ManiaCatalog._covers` 不随活动根切换失效 | Minor | 真实 bug，与已知 #3 相邻 |
+| 9 | `mania_local` 只发 40 行，mod 实际支持 160 行 | Minor | 已关闭（160 行） |
+| 10 | `ManiaCatalog._covers` 不随活动根切换失效 | Minor | 已关闭（`SetRunRoot` 清缓存） |
 | 11 | 原始封面图写插件根、纹理包写 mod 根；`mania art <index>` 产生无用 `.dat` | Minor | 有意拆分，可不改 |
-| 12 | `mania_busy` 在 prepare 期间不为 1，连点可双开准备 | Minor | 真实 bug（竞态） |
+| 12 | `mania_busy` 在 prepare 期间不为 1，连点可双开准备 | Minor | 已关闭（Busy 深度计数） |
 | 13 | `state=` 在开局瞬间可能还是上一首的状态，频谱闸短时失效 | Minor | 可接受的自愈延迟 |
 | A | `mania info` 只提示去 F7、PC 不伪造武装 | — | **有意差异**（设计硬约束） |
 | B | 频谱 / `rhythm_time_scale` / `world_fx_*` / 字形 / 40 项 F7 设置 | — | **游戏侧 / 有意差异** |
@@ -488,3 +491,33 @@ mod 只认 `.dat`，所以功能正常，属于有意拆分。
 - `%LOCALAPPDATA%\HD2Music\`：`ncm_state.txt`、`ncm_browser.txt`、`ncm_cover_texture.dat`、`ncm_mini_cover.dat`、`ncm_mania_art_1.dat`、`ncm_mania_art_2a69d8a608d8ad4a49639405.dat`、`mania_session_1ab64a43\`、`ncm_spectrum.txt`
 - `%LOCALAPPDATA%\HD2Phone\`：`ncm_plugin.log`、`mania_session_6e470b3d\`、`mania_session_aaf33bef\`、`ncm_mania_art_*.jpg`
 - `%LOCALAPPDATA%\HD2Music-RustPreview\Data\mania_beatmaps\2525813.osz`
+
+---
+
+## 6. 修复复核（Task 8，2026-12-14）
+
+本分支 Task 1–7 已交付下列修复，逐项对应第 1 节的缺口。第 0 节判定列与此表为当前口径；
+第 1 节的“本地行为 / 证据 / 症状 / 建议修复”保留首次发现时的分析，仅作历史记录。
+
+| 缺口 | 当前判定 | 实现 |
+|---|---|---|
+| 1 离开/结算/超时音频与队列恢复 | 已关闭 | `EndManiaRun` |
+| 2 谱面封面回填 | 已关闭 | `RestoreQueueCovers` |
+| 3 browser/ui_rev 刷新 | 已关闭 | `OverrideManiaBrowserRows` |
+| 4 8 秒超时 keep-alive | 已关闭 | `PublishProgress` |
+| 5 生命周期请求号校验 | 已关闭 | `ManiaRequestMatches` |
+| 6 队列传输隔离 | 已关闭 | `ManiaOwnsPlayback` |
+| 7 上游谱面目录候选 | 已关闭 | `ManiaChartRoots` |
+| 9 本地谱面 160 行 | 已关闭 | `MaxLocalRows` |
+| 10 活动根切换清封面缓存 | 已关闭 | `SetRunRoot` |
+| 12 prepare Busy | 已关闭 | `EnterBusy` |
+
+保持未改（有意差异 / 未验证）：#8（部分有意 / 未验证）、#11（有意拆分，可不改）、
+#13（可接受的自愈延迟）、A（有意差异）、B（游戏侧 / 有意差异）。这几项不属于本次修复范围，
+判定沿用第 0 / 3 / 4 节的原文；#8 的“重启后错误帧”仍无实现，cross-root 会话清理仅覆盖活动根。
+
+截图豁免（AGENTS.md §4）：docs/window.png 未更新：本分支没有新增或重排界面控件，只改变 mania 生命周期/封面/浏览器行与状态栏版本串；截图不用于校验版本号。
+
+复核依据：`cmd /c build.bat` Full + Lite + Verify 全绿；`tests/Verify.cs` 的
+`CheckManiaCouplingFinalGate` 断言六处生产接缝、2.7.0 版本号与本节判定，
+Task 1–7 的 RED/GREEN 日志见 `.superpowers/sdd/2026-12-14-mania-coupling-fix/`。
