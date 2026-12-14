@@ -612,6 +612,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _lyricsSong = "";
 
+	/// <summary>Upstream 1.5.3 only repaints its F7 lyric hover bubble when preview_rev changes.
+	/// Bump the tick whenever a new row set is committed so reloading the same song still earns a
+	/// fresh revision. The published revision stays empty until the preview file exists on disk.</summary>
+	private int _lyricsRevisionTick;
+
+	private string _lyricPreviewRevision = "";
+
 	private string _spectrumKey = "";
 
 	private double _spectrumAt;
@@ -7389,6 +7396,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				collection = Api.LyricsFor(song);
 			}
+			List<LyricLine> previewLines = null;
+			string revision = "";
 			lock (_lock)
 			{
 				if (_index >= 0 && _index < _queueTracks.Count && _queueTracks[_index].Id == song)
@@ -7396,12 +7405,45 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_lyricsRows.Clear();
 					_lyricsRows.AddRange(collection);
 					_lyricsSong = song;
+					_lyricsRevisionTick++;
+					// snapshot under the lock: Publish and the lyric renderer read the live list
+					previewLines = new List<LyricLine>(_lyricsRows);
+					revision = _lyricsSong + "|" + previewLines.Count.ToString(CultureInfo.InvariantCulture)
+						+ "|" + _lyricsRevisionTick.ToString(CultureInfo.InvariantCulture);
 				}
+			}
+			// A stale revision must not repaint the game's hover bubble with a different file.
+			if (previewLines != null && !string.Equals(revision, _lyricPreviewRevision, StringComparison.Ordinal))
+			{
+				Util.AtomicWrite(ModPath("ncm_lyric_preview.txt"), BuildLyricPreview(revision, previewLines));
+				_lyricPreviewRevision = revision;
 			}
 		}
 		catch
 		{
 		}
+	}
+
+	/// <summary>The 1.5.3 game reads a revision line followed by "&lt;seconds F3&gt; TAB &lt;text&gt;"
+	/// rows from ncm_lyric_preview.txt whenever preview_rev changes. Hovering the progress bar
+	/// picks the line at that time; nothing here seeks the player.</summary>
+	internal static string BuildLyricPreview(string revision, IEnumerable<LyricLine> lines)
+	{
+		var body = new StringBuilder();
+		body.Append(revision ?? "").Append('\n');
+		if (lines != null)
+		{
+			foreach (LyricLine line in lines)
+			{
+				if (line == null)
+				{
+					continue;
+				}
+				body.Append(line.At.ToString("F3", CultureInfo.InvariantCulture))
+					.Append('\t').Append(line.Text ?? "").Append('\n');
+			}
+		}
+		return body.ToString();
 	}
 
 	private void RecordPosition(int index)
@@ -8540,6 +8582,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string text2 = "";
 		string text3 = "";
 		string text4 = "";
+		string previewRevision = "";
 		string state;
 		string account;
 		string notice;
@@ -8620,6 +8663,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list5 = new List<RadioChannel>(_radios);
 			list6 = new List<Track>(_podcastTracks);
 			list7 = new List<LyricLine>(_lyricsRows);
+			previewRevision = _lyricPreviewRevision;
 			searchSerial = _searchSerial;
 			searchKeyword = _searchKeyword;
 			searchState = _searchState;
@@ -8969,6 +9013,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (!string.IsNullOrEmpty(_playAck))
 		{
 			list8.Add("play_ack=" + Util.Clean(_playAck));
+		}
+		if (!string.IsNullOrEmpty(previewRevision))
+		{
+			// the mod reads ncm_lyric_preview.txt only when this revision changes
+			list8.Add("preview_rev=" + Util.Clean(previewRevision));
 		}
 		OverrideManiaStateRows(list8);
 		AppendRoomRows(list8, index2 + 1);

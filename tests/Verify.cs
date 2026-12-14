@@ -686,6 +686,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckManiaCouplingFinalGate(asm);
             Check153Handshake(asm);
             CheckPlayTicket(asm);
+            CheckLyricPreview(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -21210,6 +21211,141 @@ namespace Hd2Qd.HD2Music.Verify
                 try { ((IDisposable)probe).Dispose(); } catch { }
             }
             Pass("play ticket parser, state rows and legacy-compatible playlist play are pinned");
+        }
+
+        /// <summary>The 1.5.3 mod reads ncm_lyric_preview.txt only when preview_rev changes: the
+        /// first line is the revision and every following line is &lt;seconds F3&gt; TAB &lt;lyric&gt;.
+        /// Pin the format at runtime, not just with source markers, and drive the real LoadLyrics /
+        /// Publish path so the file and the state row are both produced from _lyricsRows.</summary>
+        static void CheckLyricPreview(Assembly asm)
+        {
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string load = MethodBody(engineSource, "private void LoadLyrics(string song, string localPath = \"\")");
+            string publishBody = MethodBody(engineSource, "private void Publish()");
+            if (load == null || publishBody == null
+                || !load.Contains("_lyricsRevisionTick++")
+                || !load.Contains("new List<LyricLine>(_lyricsRows)")
+                || !load.Contains("ncm_lyric_preview.txt")
+                || !load.Contains("_lyricPreviewRevision")
+                || !load.Contains("string.Equals(revision, _lyricPreviewRevision")
+                || !publishBody.Contains("preview_rev="))
+            {
+                Fail("lyric preview: LoadLyrics must tick the revision and write from a _lyricsRows snapshot, and Publish must add preview_rev=");
+                return;
+            }
+            const string writer = "ModPath(\"ncm_lyric_preview.txt\")";
+            if (!load.Contains(writer)
+                || engineSource.Split(new[] { writer }, StringSplitOptions.None).Length - 1 != 1)
+            {
+                Fail("lyric preview: ncm_lyric_preview.txt must have exactly one write site, from _lyricsRows");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            MethodInfo build = engineType.GetMethod("BuildLyricPreview",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            ParameterInfo[] buildArgs = build?.GetParameters();
+            Type typedLines = typeof(List<>).MakeGenericType(lineType);
+            if (build == null || build.ReturnType != typeof(string) || buildArgs == null || buildArgs.Length != 2
+                || buildArgs[0].ParameterType != typeof(string)
+                || !buildArgs[1].ParameterType.IsAssignableFrom(typedLines))
+            {
+                Fail("lyric preview: Engine.BuildLyricPreview(string, IEnumerable<LyricLine>) is missing");
+                return;
+            }
+
+            var lines = (System.Collections.IList)Activator.CreateInstance(typedLines);
+            Action<double, string> addLine = (at, text) =>
+            {
+                object row = Activator.CreateInstance(lineType);
+                lineType.GetField("At").SetValue(row, at);
+                lineType.GetField("Text").SetValue(row, text);
+                lines.Add(row);
+            };
+            addLine(0.0, "第一句");
+            addLine(12.345, "second line");
+            string output = build.Invoke(null, new object[] { "song-1|2|7", lines }) as string ?? "";
+            string[] rows = output.Split('\n');
+            if (rows.Length != 4 || rows[0] != "song-1|2|7" || rows[3] != ""
+                || rows[1] != "0.000\t第一句" || rows[2] != "12.345\tsecond line")
+            {
+                Fail("lyric preview: BuildLyricPreview must emit the revision then <seconds F3> TAB <text> rows: "
+                    + output.Replace("\n", "\\n"));
+                return;
+            }
+            foreach (string row in rows.Skip(1).Take(rows.Length - 2))
+            {
+                if (!Regex.IsMatch(row, @"^\d+\.\d+\t"))
+                {
+                    Fail("lyric preview: row does not match ^\\d+\\.\\d+\\t: " + row);
+                    return;
+                }
+            }
+
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo loadLyrics = engineType.GetMethod("LoadLyrics", f);
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            FieldInfo revisionField = engineType.GetField("_lyricPreviewRevision", f);
+            FieldInfo tickField = engineType.GetField("_lyricsRevisionTick", f);
+            FieldInfo rootField = engineType.GetField("Root");
+            if (loadLyrics == null || publish == null || revisionField == null || tickField == null
+                || rootField == null)
+            {
+                Fail("lyric preview: LoadLyrics/Publish/revision seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-lyricpreview-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                rootField.SetValue(engine, root);
+                // Publish reports Player.GameWatch, so give it the same probe the other
+                // state-file checks use instead of depending on a background connect.
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                engineType.GetField("_lyricsEnabled", f).SetValue(engine, true);
+                Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "song-1");
+                ((System.Collections.IList)engineType.GetField("_queueTracks", f).GetValue(engine)).Add(track);
+                engineType.GetField("_index", f).SetValue(engine, 0);
+                string lrc = Path.Combine(root, "song.lrc");
+                File.WriteAllText(lrc, "[00:00.00]第一句\n[00:12.34]second line\n", Encoding.UTF8);
+
+                loadLyrics.Invoke(engine, new object[] { "song-1", lrc });
+                string previewFile = Path.Combine(root, "ncm_lyric_preview.txt");
+                if (!File.Exists(previewFile))
+                {
+                    Fail("lyric preview: LoadLyrics did not publish ncm_lyric_preview.txt");
+                    return;
+                }
+                string preview = File.ReadAllText(previewFile);
+                string revision = revisionField.GetValue(engine) as string ?? "";
+                if ((int)tickField.GetValue(engine) != 1 || revision != "song-1|2|1"
+                    || preview.Split('\n')[0] != revision || !preview.Contains("0.000\t第一句"))
+                {
+                    Fail("lyric preview: file/revision did not follow the replaced _lyricsRows: "
+                        + preview.Replace("\n", "\\n") + " rev=" + revision);
+                    return;
+                }
+
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (!state.Contains("preview_rev=" + revision))
+                {
+                    Fail("lyric preview: ncm_state.txt does not advertise preview_rev=" + revision);
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("lyric preview format, single _lyricsRows writer, revision gate and state row are pinned");
         }
 
         static bool Same(string left, string right) =>
