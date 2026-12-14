@@ -723,6 +723,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPlayTicket(asm);
             CheckLyricPreview(asm);
             CheckMusicStats(asm);
+            CheckPlaybackFault(asm);
             CheckStateSource(asm);
             CheckPendingPlayListIds(asm);
             CheckResumeRetriesDoNotInflateStats(asm);
@@ -777,6 +778,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("play ticket", () => CheckPlayTicket(asm));
             gate("lyric preview", () => CheckLyricPreview(asm));
             gate("music stats", () => CheckMusicStats(asm));
+            gate("playback fault", () => CheckPlaybackFault(asm));
             gate("state source", () => CheckStateSource(asm));
             gate("pending play list ids", () => CheckPendingPlayListIds(asm));
             gate("resume stats", () => CheckResumeRetriesDoNotInflateStats(asm));
@@ -21905,6 +21907,83 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(stateRoot, true); } catch { }
             }
             Pass("music stats strings, local date/year counts, tie-break, 2000 cap and 1.5.3 state rows are pinned");
+        }
+
+        /// <summary>Giving up on playback used to leave <c>_playbackFault</c> empty, so the 1.5.3
+        /// "播放恢复" modal (status.playback_fault) and the plugin's own fault bar never appeared.
+        /// The give-up branch sets "output" when the chosen output device fell back, else "audio";
+        /// a user-initiated play clears it; Snapshot and ncm_state.txt carry the value.</summary>
+        static void CheckPlaybackFault(Assembly asm)
+        {
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string recover = MethodBody(engineSource, "private void Recover()");
+            string start = MethodBody(engineSource, "private void StartPlayAt(int index, double position, bool keepResumeAttempts = false)");
+            if (recover == null || start == null
+                || !recover.Contains("_playbackFault = ")
+                || !recover.Contains("\"output\"")
+                || !start.Contains("_playbackFault = \"\""))
+            {
+                Fail("playback fault: Recover must set output/audio faults and StartPlayAt must clear them");
+                return;
+            }
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo fault = engineType.GetField("_playbackFault", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (snapshot == null || fault == null)
+            {
+                Fail("playback fault: Snapshot/_playbackFault seams are missing");
+                return;
+            }
+            object probe = engineOf(asm);
+            try
+            {
+                fault.SetValue(probe, "output");
+                object state = snapshot.Invoke(probe, null);
+                string visible = (string)state.GetType().GetField("PlaybackFault").GetValue(state);
+                if (visible != "output")
+                {
+                    Fail("playback fault: UiState.PlaybackFault must mirror _playbackFault (got " + (visible ?? "null") + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)probe).Dispose(); } catch { }
+            }
+
+            // The same value must reach ncm_state.txt, which the mod reads for its recovery modal.
+            MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo engineRoot = engineType.GetField("Root");
+            if (publish == null || engineRoot == null)
+            {
+                Fail("playback fault: Engine.Publish/Root seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string stateRoot = Path.Combine(Path.GetTempPath(), "hd2qd-playfault-state-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stateRoot);
+            try
+            {
+                engineRoot.SetValue(engine, stateRoot);
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(stateRoot, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                fault.SetValue(engine, "output");
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(stateRoot, "ncm_state.txt"));
+                if (!state.Contains("playback_fault=output\n"))
+                {
+                    Fail("playback fault: ncm_state.txt must carry playback_fault=output:\n" + state);
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(stateRoot, true); } catch { }
+            }
+            Pass("playback fault: give-up faults reach ncm_state.txt and the plugin fault bar");
         }
 
         /// <summary>1.5.3 compares the state row <c>source</c> to the helper's own vocabulary

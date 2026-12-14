@@ -5000,7 +5000,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				Radios = new List<RadioChannel>(_radios),
 				PodcastTracks = new List<Track>(_podcastTracks),
 				Source = string.IsNullOrEmpty(_currentListId) ? "" : _currentListId,
-				LocalNotice = _localNotice
+				LocalNotice = _localNotice,
+				PlaybackFault = _playbackFault
 			};
 			lock (_localGate)
 			{
@@ -6998,6 +6999,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		_playbackFault = "";
 		ResetMix();
 		Track track;
 		object token;
@@ -8239,6 +8241,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (giveUp)
 			{
 				_state = "idle";
+				_playbackFault = _audioFallback ? "output" : "audio";
 				_notice = heard
 					? (string.IsNullOrEmpty(_playbackError) ? "续播失败，点播放从原处重试" : "续播失败：" + _playbackError)
 					: (string.IsNullOrEmpty(_playbackError) ? "" : "播放启动失败：" + _playbackError);
