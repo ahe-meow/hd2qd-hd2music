@@ -441,6 +441,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("mania scan dedupe check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaCrossRootDuplicate(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("mania cross-root dedupe check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckManiaLeaveKeepsFreshSession(asm); }
             catch (Exception e)
             {
@@ -7638,6 +7644,60 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
             Pass("mania scan drops repeats while one is pending and runs again once it finishes");
+        }
+
+        /// <summary>One physical chart copied into both the plugin's writable root and the upstream
+        /// auxiliary root must produce exactly one local row and one mania_local row. The 1.5.0
+        /// multi-root scan added the same .osz twice under two different path-hash ids, so both
+        /// the PC UI and the mod's F7 list showed the same chart twice.</summary>
+        static void CheckManiaCrossRootDuplicate(Assembly asm)
+        {
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            MethodInfo scan = catalogType.GetMethod("Scan");
+            MethodInfo stateRows = catalogType.GetMethod("StateRows");
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo setChartRoots = catalogType.GetMethod("SetChartRoots", instance);
+            FieldInfo entriesField = catalogType.GetField("Entries");
+            if (scan == null || stateRows == null || setChartRoots == null || entriesField == null)
+            {
+                Fail("mania cross-root dedupe: ManiaCatalog Scan/StateRows/SetChartRoots/Entries seam is missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-crossroot-" + Guid.NewGuid().ToString("N"));
+            string own = Path.Combine(root, "mania_beatmaps");
+            string upstream = Path.Combine(root, "upstream", "mania_beatmaps");
+            Directory.CreateDirectory(own);
+            Directory.CreateDirectory(upstream);
+            byte[] osz = ManiaOsz("Cross Root Song");
+            // Exact reproduction of the user's machine: one chart, same name, in both roots.
+            File.WriteAllBytes(Path.Combine(own, "2525813.osz"), osz);
+            File.WriteAllBytes(Path.Combine(upstream, "2525813.osz"), osz);
+            try
+            {
+                object catalog = Activator.CreateInstance(catalogType, root);
+                setChartRoots.Invoke(catalog, new object[] { new[] { own, upstream } });
+                scan.Invoke(catalog, null);
+                var entries = (System.Collections.IList)entriesField.GetValue(catalog);
+                if (entries.Count != 1)
+                {
+                    Fail("mania cross-root dedupe: one chart in two roots produced " + entries.Count
+                        + " local rows (expected 1)");
+                    return;
+                }
+                int published = ((IEnumerable<string>)stateRows.Invoke(catalog, null))
+                    .Count(x => x.StartsWith("mania_local=", StringComparison.Ordinal));
+                if (published != 1)
+                {
+                    Fail("mania cross-root dedupe: F7 state published " + published
+                        + " mania_local rows (expected 1)");
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("one chart copied into two scan roots yields a single local row and mania_local row");
         }
 
         /// <summary>Leave's wildcard cleanup ran while Prepare (on the worker) had just created its

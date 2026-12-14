@@ -259,6 +259,10 @@ public sealed class ManiaCatalog
 		// Read every .osz into a private list first: the previous rows stay readable for the
 		// whole scan and a failed scan keeps the last good catalog instead of blanking it.
 		var rows = new List<ManiaEntry>();
+		// The upstream folder is an auxiliary candidate: a chart already picked up from the
+		// plugin's own (earlier) root must not be published again under a different path-hash
+		// id. The .osz name is the chart's sid, so it identifies one physical chart in both roots.
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		string notice;
 		try
 		{
@@ -274,7 +278,7 @@ public sealed class ManiaCatalog
 					.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
 				{
 					ManiaEntry entry = Read(path);
-					if (entry != null)
+					if (entry != null && seen.Add(Path.GetFileName(path)))
 					{
 						rows.Add(entry);
 					}
