@@ -21921,6 +21921,7 @@ namespace Hd2Qd.HD2Music.Verify
             if (recover == null || start == null
                 || !recover.Contains("_playbackFault = ")
                 || !recover.Contains("\"output\"")
+                || !recover.Contains("\"audio\"")
                 || !start.Contains("_playbackFault = \"\""))
             {
                 Fail("playback fault: Recover must set output/audio faults and StartPlayAt must clear them");
@@ -21929,14 +21930,34 @@ namespace Hd2Qd.HD2Music.Verify
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
             MethodInfo snapshot = engineType.GetMethod("Snapshot", BindingFlags.Instance | BindingFlags.Public);
             FieldInfo fault = engineType.GetField("_playbackFault", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (snapshot == null || fault == null)
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo engineRoot = engineType.GetField("Root");
+            MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (snapshot == null || fault == null || lockedOut == null || playerField == null
+                || engineRoot == null || publish == null)
             {
-                Fail("playback fault: Snapshot/_playbackFault seams are missing");
+                Fail("playback fault: Snapshot/_playbackFault/_lockedOut/Player/Publish/Root seams are missing");
                 return;
             }
+            Type statsType = asm.GetType("Hd2Qd.HD2Music.MusicStats");
+            FieldInfo statsRoot = statsType == null ? null : statsType.GetField("RootOverride",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (statsRoot == null)
+            {
+                Fail("playback fault: MusicStats.RootOverride seam is missing");
+                return;
+            }
+
+            // Neither probe may touch the real %LOCALAPPDATA%\HD2Phone: Root points at a temp
+            // directory, and before Dispose() setting _lockedOut = true skips the stop log and
+            // state/owner deletes while Player = null skips WriteSetting/SaveQueue.
+            string snapRoot = Path.Combine(Path.GetTempPath(), "hd2qd-playfault-snap-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(snapRoot);
             object probe = engineOf(asm);
             try
             {
+                engineRoot.SetValue(probe, snapRoot);
                 fault.SetValue(probe, "output");
                 object state = snapshot.Invoke(probe, null);
                 string visible = (string)state.GetType().GetField("PlaybackFault").GetValue(state);
@@ -21948,27 +21969,25 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                lockedOut.SetValue(probe, true);
+                playerField.SetValue(probe, null);
                 try { ((IDisposable)probe).Dispose(); } catch { }
+                try { Directory.Delete(snapRoot, true); } catch { }
             }
 
             // The same value must reach ncm_state.txt, which the mod reads for its recovery modal.
-            MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
-            FieldInfo engineRoot = engineType.GetField("Root");
-            if (publish == null || engineRoot == null)
-            {
-                Fail("playback fault: Engine.Publish/Root seams are missing");
-                return;
-            }
-            object engine = engineOf(asm);
             string stateRoot = Path.Combine(Path.GetTempPath(), "hd2qd-playfault-state-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(stateRoot);
+            string savedStatsRoot = statsRoot.GetValue(null) as string;
+            object engine = engineOf(asm);
             try
             {
+                statsRoot.SetValue(null, stateRoot);
                 engineRoot.SetValue(engine, stateRoot);
                 Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
                 object player = Activator.CreateInstance(playerType,
                     Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(stateRoot, "ncm_game_alive.txt"));
-                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                playerField.SetValue(engine, player);
                 fault.SetValue(engine, "output");
                 publish.Invoke(engine, null);
                 string state = File.ReadAllText(Path.Combine(stateRoot, "ncm_state.txt"));
@@ -21980,7 +21999,10 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                lockedOut.SetValue(engine, true);
+                playerField.SetValue(engine, null);
                 try { ((IDisposable)engine).Dispose(); } catch { }
+                statsRoot.SetValue(null, savedStatsRoot);
                 try { Directory.Delete(stateRoot, true); } catch { }
             }
             Pass("playback fault: give-up faults reach ncm_state.txt and the plugin fault bar");

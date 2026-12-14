@@ -539,6 +539,8 @@
   "定位当前": "Locate current",
   "回到正在播放的曲目": "Jump to the playing track",
   "音频输出": "Audio output",
+  "output": "Output device",
+  "audio": "Audio",
   "跟随系统默认": "Follow system default",
   "左": "Left",
   "右": "Right",
