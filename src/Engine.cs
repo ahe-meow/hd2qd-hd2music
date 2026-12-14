@@ -130,6 +130,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// default Music folder; null uses the real LocalAppData Data root.</summary>
 	internal static string UpstreamMusicRootOverride;
 
+	static string UpstreamDataRoot => UpstreamMusicRootOverride
+		?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+			"HD2Music-RustPreview", "Data");
+
 	public readonly string Root;
 
 	internal string EffectiveModRoot => _dataHub != null ? _dataHub.ModRoot : Root;
@@ -1129,6 +1133,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_roomName = RoomDisplayName(_roomNickname);
 		_session = new RoomSession(this);
 		_mania = new ManiaCatalog(Root);
+		_mania.SetChartRoots(ManiaChartRoots());
 	}
 
 	private static readonly string OwnerPath = Path.Combine(Util.Root, "ncm_plugin_owner.txt");
@@ -1240,6 +1245,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		LoadHistory();
 		LoadAudioDevice();
 		_mania = new ManiaCatalog(Root);
+		_mania.SetChartRoots(ManiaChartRoots());
 		// one shot was the bug: a helper that was merely shutting down, or a second manager
 		// window, left this instance with the lock refusal it could never retry, and it spent
 		// the rest of the session doing nothing at all while its notice stayed stale
@@ -1648,13 +1654,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			yield return pluginDefault;
 		}
-		string upstreamRoot = UpstreamMusicRootOverride
-			?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-				"HD2Music-RustPreview", "Data");
+		string upstreamRoot = UpstreamDataRoot;
 		string upstreamMusic = Path.Combine(upstreamRoot, "Music");
 		if (seen.Add(upstreamMusic))
 		{
 			yield return upstreamMusic;
+		}
+	}
+
+	/// <summary>Chart roots the F7 catalog scans: the plugin's writable folder first, then the
+	/// upstream helper's Data\mania_beatmaps when it exists (the same Data root LocalDefaultFolders
+	/// uses for Music). The run-frame RootPath is deliberately not one of these — it follows the
+	/// active mod root, and downloads must stay in the plugin's own directory.</summary>
+	internal IEnumerable<string> ManiaChartRoots()
+	{
+		string own = Path.Combine(Root, "mania_beatmaps");
+		yield return own;
+		string upstream = Path.Combine(UpstreamDataRoot, "mania_beatmaps");
+		if (!string.Equals(upstream, own, StringComparison.OrdinalIgnoreCase) && Directory.Exists(upstream))
+		{
+			yield return upstream;
 		}
 	}
 
@@ -3270,6 +3289,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				rows.Add("track=" + (_trackFirst + i).ToString(CultureInfo.InvariantCulture) + "\t" + Util.Clean(track.Title) + "\t" + Util.Clean(track.Artist) + "\t" + Util.Clean(track.Album));
 			}
 		}
+		OverrideManiaBrowserRows(rows);
 		return rows;
 	}
 
@@ -3467,6 +3487,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// the run state can be driven without a decoder; production plays the extracted track.</summary>
 	internal static Func<string, object, double, bool> ManiaAudioStart = null;
 
+	/// <summary>Verify seam: capture the folder the F7 "folder" command opens instead of
+	/// launching explorer. Production leaves it null.</summary>
+	internal static Action<string> OpenChartFolder = null;
+
 	/// <summary>Verify seam: capture mania work instead of scheduling it, so a test can prove
 	/// a 128 MB prepare_play is never run on Player.Tick's state loop.</summary>
 	internal static Action<Action> ManiaPost = null;
@@ -3480,19 +3504,192 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// so injected transports run inline while the real ones go to the command worker.</summary>
 	void ManiaWork(Action action)
 	{
+		// ManiaCommand bumps at dispatch so the mod sees a pending change. The F7 browser
+		// snapshot is cached by ui_rev, so the worker must bump again once its rows are
+		// actually written; one bump up front leaves the finished list/cover invisible.
+		Action finished = delegate
+		{
+			try
+			{
+				action();
+			}
+			finally
+			{
+				NotebookBump();
+			}
+		};
 		if (ManiaPost != null)
 		{
-			ManiaPost(action);
+			ManiaPost(finished);
 			return;
 		}
 		if (ManiaCatalog.FetchPage != null && ManiaCatalog.FetchOsz != null)
 		{
-			action();
+			finished();
 		}
 		else
 		{
-			Post(action);
+			Post(finished);
 		}
+	}
+
+	/// <summary>The chart takes over StreamPlayer on ready. Save the queue slot it displaces
+	/// (media, token, position, state) so EndManiaRun can put it back instead of leaving a
+	/// silent queue row on screen with the queue's title.</summary>
+	private void CaptureQueueForMania()
+	{
+		if (_mania == null || Player == null)
+		{
+			return;
+		}
+		string url = Player.Url ?? "";
+		object current = Player.PlaybackGame;
+		if (string.IsNullOrEmpty(url) || current == null)
+		{
+			// Replay straight from the results screen has no queue audio in the player (the
+			// chart's Result closed it). Keep the slot saved by the first run of this chain.
+			return;
+		}
+		ManiaSession session = _mania.Session;
+		session.QueueMedia = url;
+		session.QueueToken = current;
+		session.QueuePosition = Math.Max(0.0, Player.Status.Pos);
+		lock (_lock)
+		{
+			session.QueueState = _state;
+		}
+	}
+
+	/// <summary>Prepare() overwrites ncm_cover_texture.dat / ncm_mini_cover.dat with chart art while
+	/// the engine keeps the queue's cover keys cached. Dropping the chart keys and the cached root
+	/// guard makes UpdateCovers rewrite both files from _queueTracks[_index] into the active root.
+	/// Chart art lives only on ManiaSession as a transient state-row override, never in the cache.</summary>
+	private void RestoreQueueCovers()
+	{
+		if (_mania == null)
+		{
+			return;
+		}
+		_mania.ClearNowPlayingArt();
+		lock (_lock)
+		{
+			// UpdateCovers trusts these keys and _coverRoot to decide the files are current. The
+			// chart replaced the files behind their back, so force one rewrite for the queue.
+			_coverRoot = "";
+			_coverTextureKey = "";
+			_coverPreviewKey = "";
+			_miniKey = "";
+		}
+		UpdateCovers();
+	}
+
+	/// <summary>The single teardown for a chart run: stop the chart audio that owns StreamPlayer,
+	/// clear the run frame, then resume the saved queue slot. Done/error stay visible to the mod
+	/// until it sends leave; the keep deadline covers a mod that never sends it at all.</summary>
+	private void EndManiaRun(bool restoreQueue)
+	{
+		if (_mania == null)
+		{
+			return;
+		}
+		ManiaSession session = _mania.Session;
+		// CaptureQueueForMania only runs on the mod's ready command, so during loading/ready (or
+		// after a failed chart start) the queue still owns StreamPlayer and no slot was saved.
+		// Stopping it and parking to paused there would kill normal playback and never resume it.
+		bool owned = session.PlayerOwned;
+		string media = session.QueueMedia;
+		object token = session.QueueToken;
+		double position = session.QueuePosition;
+		string state = session.QueueState;
+		if (owned)
+		{
+			try
+			{
+				if (Player != null)
+				{
+					Player.Stop();
+				}
+			}
+			catch
+			{
+			}
+		}
+		// Put the queue's cover back before clearing the chart session: the chart keys are still
+		// on ManiaSession here, and the rewrite must use the queue track that _index points at.
+		RestoreQueueCovers();
+		_mania.Leave();
+		bool restored = false;
+		if (owned && restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null
+			&& token == Player.GameWatch.Token)
+		{
+			try
+			{
+				double duration = 0.0;
+				if (_index >= 0 && _index < _queueTracks.Count)
+				{
+					duration = _queueTracks[_index].Duration;
+				}
+				ApplyAudioDevice();
+				if (Player.Start(media, token, position, state == "paused", duration))
+				{
+					lock (_lock)
+					{
+						_state = string.IsNullOrEmpty(state) ? "playing" : state;
+						_notice = "";
+						_resumePosition = null;
+					}
+					restored = true;
+				}
+			}
+			catch
+			{
+			}
+		}
+		if (owned && !restored)
+		{
+			// The chart audio has been stopped but no queue audio replaced it. Step() only resyncs
+			// _state while Player.Active, so leaving "playing" here would show a silent queue row
+			// with a playing badge. Park the transport and tell the user to start it again. A run
+			// that never owned the player keeps the queue's own playback and state untouched.
+			lock (_lock)
+			{
+				_state = "paused";
+				_notice = "谱面已结束，队列已暂停，点播放继续";
+				_resumePosition = null;
+			}
+		}
+	}
+
+	/// <summary>The 1.5.0 mod echoes its armed request id on every lifecycle command; ProcessCommands
+	/// keeps command files fresh for 45 s, so a leftover from the previous run can still land in a
+	/// new one. Reject a mismatched id before touching the session. Older mod builds send no id,
+	/// which stays accepted for compatibility.</summary>
+	bool ManiaRequestMatches(string arg)
+	{
+		if (_mania == null)
+		{
+			return false;
+		}
+		string[] parts = (arg ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+		string echoed = parts.Length == 0 ? "" : parts[parts.Length - 1];
+		return echoed.Length == 0 || echoed == _mania.Session.Request;
+	}
+
+	/// <summary>A mania run owns StreamPlayer from the F7 prepare until EndManiaRun puts the
+	/// displaced queue slot back. Its run frame stays live in every phase, so any non-empty phase
+	/// gates queue transport: a second decoder or a moved _index/_seekSerial would break the slot
+	/// the run will restore. Read the one ManiaSession, never a second cached ownership flag.</summary>
+	private bool ManiaOwnsPlayback => _mania != null && !string.IsNullOrEmpty(_mania.Session.Phase);
+
+	/// <summary>Only commands that cannot start a second decoder or move the displaced queue slot
+	/// survive while a chart owns StreamPlayer: chart lifecycle, snapshots, safe history checks and
+	/// removals, room, view, volume and audio-device setup (spec 1.6). history_play/history_continue
+	/// call StartPlayAt and are refused, as is the whole transport set. Everything else is refused.</summary>
+	private static bool ManiaCommandAllowed(string command)
+	{
+		return command == "mania" || command == "ui_view" || command == "together" || command == "room"
+			|| command == "vol_set" || command == "history_check" || command == "history_remove"
+			|| command == "audio_devices" || command == "audio_device" || command == "audio_test";
 	}
 
 	/// <summary>The mod sends its next-frame intent through ncm_cmd_*; keep is a deadline
@@ -3517,15 +3714,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (!_maniaScanPending)
 			{
 				_maniaScanPending = true;
+				// Busy must be visible on the state loop from the moment the pass is queued:
+				// the mod's mania_busy guard is the only thing stopping a double F7 press.
+				var scanCatalog = _mania;
+				scanCatalog.EnterBusy();
 				ManiaWork(delegate
 				{
 					try
 					{
-						_mania.Scan();
+						scanCatalog.Scan();
 					}
 					finally
 					{
 						_maniaScanPending = false;
+						scanCatalog.ExitBusy();
 					}
 				});
 			}
@@ -3576,8 +3778,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		case "folder":
 			try
 			{
-				Directory.CreateDirectory(_mania.Folder);
-				Process.Start(new ProcessStartInfo("explorer.exe", _mania.Folder) { UseShellExecute = true });
+				// The writable download root may be empty while an auxiliary scan root holds the
+				// charts; open the first root that actually exists instead of always _root.
+				string folder = _mania.FirstExistingChartRoot() ?? _mania.Folder;
+				if (OpenChartFolder != null)
+				{
+					OpenChartFolder(folder);
+				}
+				else
+				{
+					Directory.CreateDirectory(folder);
+					Process.Start(new ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = true });
+				}
 			}
 			catch
 			{
@@ -3609,23 +3821,59 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				object token = Player == null ? null : Player.GameWatch.Token;
 				// Publish loading before handing the archive to the command worker, exactly as
 				// upstream does; the extraction must never stall Player.Tick for up to 128 MB.
-				_mania.PrepareLoading(request, auto, token);
-				ManiaWork(() => _mania.Prepare(id, request, auto, token));
+				// Busy is set here, not inside the worker, so the next state snapshot already
+				// carries mania_busy=1 and a second F7 press cannot start a parallel prepare.
+				var prepareCatalog = _mania;
+				prepareCatalog.EnterBusy();
+				bool handedOff = false;
+				try
+				{
+					// PrepareLoading deliberately stays on the dispatch side for the immediate
+					// loading frame; it shares this busy scope, so a throw here cannot latch it.
+					prepareCatalog.PrepareLoading(request, auto, token);
+					ManiaWork(delegate
+					{
+						try
+						{
+							prepareCatalog.Prepare(id, request, auto, token);
+						}
+						finally
+						{
+							prepareCatalog.ExitBusy();
+						}
+					});
+					handedOff = true;
+				}
+				finally
+				{
+					// Once handed off the worker's finally owns the scope; before that, any throw
+					// from PrepareLoading or the handoff itself must release it.
+					if (!handedOff)
+					{
+						prepareCatalog.ExitBusy();
+					}
+				}
 			}
 			break;
 		case "replay":
 			{
 				string[] parts = arg.Split(' ');
-				if (parts.Length == 2 && _mania.IsDone() && parts[0] == _mania.Session.Request
-					&& _mania.Replay(parts[1]))
+				// Replay echoes the active request first and carries the replay's fresh request
+				// last; guard on the echoed one, not on the trailing token other commands use.
+				if (parts.Length == 2 && !string.IsNullOrEmpty(parts[0]) && ManiaRequestMatches(parts[0])
+					&& _mania.IsDone() && _mania.Replay(parts[1]))
 				{
 					_mania.Notice = "重玩准备中";
 				}
 			}
 			break;
 		case "ready":
+			if (!ManiaRequestMatches(arg)) break;
 			if (_mania.Session.Phase == "ready")
 			{
+				// Save the queue slot before the chart audio below replaces it; without this the
+				// run ends with a silent queue row wearing the queue's title.
+				CaptureQueueForMania();
 				string media = _mania.Session.Media;
 				double duration = _mania.Session.End / 1000.0;
 				object token = _mania.Session.Token;
@@ -3643,7 +3891,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					try
 					{
 						ApplyAudioDevice();
-						Player.Stop();
+						// Start() closes the previous source itself. Stopping here first would kill
+						// the displaced queue even when the chart decode then fails.
 						started = Player.Start(media, token, 0.0, false, duration);
 					}
 					catch
@@ -3651,6 +3900,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						started = false;
 					}
 				}
+				// Ownership begins only when chart audio actually took over StreamPlayer. Until
+				// this succeeds the queue still owns the player and teardown must leave it playing.
+				_mania.Session.PlayerOwned = started;
 				if (started)
 				{
 					_mania.SetPlaying(-3000);
@@ -3663,10 +3915,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			break;
 		case "keep":
+			if (!ManiaRequestMatches(arg)) break;
 			_mania.Touch(Now() + 5.0);
 			break;
 		case "leave":
-			_mania.Leave();
+			if (!ManiaRequestMatches(arg)) break;
+			EndManiaRun(true);
 			_mania.Notice = "已离开谱面";
 			break;
 		}
@@ -3687,6 +3941,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			int? result = Player.Result();
 			if (result.HasValue)
 			{
+				// done/error are terminal phases the mod uses to show results or replay. Keep the
+				// run frame until its leave command; EndManiaRun then stops the chart and restores
+				// the queue. A mod that never sends leave is caught by the keep deadline below.
 				int ended = (int)Math.Round(Player.EndedPosition * 1000.0) - 3000;
 				if (result.Value != 0)
 				{
@@ -3706,7 +3963,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		if (_mania.Session.Until > 0 && Now() > _mania.Session.Until)
 		{
-			_mania.Leave();
+			// A mod that stopped sending keep (game closed, results abandoned) never sends
+			// leave, so the plugin owns teardown here as well.
+			EndManiaRun(true);
 			_mania.Notice = "已离开谱面";
 		}
 	}
@@ -8170,18 +8429,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		rows.Add(prefix + value);
 	}
 
-	void OverrideManiaStateRows(List<string> rows)
+	ManiaSession ActiveManiaSession()
 	{
-		ManiaSession session = _mania != null && (_mania.Session.Phase == "playing" || _mania.Session.Phase == "ready")
+		return _mania != null && (_mania.Session.Phase == "playing" || _mania.Session.Phase == "ready")
 			? _mania.Session : null;
-		if (session == null)
-		{
-			return;
-		}
+	}
+
+	/// <summary>The chart's now-playing identity is what both published files must agree on: the
+	/// mod reads ncm_state.txt for the card and ncm_browser.txt while F7 is open.</summary>
+	void OverrideManiaNowPlayingRows(List<string> rows, ManiaSession session)
+	{
 		SetStateRow(rows, "title", Util.Clean(session.Title));
 		SetStateRow(rows, "artist", Util.Clean(session.Artist));
 		SetStateRow(rows, "playlist", "Mania 谱面");
 		SetStateRow(rows, "duration", (session.End / 1000.0).ToString("0.###", CultureInfo.InvariantCulture));
+		// These are transient now-playing rows for the chart's lifetime only. Never stamp the
+		// chart keys into _coverTextureKey/_miniKey: those describe the queue's cover files, and
+		// RestoreQueueCovers must be able to rewrite them when the run ends.
 		if (!string.IsNullOrEmpty(session.CoverKey))
 		{
 			SetStateRow(rows, "cover_key", session.CoverKey);
@@ -8191,6 +8455,29 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			SetStateRow(rows, "mini_texture_key", session.MiniKey);
 		}
+	}
+
+	/// <summary>F7 reads ncm_browser.txt instead of ncm_state.txt, so the chart's title, artist
+	/// and cover have to be stamped there as well or the F7 card keeps showing the queue song.
+	/// Queue rows are left alone: the mod pages its own queue_hit/track list from that file.</summary>
+	private void OverrideManiaBrowserRows(List<string> rows)
+	{
+		ManiaSession session = ActiveManiaSession();
+		if (session == null)
+		{
+			return;
+		}
+		OverrideManiaNowPlayingRows(rows, session);
+	}
+
+	void OverrideManiaStateRows(List<string> rows)
+	{
+		ManiaSession session = ActiveManiaSession();
+		if (session == null)
+		{
+			return;
+		}
+		OverrideManiaNowPlayingRows(rows, session);
 		rows.RemoveAll(line =>
 			line.StartsWith("lyric=", StringComparison.Ordinal)
 			|| line.StartsWith("lyric_pos=", StringComparison.Ordinal)
@@ -9118,6 +9405,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string value = ((num < 0) ? "" : text.Substring(num + 1));
 		if (text2 == null)
 		{
+			return;
+		}
+		// One parser for the mod's command files and the PC workbench: while a chart owns
+		// StreamPlayer, refuse every transport command before it can start a second decoder or
+		// move the queue slot the run will restore. Chart lifecycle and non-playback commands
+		// pass through unchanged, including the mod's keep/ready/leave on the mania path.
+		if (ManiaOwnsPlayback && !ManiaCommandAllowed(text2))
+		{
+			Notice("谱面演奏中，播放由谱面接管");
 			return;
 		}
 		if (GuestPlaybackCommands.Contains(text2) && string.Equals(RoomRole, "guest", StringComparison.Ordinal))

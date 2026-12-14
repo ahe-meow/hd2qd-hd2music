@@ -8,6 +8,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace Hd2Qd.HD2Music;
 
@@ -73,6 +74,17 @@ public sealed class ManiaSession
 	public bool Automatic;
 	public double Until;
 	public object Token;
+	/// <summary>Queue playback displaced by this chart run. Engine saves these the moment the
+	/// chart takes over StreamPlayer and replays them when the run ends, so leaving a chart does
+	/// not leave its audio running under the queue's title (or a silent queue row on screen).</summary>
+	public string QueueMedia = "";
+	public object QueueToken;
+	public double QueuePosition;
+	public string QueueState = "";
+	/// <summary>True only after the mod's ready command actually handed StreamPlayer to the chart.
+	/// During loading/ready (or after a failed start) the queue still owns the player, so teardown
+	/// must not Stop() it or park _state; only restore covers and clear the run frame.</summary>
+	public bool PlayerOwned;
 }
 
 /// <summary>One Sayobot beatmapset as the 1.3.9 F7 online page draws it: sid, title, artist,
@@ -97,12 +109,24 @@ public sealed class ManiaCatalog
 	const int SayoPageSize = 25;
 	const int MaxArchive = 128 * 1024 * 1024;
 	const int MaxCoverKeys = 8;
+	/// <summary>The mod parses at most this many mania_local rows per F7 page.</summary>
+	const int MaxLocalRows = 160;
 
 	/// <summary>Offline transport seams for Verify. Null means use the real Sayobot HTTP call.</summary>
 	internal static Func<string, int, string> FetchPage = null;
 	internal static Func<string, byte[]> FetchOsz = null;
+	/// <summary>Verify seam: a throw here proves a PrepareLoading fault cannot latch mania_busy.
+	/// Production leaves it null.</summary>
+	internal static Action PrepareLoadingFault = null;
+	/// <summary>Verify seam: fires after a prepare worker created its session folder so a test can
+	/// land Leave at the exact race where the stale worker must clean up and publish nothing.</summary>
+	internal static Action PrepareFolderCreated = null;
 
 	readonly string _root;
+	/// <summary>Chart folders the F7 scan reads. The plugin's own writable mania_beatmaps is
+	/// always first; the upstream helper's Data\mania_beatmaps is an auxiliary candidate only.
+	/// RootPath (the run-frame root) and downloads stay untouched by this list.</summary>
+	readonly List<string> _scanRoots = new List<string>();
 
 	string _runRoot;
 	public readonly List<ManiaEntry> Entries = new List<ManiaEntry>();
@@ -114,9 +138,22 @@ public sealed class ManiaCatalog
 
 	public void SetRunRoot(string root)
 	{
-		if (!string.IsNullOrEmpty(root))
+		if (string.IsNullOrEmpty(root))
 		{
+			return;
+		}
+		lock (_gate)
+		{
+			// Covers are written under the active run root. A real root change invalidates both
+			// caches, otherwise CoverUrl still points at an archive in the previous root; a no-op
+			// root must not churn them on every SyncActiveRoots pass.
+			if (string.Equals(_runRoot, root, StringComparison.OrdinalIgnoreCase))
+			{
+				return;
+			}
 			_runRoot = root;
+			_covers.Clear();
+			_coverUrls.Clear();
 		}
 	}
 	public string Query = "";
@@ -127,7 +164,37 @@ public sealed class ManiaCatalog
 	public int Serial;
 	public int PasteSerial;
 	public string PastedText = "";
-	public bool Busy;
+	/// <summary>One busy scope per in-flight command. Search, download, scan and prepare can
+	/// overlap; a single bool let whichever finished first clear the flag while the other was
+	/// still running, so the mod's mania_busy guard could be fooled into a second prepare.</summary>
+	readonly object _busyGate = new object();
+	int _busyDepth;
+	public volatile bool Busy;
+	internal void EnterBusy()
+	{
+		lock (_busyGate)
+		{
+			_busyDepth++;
+			Busy = true;
+		}
+	}
+	internal void ExitBusy()
+	{
+		lock (_busyGate)
+		{
+			if (_busyDepth > 0) _busyDepth--;
+			Busy = _busyDepth > 0;
+		}
+	}
+	/// <summary>Leave tears the run down: no worker may keep mania_busy latched after it.</summary>
+	internal void ClearBusy()
+	{
+		lock (_busyGate)
+		{
+			_busyDepth = 0;
+			Busy = false;
+		}
+	}
 	readonly Dictionary<string, string> _covers = new Dictionary<string, string>(StringComparer.Ordinal);
 	readonly Dictionary<string, string> _coverUrls = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -148,9 +215,44 @@ public sealed class ManiaCatalog
 	{
 		_root = Path.Combine(root, "mania_beatmaps");
 		_runRoot = root;
+		_scanRoots.Add(_root);
+	}
+
+	/// <summary>Install the existing upstream chart folder alongside the plugin's own root.
+	/// The plugin root stays first and is never replaced, so downloads and session folders keep
+	/// landing in the writable directory; a vanished candidate is simply not scanned.</summary>
+	internal void SetChartRoots(IEnumerable<string> roots)
+	{
+		var next = new List<string> { _root };
+		if (roots != null)
+		{
+			foreach (string path in roots)
+			{
+				if (!string.IsNullOrEmpty(path) && Directory.Exists(path)
+					&& !next.Any(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase)))
+				{
+					next.Add(path);
+				}
+			}
+		}
+		lock (_gate)
+		{
+			_scanRoots.Clear();
+			_scanRoots.AddRange(next);
+		}
 	}
 
 	public string Folder => _root;
+
+	/// <summary>The F7 "folder" command opens where the charts actually are: the first chart
+	/// scan root that exists, which is not necessarily the writable download root.</summary>
+	internal string FirstExistingChartRoot()
+	{
+		lock (_gate)
+		{
+			return _scanRoots.FirstOrDefault(Directory.Exists);
+		}
+	}
 
 	public void Scan()
 	{
@@ -161,13 +263,21 @@ public sealed class ManiaCatalog
 		try
 		{
 			Directory.CreateDirectory(_root);
-			foreach (string path in Directory.EnumerateFiles(_root, "*.osz", SearchOption.TopDirectoryOnly)
-				.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+			string[] roots;
+			lock (_gate)
 			{
-				ManiaEntry entry = Read(path);
-				if (entry != null)
+				roots = _scanRoots.ToArray();
+			}
+			foreach (string folder in roots)
+			{
+				foreach (string path in Directory.EnumerateFiles(folder, "*.osz", SearchOption.TopDirectoryOnly)
+					.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
 				{
-					rows.Add(entry);
+					ManiaEntry entry = Read(path);
+					if (entry != null)
+					{
+						rows.Add(entry);
+					}
 				}
 			}
 			notice = rows.Count == 0 ? "本地谱面为空" : "本地谱面 " + rows.Count + " 个";
@@ -487,7 +597,7 @@ public sealed class ManiaCatalog
 
 	void Fetch(string query, int cursor, bool more)
 	{
-		Busy = true;
+		EnterBusy();
 		Notice = "正在搜索…";
 		try
 		{
@@ -504,7 +614,7 @@ public sealed class ManiaCatalog
 		}
 		finally
 		{
-			Busy = false;
+			ExitBusy();
 		}
 	}
 
@@ -602,7 +712,7 @@ public sealed class ManiaCatalog
 		{
 			return;
 		}
-		Busy = true;
+		EnterBusy();
 		Notice = "正在下载谱面…";
 		string path = Path.Combine(_root, sid + ".osz");
 		string temporary = null;
@@ -641,7 +751,7 @@ public sealed class ManiaCatalog
 			{
 				try { File.Delete(temporary); } catch { }
 			}
-			Busy = false;
+			ExitBusy();
 		}
 	}
 
@@ -858,7 +968,7 @@ public sealed class ManiaCatalog
 		KeyValuePair<string, string>[] covers;
 		lock (_gate)
 		{
-			local = Entries.Take(40).ToArray();
+			local = Entries.Take(MaxLocalRows).ToArray();
 			covers = _covers.ToArray();
 		}
 		yield return "mania_notice=" + Util.Clean(Notice);
@@ -908,12 +1018,31 @@ public sealed class ManiaCatalog
 		}
 	}
 
+	/// <summary>Publish a keep-alive run frame during a long prepare or while the mod pages
+	/// through a chart. The mod refreshes run.received only when serial changes and drops the
+	/// run after 8 s, so every progress frame MUST advance serial and refresh the keep deadline;
+	/// the mod-armed request is never touched. Phase stays in the alive loading/ready set until
+	/// the mod's ready command is what actually marks the run playing. This is the single run
+	/// frame protocol — all writes still go through PublishRun.</summary>
+	public void PublishProgress(string phase, int position)
+	{
+		Session.Phase = phase;
+		Session.Position = position;
+		Session.Until = Math.Max(Session.Until, Now() + 8.0);
+		PublishRun();
+	}
+
 	/// <summary>Upstream publishes a loading frame the moment F7 asks for a chart, before
 	/// submitting prepare_play to its pool. The mod can then keep the request alive while a
 	/// 128 MB archive is extracted off the state loop. The positional fields are the same as
 	/// a run frame with zero keys/pages/end and an empty folder.</summary>
 	public void PrepareLoading(string request, bool automatic, object token)
 	{
+		Action fault = PrepareLoadingFault;
+		if (fault != null)
+		{
+			fault();
+		}
 		Session.Request = request;
 		Session.Phase = "loading";
 		Session.Position = -3001;
@@ -924,14 +1053,44 @@ public sealed class ManiaCatalog
 		Session.Media = "";
 		Session.Automatic = automatic;
 		Session.Token = token;
+		Session.QueueMedia = "";
+		Session.QueueToken = null;
+		Session.QueuePosition = 0;
+		Session.QueueState = "";
+		// A fresh F7 request is not yet playing chart audio: until ready's Start succeeds the
+		// queue still owns StreamPlayer and a teardown must leave it alone.
+		Session.PlayerOwned = false;
 		Session.Until = Now() + 8.0;
 		PublishRun();
+	}
+
+	/// <summary>A prepare worker holds the live run only while its own request is the armed one and
+	/// the phase is still loading. Leave or a newer play command invalidates it: the worker may not
+	/// publish another frame, write cover art or mutate the session, and its freshly created folder
+	/// must go away with it. Engine's teardown already restored the queue cover by then.</summary>
+	bool PrepareStillCurrent(string request, string folder = "")
+	{
+		if (string.Equals(Session.Request, request, StringComparison.Ordinal) && Session.Phase == "loading")
+		{
+			return true;
+		}
+		if (!string.IsNullOrEmpty(folder))
+		{
+			try { Directory.Delete(folder, true); } catch { }
+		}
+		return false;
 	}
 
 	/// <summary>Upstream prepare_play: validate the chart, extract its audio to track.&lt;ext&gt;,
 	/// split the note masks into 160-note pages and start with an empty hits file.</summary>
 	public bool Prepare(string id, string request, bool automatic, object token)
 	{
+		// The worker can be overtaken by Leave or a newer play command before it even opens the
+		// archive. A stale request must be discarded silently, without touching covers/state rows.
+		if (!PrepareStillCurrent(request))
+		{
+			return false;
+		}
 		ManiaEntry entry = Find(id);
 		if (entry == null)
 		{
@@ -943,6 +1102,9 @@ public sealed class ManiaCatalog
 			Notice = "谱面或音频无法读取";
 			return false;
 		}
+		// A new run must not inherit the previous chart's art: a chart without a background
+		// leaves these empty until a later decode, and a stale key would be published as its art.
+		ClearNowPlayingArt();
 		try
 		{
 			using (ZipArchive archive = ZipFile.OpenRead(entry.File))
@@ -964,6 +1126,9 @@ public sealed class ManiaCatalog
 					Notice = "谱面或音频无法读取";
 					return false;
 				}
+				// Chart read is the first expensive stage; refresh serial before moving on.
+				if (!PrepareStillCurrent(request)) return false;
+				PublishProgress("loading", -3001);
 				string suffix = Path.GetExtension(chart.Audio).ToLowerInvariant();
 				if (suffix != ".mp3" && suffix != ".ogg" && suffix != ".wav" && suffix != ".flac"
 					&& suffix != ".m4a" && suffix != ".opus" && suffix != ".aac")
@@ -987,12 +1152,21 @@ public sealed class ManiaCatalog
 				Directory.CreateDirectory(folder);
 				try
 				{
+					Action race = PrepareFolderCreated;
+					if (race != null) race();
+					if (!PrepareStillCurrent(request, folder)) return false;
 					string media = Path.Combine(folder, "track" + suffix);
 					using (Stream source = sound.Open())
 					using (Stream target = File.Create(media))
 					{
 						source.CopyTo(target, 128 * 1024);
 					}
+					// Audio extracted: another potentially slow stage on a large .osz.
+					if (!PrepareStillCurrent(request, folder)) return false;
+					PublishProgress("loading", -3001);
+					// Bracket the page writes so even a 375-page chart keeps the mod's serial fresh.
+					if (!PrepareStillCurrent(request, folder)) return false;
+					PublishProgress("loading", -3001);
 					for (int offset = 0; offset < chart.Notes.Count; offset += 160)
 					{
 						var page = new StringBuilder();
@@ -1006,8 +1180,13 @@ public sealed class ManiaCatalog
 						File.WriteAllText(Path.Combine(folder, (offset / 160 + 1).ToString(CultureInfo.InvariantCulture) + ".txt"),
 							page.ToString(), Encoding.ASCII);
 					}
+					if (!PrepareStillCurrent(request, folder)) return false;
+					PublishProgress("loading", -3001);
 					File.WriteAllText(Path.Combine(folder, "hits.txt"), "", Encoding.ASCII);
 
+					// Cover files and state rows are the last writes; revalidate before either so a
+					// worker overtaken by Leave can never paint chart art over the restored queue.
+					if (!PrepareStillCurrent(request, folder)) return false;
 					RequestArt(id);
 					string coverKey = "";
 					try
@@ -1031,8 +1210,10 @@ public sealed class ManiaCatalog
 					catch
 					{
 					}
+					// Last revalidation before the session and run frame are republished: a Leave
+					// that landed during the cover decode must still discard this worker.
+					if (!PrepareStillCurrent(request, folder)) return false;
 					Session.Request = request;
-					Session.Phase = "ready";
 					Session.Position = -3001;
 					Session.Keys = chart.Keys;
 					Session.Pages = (chart.Notes.Count + 159) / 160;
@@ -1048,6 +1229,10 @@ public sealed class ManiaCatalog
 					Session.Token = token;
 					Session.Until = Now() + 8.0;
 					Selected = id;
+					// Set the phase last: Touch() on the state loop can publish a keep frame at any
+					// instant, and a "ready" frame with half-populated chart metadata would make the
+					// mod page from an empty folder.
+					Session.Phase = "ready";
 					PublishRun();
 					Notice = automatic ? "自动演奏准备中" : "谱面准备中";
 					return true;
@@ -1065,6 +1250,14 @@ public sealed class ManiaCatalog
 			Notice = "谱面或音频无法读取";
 			return false;
 		}
+	}
+
+	/// <summary>Drop the chart's now-playing cover keys. Engine calls this when a run ends so a
+	/// stale chart key can never be published as the queue's cover; Leave uses the same seam.</summary>
+	public void ClearNowPlayingArt()
+	{
+		Session.CoverKey = "";
+		Session.MiniKey = "";
 	}
 
 	public void SetPlaying(int position)
@@ -1100,6 +1293,13 @@ public sealed class ManiaCatalog
 	public void Touch(double until)
 	{
 		Session.Until = until;
+		// The mod's keep command does not bump serial, so mirror it into a run frame: this is
+		// what keeps a long page-reading session alive. A stale keep after Leave has no phase
+		// and must never resurrect a run file that Leave already deleted.
+		if (!string.IsNullOrEmpty(Session.Phase))
+		{
+			PublishProgress(Session.Phase, Session.Position);
+		}
 	}
 
 	public bool IsDone() => Session.Phase == "done";
@@ -1130,16 +1330,28 @@ public sealed class ManiaCatalog
 
 	public void Leave()
 	{
+		// Keep the live folder name before the Session is cleared: a long chart's folder is
+		// already older than the stale threshold, but it is the run being torn down, not garbage.
+		string liveFolder = Session.Folder;
+		// A prepare can still be running on the worker when leave lands. No in-flight scope may
+		// keep mania_busy latched once the run is torn down.
+		ClearBusy();
 		Session.Phase = "";
 		Session.Folder = "";
 		Session.Media = "";
 		Session.Title = "";
 		Session.Artist = "";
-		Session.CoverKey = "";
-		Session.MiniKey = "";
+		ClearNowPlayingArt();
 		Session.CoverUrl = "";
 		Session.Token = null;
 		Session.Position = -3001;
+		// The run is over: do not keep a saved queue slot that a second leave could replay.
+		Session.QueueMedia = "";
+		Session.QueueToken = null;
+		Session.QueuePosition = 0;
+		Session.QueueState = "";
+		// No chart owns StreamPlayer once the run frame is gone, however Leave was reached.
+		Session.PlayerOwned = false;
 		RunPhase = "";
 		try { File.Delete(Path.Combine(RootPath, "ncm_mania_run.txt")); } catch { }
 		try
@@ -1151,6 +1363,11 @@ public sealed class ManiaCatalog
 			{
 				try
 				{
+					if (!string.IsNullOrEmpty(liveFolder)
+						&& string.Equals(Path.GetFileName(stale), liveFolder, StringComparison.OrdinalIgnoreCase))
+					{
+						continue;
+					}
 					if (Directory.GetLastWriteTimeUtc(stale) > staleBefore)
 					{
 						continue;

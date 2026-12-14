@@ -287,6 +287,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckManiaRunRootFollowsModRoot(asm);
             CheckCoverRootSwitch(asm);
             CheckManiaNowPlayingOverride(asm);
+            try { CheckManiaBrowserOverrideAndUiRev(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("mania browser override check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
             CheckTogetherUi(asm);
@@ -437,6 +443,36 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Mania play chain check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaLifecycleRestoresQueue(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania lifecycle restore check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaTeardownParksWhenRestoreFails(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania teardown park check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaTeardownKeepsQueueWhenChartHasNotTakenOver(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania ownership teardown check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaStalePrepareDoesNotResurrect(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania stale prepare check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckQueueCoverRestoredAfterMania(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Queue cover restore check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckManiaPcUi(asm); }
             catch (Exception e)
             {
@@ -454,6 +490,30 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Task 1 fix check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaPrepareKeepsSerialFresh(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 4 prepare-progress check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaRequestIdGuard(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 5 request-id guard check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaBlocksQueueTransport(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 6 mania transport gate check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckManiaCatalogRobustness(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 7 catalog robustness check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             try { CheckFinalReviewFindings(asm); }
             catch (Exception e)
@@ -618,6 +678,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("import cancel check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
             CheckUpstreamGapFinalGate(asm);
+            CheckManiaCouplingFinalGate(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -7964,6 +8025,529 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("Mania 1.3.9 chain: 8-field rows, note pages, space-separated run, ready/playing/keep/replay/leave");
         }
 
+        /// <summary>Task 1: an abandoned or completed chart must not leave its audio running while
+        /// the queue's title is on screen. EndManiaRun stops the chart player, clears the run frame
+        /// and resumes the queue media that was saved when the chart took over the player.</summary>
+        static void CheckManiaLifecycleRestoresQueue(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo end = engineType.GetMethod("EndManiaRun", nf);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            MethodInfo publish = engineType.GetMethod("Publish", nf);
+            if (end == null || snapshot == null || publish == null || sessionType == null || trackType == null
+                || sessionType.GetField("QueueMedia") == null || sessionType.GetField("QueueToken") == null
+                || sessionType.GetField("QueuePosition") == null || sessionType.GetField("QueueState") == null
+                || sessionType.GetField("PlayerOwned") == null)
+            {
+                Fail("mania lifecycle: EndManiaRun or saved-queue session seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-lifecycle-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object player = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                object mania = engineType.GetField("_mania", nf).GetValue(engine);
+                mania.GetType().GetMethod("SetRunRoot").Invoke(mania, new object[] { root });
+                object gameWatch = player.GetType().GetField("GameWatch").GetValue(player);
+                object token = gameWatch.GetType().GetProperty("Token").GetValue(gameWatch);
+
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "queue-1", "Title", "队列歌曲", "Artist", "队列歌手",
+                        "CoverUrl", "http://example.invalid/queue.jpg", "Duration", 180.0));
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+                engineType.GetField("_state", nf).SetValue(engine, "playing");
+
+                object session = mania.GetType().GetField("Session").GetValue(mania);
+                const string chartTitle = "谱面歌曲";
+                const string queueMedia = "http://127.0.0.1:1/queue-stream.mp3";
+                sessionType.GetField("Phase").SetValue(session, "playing");
+                sessionType.GetField("Title").SetValue(session, chartTitle);
+                sessionType.GetField("Artist").SetValue(session, "谱面歌手");
+                sessionType.GetField("QueueMedia").SetValue(session, queueMedia);
+                sessionType.GetField("QueueToken").SetValue(session, token);
+                sessionType.GetField("QueuePosition").SetValue(session, 42.5);
+                sessionType.GetField("QueueState").SetValue(session, "playing");
+                sessionType.GetField("PlayerOwned").SetValue(session, true);
+
+                // chart audio owns the player before teardown: Stop must clear this, Start must replace it
+                player.GetType().GetField("Url").SetValue(player, "http://127.0.0.1:1/chart.mp3");
+                player.GetType().GetField("Active").SetValue(player, true);
+                object status = player.GetType().GetField("Status").GetValue(player);
+                status.GetType().GetField("Pos").SetValue(status, 1.0);
+
+                mania.GetType().GetMethod("PublishRun").Invoke(mania, null);
+                if (!File.Exists(Path.Combine(root, "ncm_mania_run.txt")))
+                {
+                    Fail("mania lifecycle: run frame fixture was not written");
+                    return;
+                }
+                publish.Invoke(engine, null);
+                if (!File.ReadAllText(Path.Combine(root, "ncm_state.txt")).Contains("title=" + chartTitle))
+                {
+                    Fail("mania lifecycle: ncm_state.txt fixture did not carry chart metadata");
+                    return;
+                }
+
+                end.Invoke(engine, new object[] { true });
+
+                if (!string.IsNullOrEmpty((string)sessionType.GetField("Phase").GetValue(session)))
+                {
+                    Fail("mania lifecycle: EndManiaRun did not clear the chart phase");
+                    return;
+                }
+                if (File.Exists(Path.Combine(root, "ncm_mania_run.txt")))
+                {
+                    Fail("mania lifecycle: EndManiaRun left ncm_mania_run.txt behind");
+                    return;
+                }
+                string restarted = (string)player.GetType().GetField("Url").GetValue(player);
+                object restartedStatus = player.GetType().GetField("Status").GetValue(player);
+                double restartedPos = (double)restartedStatus.GetType().GetField("Pos").GetValue(restartedStatus);
+                if (!Same(restarted, queueMedia) || Math.Abs(restartedPos - 42.5) > 0.001)
+                {
+                    Fail("mania lifecycle: queue media was not restarted at its saved position: url=" + restarted + " pos=" + restartedPos);
+                    return;
+                }
+                object state = snapshot.Invoke(engine, null);
+                string title = (string)state.GetType().GetField("Title").GetValue(state);
+                if (title != "队列歌曲")
+                {
+                    Fail("mania lifecycle: Snapshot still reports the chart instead of the queue track: " + title);
+                    return;
+                }
+                publish.Invoke(engine, null);
+                string body = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (body.Contains(chartTitle) || !body.Contains("title=队列歌曲"))
+                {
+                    Fail("mania lifecycle: ncm_state.txt still reports the chart: " + body);
+                    return;
+                }
+                if (!Same((string)engineType.GetField("_state", nf).GetValue(engine), "playing"))
+                {
+                    Fail("mania lifecycle: player state was not restored from the saved queue state");
+                    return;
+                }
+            }
+            finally
+            {
+                if (player != null)
+                {
+                    try { player.GetType().GetMethod("Stop").Invoke(player, null); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania lifecycle: EndManiaRun stops chart audio, clears the run and restores queue playback");
+        }
+
+        /// <summary>Fix for the code-review finding: when no queue slot was captured, or the saved
+        /// URL could not be restarted, EndManiaRun stops the chart player but leaves _state as
+        /// "playing". Step() only resyncs _state while Player.Active, so the queue row keeps a
+        /// playing badge over silence. Teardown must park the transport and say the queue is
+        /// paused in both languages.</summary>
+        static void CheckManiaTeardownParksWhenRestoreFails(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo end = engineType.GetMethod("EndManiaRun", nf);
+            MethodInfo wordsGet = asm.GetType("Hd2Qd.HD2Music.Words", true)
+                .GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo noticeField = engineType.GetField("_notice", nf);
+            if (end == null || wordsGet == null || stateField == null || noticeField == null
+                || sessionType == null || trackType == null || sessionType.GetField("PlayerOwned") == null)
+            {
+                Fail("mania teardown park: engine / Words / session seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-park-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object player = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                object mania = engineType.GetField("_mania", nf).GetValue(engine);
+                mania.GetType().GetMethod("SetRunRoot").Invoke(mania, new object[] { root });
+                object session = mania.GetType().GetField("Session").GetValue(mania);
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "queue-1", "Title", "队列歌曲", "Artist", "队列歌手",
+                        "CoverUrl", "http://example.invalid/queue.jpg", "Duration", 180.0));
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+
+                // Both ways a restore can fail: no slot was captured, and a saved slot whose
+                // token no longer matches Player.GameWatch (Start cannot bring the queue back).
+                foreach (string kind in new[] { "no-slot", "stale-token" })
+                {
+                    stateField.SetValue(engine, "playing");
+                    noticeField.SetValue(engine, "");
+                    sessionType.GetField("Phase").SetValue(session, "playing");
+                    sessionType.GetField("Title").SetValue(session, "谱面歌曲");
+                    sessionType.GetField("QueuePosition").SetValue(session, 12.0);
+                    sessionType.GetField("QueueState").SetValue(session, "playing");
+                    sessionType.GetField("QueueMedia").SetValue(session,
+                        kind == "no-slot" ? "" : "http://127.0.0.1:1/queue-stream.mp3");
+                    sessionType.GetField("QueueToken").SetValue(session,
+                        kind == "no-slot" ? null : new object());
+                    sessionType.GetField("PlayerOwned").SetValue(session, true);
+                    player.GetType().GetField("Url").SetValue(player, "http://127.0.0.1:1/chart.mp3");
+                    player.GetType().GetField("Active").SetValue(player, true);
+                    object status = player.GetType().GetField("Status").GetValue(player);
+                    status.GetType().GetField("Pos").SetValue(status, 1.0);
+
+                    end.Invoke(engine, new object[] { true });
+
+                    string state = (string)stateField.GetValue(engine);
+                    if (state == "playing" || state == "loading" || state == "buffering")
+                    {
+                        Fail("mania teardown park (" + kind + "): _state left as " + state + " over a silent queue");
+                        return;
+                    }
+                    string notice = (string)noticeField.GetValue(engine);
+                    if (string.IsNullOrEmpty(notice))
+                    {
+                        Fail("mania teardown park (" + kind + "): no notice explains the paused queue");
+                        return;
+                    }
+                    string zh = (string)wordsGet.Invoke(null, new object[] { "zh-CN", notice });
+                    string en = (string)wordsGet.Invoke(null, new object[] { "en", notice });
+                    if (string.IsNullOrEmpty(en) || en == notice || en == zh
+                        || !(zh.Contains("暂停") || zh.Contains("空闲"))
+                        || !(en.ToLowerInvariant().Contains("paused") || en.ToLowerInvariant().Contains("idle")))
+                    {
+                        Fail("mania teardown park (" + kind + "): notice \"" + notice
+                            + "\" is not a bilingual paused/idle queue message: zh=\"" + zh + "\" en=\"" + en + "\"");
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                if (player != null)
+                {
+                    try { player.GetType().GetMethod("Stop").Invoke(player, null); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania teardown parks state and shows a bilingual paused notice when the queue cannot be restored");
+        }
+
+        /// <summary>Final-review fix 1: CaptureQueueForMania only saves a queue slot on the mod's
+        /// ready command. During loading/ready (or after a failed chart start) StreamPlayer still
+        /// plays the queue song and no slot was saved, so EndManiaRun's unconditional Stop() plus
+        /// the !restored "paused" park killed normal playback and never resumed it. Only a chart
+        /// whose ready Start() succeeded owns the player; tearing down a non-owning run just clears
+        /// the frame, restores covers and leaves the queue playing.</summary>
+        static void CheckManiaTeardownKeepsQueueWhenChartHasNotTakenOver(Assembly asm)
+        {
+            int before = _failed;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo end = engineType.GetMethod("EndManiaRun", nf);
+            if (end == null)
+            {
+                Fail("mania ownership teardown: EndManiaRun seam is missing");
+                return;
+            }
+            FieldInfo ownedField = sessionType.GetField("PlayerOwned");
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-ownership-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object player = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                object mania = engineType.GetField("_mania", nf).GetValue(engine);
+                mania.GetType().GetMethod("SetRunRoot").Invoke(mania, new object[] { root });
+                object session = mania.GetType().GetField("Session").GetValue(mania);
+                const string queueMedia = "http://127.0.0.1:1/queue-stream.mp3";
+                foreach (string phase in new[] { "loading", "ready" })
+                {
+                    // The queue is playing normally; the chart has not taken StreamPlayer over.
+                    player.GetType().GetField("Url").SetValue(player, queueMedia);
+                    player.GetType().GetField("Active").SetValue(player, true);
+                    object status = player.GetType().GetField("Status").GetValue(player);
+                    status.GetType().GetField("Pos").SetValue(status, 13.0);
+                    engineType.GetField("_state", nf).SetValue(engine, "playing");
+                    engineType.GetField("_notice", nf).SetValue(engine, "");
+                    sessionType.GetField("Phase").SetValue(session, phase);
+                    sessionType.GetField("Request").SetValue(session, "123");
+                    sessionType.GetField("QueueMedia").SetValue(session, "");
+                    sessionType.GetField("QueueToken").SetValue(session, null);
+                    if (ownedField != null) ownedField.SetValue(session, false);
+                    mania.GetType().GetMethod("PublishRun").Invoke(mania, null);
+
+                    end.Invoke(engine, new object[] { true });
+
+                    string url = (string)player.GetType().GetField("Url").GetValue(player);
+                    bool active = (bool)player.GetType().GetField("Active").GetValue(player);
+                    if (!Same(url, queueMedia) || !active)
+                    {
+                        Fail("mania ownership teardown (" + phase + "): queue player was stopped before the chart owned it: url=" + url + " active=" + active);
+                        return;
+                    }
+                    string state = (string)engineType.GetField("_state", nf).GetValue(engine);
+                    if (!Same(state, "playing"))
+                    {
+                        Fail("mania ownership teardown (" + phase + "): _state was parked to " + state + " over the still-playing queue");
+                        return;
+                    }
+                    if (File.Exists(Path.Combine(root, "ncm_mania_run.txt"))
+                        || !string.IsNullOrEmpty((string)sessionType.GetField("Phase").GetValue(session)))
+                    {
+                        Fail("mania ownership teardown (" + phase + "): the run frame or phase survived");
+                        return;
+                    }
+                }
+                if (ownedField == null)
+                {
+                    Fail("mania ownership teardown: ManiaSession.PlayerOwned seam is missing");
+                    return;
+                }
+                // The owning path is unchanged: a chart whose Start() succeeded is stopped.
+                ownedField.SetValue(session, true);
+                sessionType.GetField("Phase").SetValue(session, "playing");
+                player.GetType().GetField("Url").SetValue(player, "http://127.0.0.1:1/chart.mp3");
+                player.GetType().GetField("Active").SetValue(player, true);
+                end.Invoke(engine, new object[] { true });
+                if ((bool)player.GetType().GetField("Active").GetValue(player)
+                    || !string.IsNullOrEmpty((string)player.GetType().GetField("Url").GetValue(player)))
+                {
+                    Fail("mania ownership teardown: an owned chart player was not stopped");
+                    return;
+                }
+            }
+            finally
+            {
+                if (player != null) { try { player.GetType().GetMethod("Stop").Invoke(player, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            if (_failed == before)
+                Pass("mania teardown leaves an untouched queue playing during loading/ready and stops only an owned chart player");
+        }
+
+        /// <summary>Final-review fix 2: Prepare publishes progress/cover/ready frames from a worker.
+        /// If Leave lands - or a newer request arms - while that worker is still extracting a chart,
+        /// the stale completion must not overwrite the restored queue cover or re-create a zombie
+        /// ncm_mania_run.txt. It must delete the session folder it created and leave live state alone.</summary>
+        static void CheckManiaStalePrepareDoesNotResurrect(Assembly asm)
+        {
+            int before = _failed;
+            Type catalog = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            MethodInfo prepare = catalog.GetMethod("Prepare");
+            MethodInfo prepareLoading = catalog.GetMethod("PrepareLoading");
+            MethodInfo leave = catalog.GetMethod("Leave");
+            FieldInfo sessionField = catalog.GetField("Session");
+            FieldInfo raceField = catalog.GetField("PrepareFolderCreated", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (prepare == null || prepareLoading == null || leave == null || sessionField == null)
+            {
+                Fail("stale mania prepare: ManiaCatalog seams (Prepare/PrepareLoading/Leave/Session) are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-stale-prepare-" + Guid.NewGuid().ToString("N"));
+            string charts = Path.Combine(root, "mania_beatmaps");
+            Directory.CreateDirectory(charts);
+            File.WriteAllBytes(Path.Combine(charts, "stale.osz"), ManiaOsz("Stale Song"));
+            object instance = Activator.CreateInstance(catalog, root);
+            catalog.GetMethod("Scan").Invoke(instance, null);
+            var entries = (System.Collections.IList)catalog.GetField("Entries").GetValue(instance);
+            if (entries.Count != 1)
+            {
+                Fail("stale mania prepare: the .osz fixture was not scanned");
+                return;
+            }
+            string id = (string)entries[0].GetType().GetField("Id").GetValue(entries[0]);
+            object session = sessionField.GetValue(instance);
+            string runPath = Path.Combine(root, "ncm_mania_run.txt");
+            string texturePath = Path.Combine(root, "ncm_cover_texture.dat");
+            string miniPath = Path.Combine(root, "ncm_mini_cover.dat");
+            byte[] sentinel = Encoding.ASCII.GetBytes(new string('e', 64) + new string('0', 32));
+            File.WriteAllBytes(texturePath, sentinel);
+            File.WriteAllBytes(miniPath, sentinel);
+            Func<string, bool> intact = path => File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(sentinel);
+            Func<string[]> folders = () => Directory.Exists(root) ? Directory.GetDirectories(root, "mania_session_*") : new string[0];
+            Action previousRace = raceField == null ? null : (Action)raceField.GetValue(null);
+            try
+            {
+                if (raceField != null)
+                {
+                    // Leave lands after the worker created its folder but before it wrote covers.
+                    prepareLoading.Invoke(instance, new object[] { "111", false, null });
+                    raceField.SetValue(null, (Action)(() => leave.Invoke(instance, null)));
+                    bool discarded = (bool)prepare.Invoke(instance, new object[] { id, "111", false, null });
+                    if (discarded) Fail("stale mania prepare: a worker discarded by Leave must report failure");
+                    if (File.Exists(runPath)) Fail("stale mania prepare: re-created ncm_mania_run.txt after Leave");
+                    if (!intact(texturePath) || !intact(miniPath)) Fail("stale mania prepare: overwrote the queue cover files after Leave");
+                    if (!string.IsNullOrEmpty((string)sessionType.GetField("Phase").GetValue(session))) Fail("stale mania prepare: resurrected the phase after Leave");
+                    if (folders().Length != 0) Fail("stale mania prepare: left its session folder behind after Leave");
+                }
+                else
+                {
+                    Fail("stale mania prepare: ManiaCatalog.PrepareFolderCreated seam is missing");
+                }
+
+                // A newer request was armed while the old worker ran: live frame/session unchanged.
+                prepareLoading.Invoke(instance, new object[] { "222", false, null });
+                string armed = File.ReadAllText(runPath);
+                if (raceField != null) raceField.SetValue(null, null);
+                bool stale = (bool)prepare.Invoke(instance, new object[] { id, "111", false, null });
+                if (stale) Fail("stale mania prepare: a request-changed worker must report failure");
+                if (!File.Exists(runPath) || !string.Equals(File.ReadAllText(runPath), armed, StringComparison.Ordinal))
+                    Fail("stale mania prepare: rewrote the newer run frame");
+                if (!intact(texturePath) || !intact(miniPath)) Fail("stale mania prepare: overwrote the queue cover files for the newer run");
+                if (!Same((string)sessionType.GetField("Request").GetValue(session), "222")
+                    || !Same((string)sessionType.GetField("Phase").GetValue(session), "loading"))
+                    Fail("stale mania prepare: mutated the newer session");
+            }
+            finally
+            {
+                if (raceField != null) raceField.SetValue(null, previousRace);
+                try { Directory.Delete(root, true); } catch { }
+            }
+            if (_failed == before)
+                Pass("stale mania prepare after Leave or a request change writes no cover/run frame and cleans up its folder");
+        }
+
+        /// <summary>Task 2: ManiaCatalog.Prepare overwrites the queue's ncm_cover_texture.dat and
+        /// ncm_mini_cover.dat with chart art, while Engine keeps the queue's cover keys cached.
+        /// Once OverrideManiaStateRows stops publishing the chart keys, ncm_state.txt reports the
+        /// queue key again but the files still carry chart art and UpdateCovers skips them (the
+        /// cached key did not change). EndManiaRun must drop the chart keys and invalidate the
+        /// cached cover state so the queue cover is written back into the active root.</summary>
+        static void CheckQueueCoverRestoredAfterMania(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo end = engineType.GetMethod("EndManiaRun", nf);
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", nf);
+            MethodInfo restore = engineType.GetMethod("RestoreQueueCovers", nf);
+            MethodInfo localArtKey = engineType.GetMethod("LocalArtKey", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo artCacheField = engineType.GetField("_artCache", nf);
+            MethodInfo artCacheSet = artCacheField == null ? null : artCacheField.FieldType.GetMethod("Set", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo textureKeyField = engineType.GetField("_coverTextureKey", nf);
+            FieldInfo miniKeyField = engineType.GetField("_miniKey", nf);
+            if (end == null || updateCovers == null || restore == null || localArtKey == null || artCacheSet == null
+                || textureKeyField == null || miniKeyField == null || sessionType == null || trackType == null || coverArtType == null)
+            {
+                Fail("queue cover restore: EndManiaRun/RestoreQueueCovers/UpdateCovers or cover seams are missing");
+                return;
+            }
+            Func<string, string> header = path =>
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                return bytes.Length < 64 ? "" : Encoding.ASCII.GetString(bytes, 0, 64);
+            };
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-cover-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object player = null;
+            try
+            {
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                object mania = engineType.GetField("_mania", nf).GetValue(engine);
+                mania.GetType().GetMethod("SetRunRoot").Invoke(mania, new object[] { root });
+                object session = mania.GetType().GetField("Session").GetValue(mania);
+
+                string queueTexture = new string('a', 64);
+                string queueMini = new string('b', 64);
+                string chartTexture = new string('c', 64);
+                string chartMini = new string('d', 64);
+                string texturePath = Path.Combine(root, "ncm_cover_texture.dat");
+                string miniPath = Path.Combine(root, "ncm_mini_cover.dat");
+
+                // A local queue track with a seeded decoded cover: UpdateCovers writes its texture
+                // synchronously and stamps the queue keys into the engine cache.
+                byte[] png = Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+                object track = CreateRow(trackType, "Id", "queue-cover", "Title", "队列歌曲", "Artist", "队列歌手",
+                    "CoverBytes", png, "Duration", 180.0);
+                object art = Activator.CreateInstance(coverArtType);
+                coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(queueTexture + new string('0', 32)));
+                coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(queueMini + new string('0', 32)));
+                coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
+                artCacheSet.Invoke(artCacheField.GetValue(engine), new object[]
+                {
+                    localArtKey.Invoke(null, new object[] { track, png, 160, false }), art, false
+                });
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine)).Add(track);
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+                updateCovers.Invoke(engine, null);
+                if (!Same((string)textureKeyField.GetValue(engine), queueTexture)
+                    || header(texturePath) != queueTexture || header(miniPath) != queueMini)
+                {
+                    Fail("queue cover restore: the queue cover fixture was not published before the chart");
+                    return;
+                }
+
+                // Prepare() writes chart art to the same files and publishes its keys for the
+                // now-playing override; the queue keys cached above stay untouched.
+                sessionType.GetField("Phase").SetValue(session, "playing");
+                sessionType.GetField("Title").SetValue(session, "谱面歌曲");
+                sessionType.GetField("CoverKey").SetValue(session, chartTexture);
+                sessionType.GetField("MiniKey").SetValue(session, chartMini);
+                sessionType.GetField("PlayerOwned").SetValue(session, true);
+                File.WriteAllBytes(texturePath, Encoding.ASCII.GetBytes(chartTexture + new string('0', 32)));
+                File.WriteAllBytes(miniPath, Encoding.ASCII.GetBytes(chartMini + new string('0', 32)));
+                if (header(texturePath) != chartTexture || header(miniPath) != chartMini)
+                {
+                    Fail("queue cover restore: the chart cover fixture was not written");
+                    return;
+                }
+
+                end.Invoke(engine, new object[] { true });
+                updateCovers.Invoke(engine, null);
+
+                if (!Same((string)sessionType.GetField("CoverKey").GetValue(session), "")
+                    || !Same((string)sessionType.GetField("MiniKey").GetValue(session), ""))
+                {
+                    Fail("queue cover restore: chart cover keys survived teardown");
+                    return;
+                }
+                if (!Same((string)textureKeyField.GetValue(engine), queueTexture)
+                    || !Same((string)miniKeyField.GetValue(engine), queueMini))
+                {
+                    Fail("queue cover restore: cached keys did not return to the queue: texture=" + textureKeyField.GetValue(engine)
+                        + " mini=" + miniKeyField.GetValue(engine));
+                    return;
+                }
+                if (header(texturePath) != queueTexture || header(miniPath) != queueMini)
+                {
+                    Fail("queue cover restore: cover files still carry chart art: texture=" + header(texturePath)
+                        + " mini=" + header(miniPath));
+                    return;
+                }
+            }
+            finally
+            {
+                if (player != null)
+                {
+                    try { player.GetType().GetMethod("Stop").Invoke(player, null); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania teardown restores the queue cover files and keys instead of leaving chart art");
+        }
+
         /// <summary>Task 1 PC window: the catalog already offers search/more/download/art, but the
         /// workbench must surface them and pick a difficulty/mode instead of hardcoding " 0".</summary>
         static void CheckManiaPcUi(Assembly asm)
@@ -8344,6 +8928,821 @@ namespace Hd2Qd.HD2Music.Verify
             if (_failed == before)
             {
                 Pass("Task 1 fix: numeric F7 index, loading frame, off-loop prepare, re-translatable mode label and full online mirror");
+            }
+        }
+
+        /// <summary>Task 4: the mod refreshes run.received only when serial changes and reports
+        /// "助手未响应" after 8 s without one. During prepare/page loading no position frames are
+        /// published, so a progress frame must advance serial, keep the mod-armed request stable,
+        /// hold an alive (loading/ready) phase and push the plugin's own keep deadline forward.
+        /// Everything here is offline and reads the real ncm_mania_run.txt.</summary>
+        static void CheckManiaPrepareKeepsSerialFresh(Assembly asm)
+        {
+            int before = _failed;
+            Type catalog = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            MethodInfo prepareLoading = catalog.GetMethod("PrepareLoading");
+            MethodInfo publishProgress = catalog.GetMethod("PublishProgress");
+            FieldInfo sessionField = catalog.GetField("Session");
+            FieldInfo untilField = sessionType.GetField("Until");
+            if (prepareLoading == null || publishProgress == null || sessionField == null || untilField == null)
+            {
+                Fail("Task 4: ManiaCatalog.PublishProgress / PrepareLoading or the Session.Until seam is missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-progress-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string runPath = Path.Combine(root, "ncm_mania_run.txt");
+            double epoch = (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            try
+            {
+                object instance = Activator.CreateInstance(catalog, root);
+                object session = sessionField.GetValue(instance);
+
+                // One reader for the single run-frame protocol: the mod parses exactly nine
+                // space-separated positional fields and one trailing newline.
+                string[] ReadFrame()
+                {
+                    if (!File.Exists(runPath))
+                    {
+                        Fail("Task 4: a progress frame did not write ncm_mania_run.txt");
+                        return null;
+                    }
+                    string text = File.ReadAllText(runPath);
+                    if (text.Count(c => c == '\n') != 1 || !text.EndsWith("\n", StringComparison.Ordinal))
+                    {
+                        Fail("Task 4: exactly one run frame per line with a trailing newline, got: " + text);
+                        return null;
+                    }
+                    string[] fields = text.TrimEnd('\n').Split(' ');
+                    if (fields.Length != 9)
+                    {
+                        Fail("Task 4: run frame must keep the nine-field protocol: " + text);
+                        return null;
+                    }
+                    return fields;
+                }
+
+                prepareLoading.Invoke(instance, new object[] { "12345678901234", false, null });
+                string[] first = ReadFrame();
+                if (first == null)
+                {
+                    return;
+                }
+                int serial0 = int.Parse(first[2], CultureInfo.InvariantCulture);
+                if (first[0] != "12345678901234" || first[1] != "loading" || first[3] != "-3001")
+                {
+                    Fail("Task 4: prepare must open with <request> loading <serial> -3001: " + string.Join(" ", first));
+                    return;
+                }
+
+                // A stale deadline makes the refresh unambiguous, independent of wall-clock drift.
+                untilField.SetValue(session, 1.0);
+                publishProgress.Invoke(instance, new object[] { "loading", -3001 });
+                string[] second = ReadFrame();
+                if (second == null)
+                {
+                    return;
+                }
+                int serial1 = int.Parse(second[2], CultureInfo.InvariantCulture);
+                double until1 = (double)untilField.GetValue(session);
+                if (serial1 <= serial0)
+                {
+                    Fail("Task 4: loading progress must advance serial (" + serial0 + " -> " + serial1 + ")");
+                    return;
+                }
+                if (second[0] != "12345678901234" || second[1] != "loading" || second[3] != "-3001")
+                {
+                    Fail("Task 4: loading progress must keep request/phase/position stable: " + string.Join(" ", second));
+                    return;
+                }
+                if (until1 <= epoch + 5.0)
+                {
+                    Fail("Task 4: loading progress must extend the keep deadline into the future, got " + until1);
+                    return;
+                }
+
+                untilField.SetValue(session, 1.0);
+                publishProgress.Invoke(instance, new object[] { "ready", -3001 });
+                string[] third = ReadFrame();
+                if (third == null)
+                {
+                    return;
+                }
+                int serial2 = int.Parse(third[2], CultureInfo.InvariantCulture);
+                double until2 = (double)untilField.GetValue(session);
+                if (serial2 <= serial1)
+                {
+                    Fail("Task 4: ready progress must advance serial (" + serial1 + " -> " + serial2 + ")");
+                    return;
+                }
+                if (third[0] != "12345678901234" || third[1] != "ready" || third[3] != "-3001")
+                {
+                    Fail("Task 4: ready progress must keep the request stable and stay in an alive phase (ready, not playing): " + string.Join(" ", third));
+                    return;
+                }
+                if (until2 <= epoch + 5.0)
+                {
+                    Fail("Task 4: ready progress must extend the keep deadline into the future, got " + until2);
+                    return;
+                }
+
+                if (_failed == before)
+                {
+                    Pass("Task 4: progress frames keep serial strictly increasing, request stable, alive phase and a fresh Until");
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 5: the mod echoes its armed request id on every lifecycle command, and
+        /// ProcessCommands keeps a 45 s window of command files. A ready/keep/leave left by the
+        /// previous run carries a different request id and must not touch the new run; an older
+        /// mod build that omits the id stays compatible.</summary>
+        static void CheckManiaRequestIdGuard(Assembly asm)
+        {
+            int before = _failed;
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publishRun = catalogType.GetMethod("PublishRun");
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo sessionField = catalogType.GetField("Session");
+            FieldInfo requestField = sessionType.GetField("Request");
+            FieldInfo phaseField = sessionType.GetField("Phase");
+            FieldInfo untilField = sessionType.GetField("Until");
+            if (command == null || publishRun == null || sessionField == null || requestField == null
+                || phaseField == null || untilField == null)
+            {
+                Fail("Task 5: request-id guard seams are missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-request-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string runPath = Path.Combine(root, "ncm_mania_run.txt");
+            object engine = engineOf(asm);
+            FieldInfo audioStart = engineType.GetField("ManiaAudioStart", BindingFlags.Static | BindingFlags.NonPublic);
+            Func<string, object, double, bool> previousAudio = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                object catalog = Activator.CreateInstance(catalogType, root);
+                catalogType.GetMethod("SetRunRoot").Invoke(catalog, new object[] { root });
+                engineType.GetField("_mania", nf).SetValue(engine, catalog);
+                object session = sessionField.GetValue(catalog);
+                requestField.SetValue(session, "123");
+                phaseField.SetValue(session, "ready");
+                // A stale deadline makes a keep's refresh unambiguous, independent of wall clock.
+                untilField.SetValue(session, 1.0);
+                publishRun.Invoke(catalog, null);
+                string original = File.ReadAllText(runPath);
+                if (audioStart != null)
+                {
+                    previousAudio = (Func<string, object, double, bool>)audioStart.GetValue(null);
+                    audioStart.SetValue(null, (Func<string, object, double, bool>)((media, token, duration) => true));
+                }
+
+                // Previous run's 999: every lifecycle command must be silently ignored.
+                command.Invoke(engine, new object[] { "mania ready 999", 0.0 });
+                if ((string)phaseField.GetValue(session) != "ready" || !File.Exists(runPath)
+                    || !string.Equals(File.ReadAllText(runPath), original, StringComparison.Ordinal))
+                {
+                    Fail("Task 5: a stale ready/999 must not start the new run's audio or rewrite its frame");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania keep 999", 0.0 });
+                if ((double)untilField.GetValue(session) != 1.0
+                    || !string.Equals(File.ReadAllText(runPath), original, StringComparison.Ordinal))
+                {
+                    Fail("Task 5: a stale keep/999 must not refresh the deadline or publish a frame");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania leave 999", 0.0 });
+                if ((string)phaseField.GetValue(session) != "ready" || !File.Exists(runPath)
+                    || !string.Equals(File.ReadAllText(runPath), original, StringComparison.Ordinal))
+                {
+                    Fail("Task 5: a stale leave/999 must not tear the new run down");
+                    return;
+                }
+
+                // Current request 123: the same commands keep their original effect.
+                command.Invoke(engine, new object[] { "mania ready 123", 0.0 });
+                if ((string)phaseField.GetValue(session) != "playing")
+                {
+                    Fail("Task 5: mania ready with the active request id must start the chart");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania keep 123", 0.0 });
+                if ((double)untilField.GetValue(session) <= 1.0)
+                {
+                    Fail("Task 5: mania keep with the active request id must refresh the deadline");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania leave 123", 0.0 });
+                if (!string.IsNullOrEmpty((string)phaseField.GetValue(session)) || File.Exists(runPath))
+                {
+                    Fail("Task 5: mania leave with the active request id must end the run");
+                    return;
+                }
+
+                // Older mod builds send no request id; their commands must still be accepted.
+                phaseField.SetValue(session, "ready");
+                publishRun.Invoke(catalog, null);
+                command.Invoke(engine, new object[] { "mania ready", 0.0 });
+                if ((string)phaseField.GetValue(session) != "playing")
+                {
+                    Fail("Task 5: a legacy ready with no request id must still be accepted");
+                    return;
+                }
+                if (_failed == before)
+                {
+                    Pass("Task 5: stale request ids are ignored, active ids apply and legacy no-id commands still work");
+                }
+            }
+            finally
+            {
+                if (audioStart != null) audioStart.SetValue(null, previousAudio);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 6: a live chart owns StreamPlayer and EndManiaRun is the only path that
+        /// puts the queue back. Queue transport commands must be refused with a clear notice
+        /// instead of starting a second decoder or moving _index/_seekSerial; the chart lifecycle,
+        /// room, history, view and volume commands must still pass through the one parser. Offline.</summary>
+        static void CheckManiaBlocksQueueTransport(Assembly asm)
+        {
+            int before = _failed;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type i18nType = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo i18nText = i18nType?.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo sessionField = catalogType.GetField("Session");
+            FieldInfo phaseField = sessionType.GetField("Phase");
+            FieldInfo indexField = engineType.GetField("_index", nf);
+            FieldInfo seekSerialField = engineType.GetField("_seekSerial", nf);
+            FieldInfo noticeField = engineType.GetField("_notice", nf);
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo queueField = engineType.GetField("_queueTracks", nf);
+            FieldInfo listField = engineType.GetField("_currentListId", nf);
+            FieldInfo uiOpenField = engineType.GetField("_uiOpen", nf);
+            FieldInfo workerField = engineType.GetField("_queue", nf);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            if (command == null || i18nText == null || sessionField == null || phaseField == null
+                || indexField == null || seekSerialField == null || noticeField == null || stateField == null
+                || queueField == null || listField == null || uiOpenField == null || workerField == null
+                || playerField == null || playerType == null || trackType == null)
+            {
+                Fail("Task 6: mania transport gate seams are missing");
+                return;
+            }
+            const string Key = "谱面演奏中，播放由谱面接管";
+            if (!WordsHas(Key))
+            {
+                Fail("Task 6: the chart-owns-playback notice \"" + Key + "\" is not bilingual");
+                return;
+            }
+            string expected = (string)i18nText.Invoke(null, new object[] { Key });
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-gate-" + Guid.NewGuid().ToString("N"));
+            object engine = engineOf(asm);
+            try
+            {
+                Directory.CreateDirectory(root);
+                engineType.GetField("Root").SetValue(engine, root);
+                // A fresh player makes Toggle/Seek no-ops rather than null dereferences before the
+                // gate exists, so each command fails on the notice/state assertions below.
+                playerField.SetValue(engine, Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                object catalog = Activator.CreateInstance(catalogType, root);
+                engineType.GetField("_mania", nf).SetValue(engine, catalog);
+                object session = sessionField.GetValue(catalog);
+                phaseField.SetValue(session, "playing");
+                indexField.SetValue(engine, 0);
+                seekSerialField.SetValue(engine, 7);
+                stateField.SetValue(engine, "playing");
+                listField.SetValue(engine, "list6");
+                uiOpenField.SetValue(engine, false);
+                var tracks = (System.Collections.IList)queueField.GetValue(engine);
+                for (int i = 0; i < 2; i++)
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, "t" + i);
+                    trackType.GetField("Duration").SetValue(track, 120.0);
+                    tracks.Add(track);
+                }
+                object worker = workerField.GetValue(engine);
+                PropertyInfo count = worker.GetType().GetProperty("Count");
+                Func<int> posted = () => (int)count.GetValue(worker);
+
+                foreach (string cmd in new[] { "next", "toggle", "seek list6 1 7 30" })
+                {
+                    // Each command starts from the same live-chart queue slot so one blocked
+                    // command cannot hide another's mutation.
+                    int beforePosts = posted();
+                    stateField.SetValue(engine, "playing");
+                    noticeField.SetValue(engine, "");
+                    command.Invoke(engine, new object[] { cmd, 0.0 });
+                    string notice = (string)noticeField.GetValue(engine);
+                    if (!string.Equals(notice, expected, StringComparison.Ordinal))
+                        Fail("Task 6: " + cmd + " notice was \"" + notice + "\", expected \"" + expected + "\"");
+                    if ((int)indexField.GetValue(engine) != 0)
+                        Fail("Task 6: " + cmd + " advanced the queue index during a chart");
+                    if ((int)seekSerialField.GetValue(engine) != 7)
+                        Fail("Task 6: " + cmd + " changed _seekSerial during a chart");
+                    if (!string.Equals((string)stateField.GetValue(engine), "playing", StringComparison.Ordinal))
+                        Fail("Task 6: " + cmd + " changed the transport state during a chart");
+                    if (posted() != beforePosts)
+                        Fail("Task 6: " + cmd + " queued " + (posted() - beforePosts)
+                            + " transport actions during a chart");
+                }
+
+                // Allowed commands still pass through the same parser while the chart owns audio.
+                noticeField.SetValue(engine, "");
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                if (!(bool)uiOpenField.GetValue(engine)
+                    || string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal))
+                    Fail("Task 6: ui_view must still work during a chart");
+                command.Invoke(engine, new object[] { "vol_set 40", 0.0 });
+                if (string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal))
+                    Fail("Task 6: vol_set must still work during a chart");
+
+                // Review fix round 1: history_play/history_continue can call StartPlayAt and would
+                // create a second playback owner, so a live chart must refuse them even though the
+                // other history_* commands are harmless. Seed a recent row and a checkpoint that
+                // WOULD restart playback if the gate let them through, then assert the notice and
+                // an untouched queue slot.
+                Type recentType = engineType.GetNestedType("RecentEntry", BindingFlags.NonPublic);
+                FieldInfo recentField = engineType.GetField("_recent", nf);
+                FieldInfo checkpointField = engineType.GetField("_historyCheckpoint", nf);
+                const string HistoryId = "0123456789abcdef01234567";
+                string historyPath = Path.Combine(root, "hist.mp3");
+                File.WriteAllText(historyPath, "x");
+                if (recentType == null || recentField == null || checkpointField == null)
+                    Fail("Task 6: history seams are missing for the chart gate");
+                else
+                {
+                    object recent = Activator.CreateInstance(recentType);
+                    recentType.GetField("Id").SetValue(recent, HistoryId);
+                    recentType.GetField("Title").SetValue(recent, "hist");
+                    recentType.GetField("Path").SetValue(recent, historyPath);
+                    var recentRows = (System.Collections.IList)recentField.GetValue(engine);
+                    recentRows.Clear();
+                    recentRows.Add(recent);
+                    var checkpoint = new Dictionary<string, object>
+                    {
+                        { "list_id", "checkpointList" }, { "name", "checkpoint" },
+                        { "index", 1L }, { "position", 0.0 },
+                        { "tracks", new object[]
+                            {
+                                new Dictionary<string, object>
+                                {
+                                    { "id", HistoryId }, { "title", "hist" }, { "artist", "art" },
+                                    { "duration", 120.0 }, { "cover", "http://cover.invalid/x" },
+                                    { "path", historyPath }
+                                }
+                            }
+                        }
+                    };
+                    checkpointField.SetValue(engine, checkpoint);
+                    Action resetChart = () =>
+                    {
+                        indexField.SetValue(engine, 0);
+                        seekSerialField.SetValue(engine, 7);
+                        stateField.SetValue(engine, "playing");
+                        listField.SetValue(engine, "list6");
+                        noticeField.SetValue(engine, "");
+                        var q = (System.Collections.IList)queueField.GetValue(engine);
+                        q.Clear();
+                        foreach (string id in new[] { "t0", "t1", HistoryId })
+                        {
+                            object t = Activator.CreateInstance(trackType);
+                            trackType.GetField("Id").SetValue(t, id);
+                            trackType.GetField("Duration").SetValue(t, 120.0);
+                            trackType.GetField("LocalPath").SetValue(t, historyPath);
+                            q.Add(t);
+                        }
+                    };
+                    foreach (string cmd in new[] { "history_play " + HistoryId, "history_continue" })
+                    {
+                        // Each command starts from the same live-chart slot so one ungated
+                        // command cannot hide another's StartPlayAt side effects.
+                        resetChart();
+                        int beforePosts = posted();
+                        command.Invoke(engine, new object[] { cmd, 0.0 });
+                        string notice = (string)noticeField.GetValue(engine);
+                        if (!string.Equals(notice, expected, StringComparison.Ordinal))
+                            Fail("Task 6: " + cmd + " notice was \"" + notice + "\", expected chart notice \"" + expected + "\"");
+                        if ((int)indexField.GetValue(engine) != 0)
+                            Fail("Task 6: " + cmd + " started playback and moved _index during a chart");
+                        if ((int)seekSerialField.GetValue(engine) != 7)
+                            Fail("Task 6: " + cmd + " changed _seekSerial during a chart");
+                        if (!string.Equals((string)stateField.GetValue(engine), "playing", StringComparison.Ordinal))
+                            Fail("Task 6: " + cmd + " changed the transport state during a chart");
+                        if (((System.Collections.IList)queueField.GetValue(engine)).Count != 3)
+                            Fail("Task 6: " + cmd + " rebuilt the queue during a chart");
+                        if (posted() != beforePosts)
+                            Fail("Task 6: " + cmd + " queued " + (posted() - beforePosts) + " transport actions during a chart");
+                    }
+                    // history_check stays harmless and must keep passing through the gate.
+                    resetChart();
+                    command.Invoke(engine, new object[] { "history_check", 0.0 });
+                    if (string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal))
+                        Fail("Task 6: history_check must still work during a chart");
+                }
+
+                // Spec 1.6 audio device commands are non-transport: they must pass the gate and
+                // leave queue playback state untouched.
+                foreach (string cmd in new[] { "audio_devices", "audio_device default", "audio_test left" })
+                {
+                    indexField.SetValue(engine, 0);
+                    seekSerialField.SetValue(engine, 7);
+                    stateField.SetValue(engine, "playing");
+                    noticeField.SetValue(engine, "");
+                    int beforePosts = posted();
+                    command.Invoke(engine, new object[] { cmd, 0.0 });
+                    string notice = (string)noticeField.GetValue(engine);
+                    if (string.Equals(notice, expected, StringComparison.Ordinal))
+                        Fail("Task 6: " + cmd + " must still work during a chart");
+                    if ((int)indexField.GetValue(engine) != 0 || (int)seekSerialField.GetValue(engine) != 7
+                        || !string.Equals((string)stateField.GetValue(engine), "playing", StringComparison.Ordinal))
+                        Fail("Task 6: " + cmd + " changed queue playback during a chart");
+                    if (posted() != beforePosts)
+                        Fail("Task 6: " + cmd + " queued transport actions during a chart");
+                }
+
+                // Chart lifecycle still works: leave ends the run and clears the gate's phase.
+                command.Invoke(engine, new object[] { "mania leave", 0.0 });
+                if (!string.IsNullOrEmpty((string)phaseField.GetValue(session)))
+                    Fail("Task 6: mania leave must still end the chart while transport is gated");
+
+                if (_failed == before)
+                    Pass("Task 6: chart playback blocks transport/history-play commands with a bilingual notice, leaves queue state intact, and keeps view/volume/history-check/audio/mania commands");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 7: four catalog robustness fixes, all offline. F7 must see the upstream
+        /// helper's Data\mania_beatmaps, publish the 160 rows the mod parses, stay busy while
+        /// prepare/scan run on the command worker, and keep Leave's stale sweep away from the live
+        /// and just-created session folders.</summary>
+        static void CheckManiaCatalogRobustness(Assembly asm)
+        {
+            int before = _failed;
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type entryType = asm.GetType("Hd2Qd.HD2Music.ManiaEntry", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo stateRows = catalogType.GetMethod("StateRows");
+            MethodInfo chartRoots = engineType.GetMethod("ManiaChartRoots", nf);
+            MethodInfo setChartRoots = catalogType.GetMethod("SetChartRoots", nf);
+            MethodInfo scan = catalogType.GetMethod("Scan");
+            MethodInfo leave = catalogType.GetMethod("Leave");
+            FieldInfo busy = catalogType.GetField("Busy");
+            FieldInfo entriesField = catalogType.GetField("Entries");
+            FieldInfo session = catalogType.GetField("Session");
+            FieldInfo folder = sessionType.GetField("Folder");
+            FieldInfo post = engineType.GetField("ManiaPost", sf);
+            FieldInfo upstream = engineType.GetField("UpstreamMusicRootOverride", sf);
+            MethodInfo enterBusy = catalogType.GetMethod("EnterBusy", nf);
+            MethodInfo exitBusy = catalogType.GetMethod("ExitBusy", nf);
+            MethodInfo setRunRoot = catalogType.GetMethod("SetRunRoot");
+            PropertyInfo rootPath = catalogType.GetProperty("RootPath");
+            FieldInfo covers = catalogType.GetField("_covers", nf);
+            FieldInfo coverUrls = catalogType.GetField("_coverUrls", nf);
+            FieldInfo prepareFault = catalogType.GetField("PrepareLoadingFault", sf);
+            MethodInfo firstRoot = catalogType.GetMethod("FirstExistingChartRoot", nf);
+            FieldInfo openFolder = engineType.GetField("OpenChartFolder", sf);
+            if (command == null || stateRows == null || chartRoots == null || setChartRoots == null
+                || scan == null || leave == null || busy == null || entriesField == null || session == null
+                || folder == null || post == null || upstream == null)
+            {
+                Fail("Task 7: catalog robustness seams are missing (ManiaChartRoots/SetChartRoots/Busy/StateRows/Leave)");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-t7-catalog-" + Guid.NewGuid().ToString("N"));
+            string upstreamRoot = Path.Combine(Path.GetTempPath(), "hd2qd-t7-upstream-" + Guid.NewGuid().ToString("N"));
+            string upstreamCharts = Path.Combine(upstreamRoot, "mania_beatmaps");
+            Action<Action> previousPost = (Action<Action>)post.GetValue(null);
+            object previousUpstream = upstream.GetValue(null);
+            object previousFault = prepareFault == null ? null : prepareFault.GetValue(null);
+            try
+            {
+                // (1) Root candidates: the official Data\mania_beatmaps counts only when present.
+                Directory.CreateDirectory(root);
+                Directory.CreateDirectory(upstreamCharts);
+                File.WriteAllBytes(Path.Combine(upstreamCharts, "upstream.osz"), ManiaOsz("Upstream Song"));
+                upstream.SetValue(null, upstreamRoot);
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                string[] candidates = ((IEnumerable<string>)chartRoots.Invoke(engine, null)).ToArray();
+                if (!candidates.Any(x => string.Equals(x, upstreamCharts, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("Task 7: the existing upstream Data\\mania_beatmaps is not a chart-root candidate: "
+                        + string.Join(", ", candidates));
+                }
+                else
+                {
+                    object rootsCatalog = Activator.CreateInstance(catalogType, root);
+                    setChartRoots.Invoke(rootsCatalog, new object[] { candidates });
+                    scan.Invoke(rootsCatalog, null);
+                    var titles = ((System.Collections.IList)entriesField.GetValue(rootsCatalog)).Cast<object>()
+                        .Select(x => (string)x.GetType().GetField("Title").GetValue(x)).ToList();
+                    if (!titles.Contains("Upstream Song"))
+                    {
+                        Fail("Task 7: the upstream chart was not scanned into the catalog: " + string.Join(", ", titles));
+                    }
+                }
+                Directory.Delete(upstreamCharts, true);
+                string[] absent = ((IEnumerable<string>)chartRoots.Invoke(engine, null)).ToArray();
+                if (absent.Any(x => string.Equals(x, upstreamCharts, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("Task 7: an absent upstream Data\\mania_beatmaps was still a chart-root candidate");
+                }
+
+                // (2) The mod parses up to 160 mania_local rows; 200 local charts must not be cut at 40.
+                object rowsCatalog = Activator.CreateInstance(catalogType, root);
+                var rowList = (System.Collections.IList)entriesField.GetValue(rowsCatalog);
+                for (int i = 0; i < 200; i++)
+                {
+                    object row = Activator.CreateInstance(entryType);
+                    entryType.GetField("Id").SetValue(row, i.ToString("x24", CultureInfo.InvariantCulture));
+                    entryType.GetField("Title").SetValue(row, "Chart " + i);
+                    entryType.GetField("Artist").SetValue(row, "Artist");
+                    entryType.GetField("Difficulty").SetValue(row, "Insane");
+                    rowList.Add(row);
+                }
+                int localRows = ((IEnumerable<string>)stateRows.Invoke(rowsCatalog, null))
+                    .Count(x => x.StartsWith("mania_local=", StringComparison.Ordinal));
+                if (localRows != 160)
+                {
+                    Fail("Task 7: StateRows emitted " + localRows + " mania_local rows, expected 160");
+                }
+
+                // (3) Busy must be visible at dispatch, not only once the worker reaches Prepare,
+                // and must clear on success and on a thrown worker action.
+                string charts = Path.Combine(root, "mania_beatmaps");
+                Directory.CreateDirectory(charts);
+                File.WriteAllBytes(Path.Combine(charts, "busy.osz"), ManiaOsz("Busy Song"));
+                object busyCatalog = Activator.CreateInstance(catalogType, root);
+                scan.Invoke(busyCatalog, null);
+                object busyEngine = engineOf(asm);
+                engineType.GetField("Root").SetValue(busyEngine, root);
+                FieldInfo maniaField = engineType.GetField("_mania", nf);
+                maniaField.SetValue(busyEngine, busyCatalog);
+                var posted = new List<Action>();
+                post.SetValue(null, (Action<Action>)(a => posted.Add(a)));
+                try
+                {
+                    command.Invoke(busyEngine, new object[] { "mania play 1 314159 0", 0.0 });
+                    if (!(bool)busy.GetValue(busyCatalog))
+                    {
+                        Fail("Task 7: Busy was not set when prepare was dispatched");
+                    }
+                    if (posted.Count == 1)
+                    {
+                        posted[0].Invoke();
+                        if ((bool)busy.GetValue(busyCatalog))
+                        {
+                            Fail("Task 7: Busy stayed set after prepare completed");
+                        }
+                    }
+                    else
+                    {
+                        Fail("Task 7: prepare work was not posted once, posted=" + posted.Count);
+                    }
+
+                    if (prepareFault == null)
+                    {
+                        Fail("Task 7: PrepareLoadingFault seam is missing; the failure path cannot be driven");
+                    }
+                    else
+                    {
+                        // A real throw: nulling Engine._mania was vacuous because the worker
+                        // delegate already captured the catalog. Inject a fault at dispatch and
+                        // verify it actually ran before checking Busy was cleared.
+                        int faults = 0;
+                        bool busyAtFault = false;
+                        prepareFault.SetValue(null, (Action)(() =>
+                        {
+                            faults++;
+                            busyAtFault = (bool)busy.GetValue(busyCatalog);
+                            throw new IOException("prepare fault");
+                        }));
+                        posted.Clear();
+                        bool dispatchThrew = false;
+                        try { command.Invoke(busyEngine, new object[] { "mania play 1 271828 0", 0.0 }); }
+                        catch { dispatchThrew = true; }
+                        bool threw = dispatchThrew;
+                        try { if (posted.Count == 1) posted[0].Invoke(); } catch { threw = true; }
+                        if (faults != 1 || !threw)
+                        {
+                            Fail("Task 7: the injected PrepareLoading fault never ran (vacuous failure path), faults=" + faults);
+                        }
+                        if (!busyAtFault)
+                        {
+                            Fail("Task 7: Busy was not set when the faulting prepare was dispatched");
+                        }
+                        if ((bool)busy.GetValue(busyCatalog))
+                        {
+                            Fail("Task 7: Busy stayed set after PrepareLoading threw");
+                        }
+                        prepareFault.SetValue(null, null);
+                    }
+
+                    posted.Clear();
+                    command.Invoke(busyEngine, new object[] { "mania scan", 0.0 });
+                    if (!(bool)busy.GetValue(busyCatalog))
+                    {
+                        Fail("Task 7: Busy was not set when the async scan was dispatched");
+                    }
+                    if (posted.Count == 1)
+                    {
+                        posted[0].Invoke();
+                        if ((bool)busy.GetValue(busyCatalog))
+                        {
+                            Fail("Task 7: Busy stayed set after the scan completed");
+                        }
+                    }
+                }
+                finally
+                {
+                    post.SetValue(null, previousPost);
+                }
+
+                // (4) Leave's age sweep must spare the live Session.Folder as well as fresh folders.
+                string sweepRoot = Path.Combine(root, "sweep");
+                Directory.CreateDirectory(Path.Combine(sweepRoot, "mania_beatmaps"));
+                string live = Path.Combine(sweepRoot, "mania_session_live001");
+                string stale = Path.Combine(sweepRoot, "mania_session_stale001");
+                string fresh = Path.Combine(sweepRoot, "mania_session_fresh001");
+                foreach (string path in new[] { live, stale, fresh })
+                {
+                    Directory.CreateDirectory(path);
+                    File.WriteAllText(Path.Combine(path, "hits.txt"), "", Encoding.ASCII);
+                }
+                DateTime old = DateTime.UtcNow.AddMinutes(-5);
+                foreach (string path in new[] { live, stale })
+                {
+                    Directory.SetLastWriteTimeUtc(path, old);
+                    File.SetLastWriteTimeUtc(Path.Combine(path, "hits.txt"), old);
+                }
+                object sweepCatalog = Activator.CreateInstance(catalogType, sweepRoot);
+                object sweepSession = session.GetValue(sweepCatalog);
+                folder.SetValue(sweepSession, "mania_session_live001");
+                leave.Invoke(sweepCatalog, null);
+                if (!Directory.Exists(live))
+                {
+                    Fail("Task 7: Leave deleted the active Session.Folder during its stale sweep");
+                }
+                if (!Directory.Exists(fresh))
+                {
+                    Fail("Task 7: Leave deleted a fresh session folder");
+                }
+                if (Directory.Exists(stale))
+                {
+                    Fail("Task 7: Leave left a five-minute-old stale session folder behind");
+                }
+
+                // (5) Leave must drop every busy scope: a stuck prepare cannot leave mania_busy=1.
+                object leaveBusy = Activator.CreateInstance(catalogType, root);
+                if (enterBusy != null) enterBusy.Invoke(leaveBusy, null);
+                else busy.SetValue(leaveBusy, true); // legacy single bool: same observable contract
+                if (!(bool)busy.GetValue(leaveBusy))
+                {
+                    Fail("Task 7: the busy scope was not armed before Leave");
+                }
+                leave.Invoke(leaveBusy, null);
+                if ((bool)busy.GetValue(leaveBusy))
+                {
+                    Fail("Task 7: Leave left mania_busy latched after a stuck prepare");
+                }
+
+                // (6) Two concurrent scopes need two clears: a download finishing during prepare
+                // must not clear the flag while prepare is still running.
+                if (enterBusy == null || exitBusy == null)
+                {
+                    Fail("Task 7: EnterBusy/ExitBusy seams are missing; Busy cannot be depth-counted");
+                }
+                else
+                {
+                    object depthCatalog = Activator.CreateInstance(catalogType, root);
+                    enterBusy.Invoke(depthCatalog, null);
+                    enterBusy.Invoke(depthCatalog, null);
+                    exitBusy.Invoke(depthCatalog, null);
+                    if (!(bool)busy.GetValue(depthCatalog))
+                    {
+                        Fail("Task 7: one clear ended a two-scope busy window");
+                    }
+                    exitBusy.Invoke(depthCatalog, null);
+                    if ((bool)busy.GetValue(depthCatalog))
+                    {
+                        Fail("Task 7: Busy stayed set after both busy scopes cleared");
+                    }
+                    exitBusy.Invoke(depthCatalog, null);
+                    if ((bool)busy.GetValue(depthCatalog))
+                    {
+                        Fail("Task 7: an extra clear revived Busy (depth underflow)");
+                    }
+                }
+
+                // (7) A changed run root invalidates the cached covers; an unchanged root keeps them.
+                if (covers == null || coverUrls == null || setRunRoot == null || rootPath == null)
+                {
+                    Fail("Task 7: SetRunRoot/_covers/_coverUrls/RootPath seams are missing");
+                }
+                else
+                {
+                    object coverCatalog = Activator.CreateInstance(catalogType, root);
+                    var coverMap = (System.Collections.IDictionary)covers.GetValue(coverCatalog);
+                    var urlMap = (System.Collections.IDictionary)coverUrls.GetValue(coverCatalog);
+                    coverMap["abc"] = "key-abc";
+                    urlMap["abc"] = Path.Combine(root, "ncm_mania_art_abc.png");
+                    setRunRoot.Invoke(coverCatalog, new object[] { root });
+                    if (coverMap.Count != 1 || urlMap.Count != 1)
+                    {
+                        Fail("Task 7: SetRunRoot cleared covers for an unchanged root");
+                    }
+                    string otherRoot = Path.Combine(root, "moved-root");
+                    setRunRoot.Invoke(coverCatalog, new object[] { otherRoot });
+                    if (coverMap.Count != 0 || urlMap.Count != 0)
+                    {
+                        Fail("Task 7: SetRunRoot kept stale cover caches after the root changed");
+                    }
+                    if (!string.Equals((string)rootPath.GetValue(coverCatalog, null), otherRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Fail("Task 7: RootPath did not follow the changed run root");
+                    }
+                }
+
+                // (8) "mania folder" opens an existing chart root, not the writable download root
+                // that may be absent while the upstream folder holds the charts.
+                if (firstRoot == null || openFolder == null)
+                {
+                    Fail("Task 7: FirstExistingChartRoot/OpenChartFolder seams are missing");
+                }
+                else
+                {
+                    string folderRoot = Path.Combine(root, "folder-case");
+                    string folderUpstream = Path.Combine(root, "folder-upstream");
+                    string folderCharts = Path.Combine(folderUpstream, "mania_beatmaps");
+                    Directory.CreateDirectory(folderRoot);
+                    Directory.CreateDirectory(folderCharts);
+                    upstream.SetValue(null, folderUpstream);
+                    object folderEngine = engineOf(asm);
+                    engineType.GetField("Root").SetValue(folderEngine, folderRoot);
+                    object folderCatalog = Activator.CreateInstance(catalogType, folderRoot);
+                    string[] folderCandidates = ((IEnumerable<string>)chartRoots.Invoke(folderEngine, null)).ToArray();
+                    setChartRoots.Invoke(folderCatalog, new object[] { folderCandidates });
+                    maniaField.SetValue(folderEngine, folderCatalog);
+                    string opened = null;
+                    object previousOpen = openFolder.GetValue(null);
+                    openFolder.SetValue(null, (Action<string>)(p => opened = p));
+                    try
+                    {
+                        command.Invoke(folderEngine, new object[] { "mania folder", 0.0 });
+                    }
+                    finally
+                    {
+                        openFolder.SetValue(null, previousOpen);
+                    }
+                    if (!string.Equals(opened, folderCharts, StringComparison.OrdinalIgnoreCase)
+                        || string.IsNullOrEmpty(opened) || !Directory.Exists(opened))
+                    {
+                        Fail("Task 7: mania folder opened '" + opened + "' instead of the existing chart root '" + folderCharts + "'");
+                    }
+                }
+            }
+            finally
+            {
+                post.SetValue(null, previousPost);
+                upstream.SetValue(null, previousUpstream);
+                if (prepareFault != null) prepareFault.SetValue(null, previousFault);
+                if (openFolder != null) openFolder.SetValue(null, null);
+                try { Directory.Delete(root, true); } catch { }
+                try { Directory.Delete(upstreamRoot, true); } catch { }
+            }
+            if (_failed == before)
+            {
+                Pass("Task 7: chart roots/caps, busy depth, Leave, root-change covers and folder root are robust");
             }
         }
 
@@ -15610,6 +17009,113 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("mania now-playing overrides title, artist, cover and clears queue lyrics");
         }
 
+        /// <summary>While F7 is open the mod reads ncm_browser.txt and only reloads it when
+        /// ui_rev changes. A chart run must publish its now-playing rows there too, and every
+        /// async mania worker must advance ui_rev once its rows are actually written.</summary>
+        static void CheckManiaBrowserOverrideAndUiRev(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            MethodInfo maniaCommand = engineType.GetMethod("ManiaCommand", f);
+            MethodInfo overrideBrowser = engineType.GetMethod("OverrideManiaBrowserRows", f);
+            PropertyInfo uiRev = engineType.GetProperty("UiRev", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            FieldInfo post = engineType.GetField("ManiaPost", sf);
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            if (trackType == null || sessionType == null || catalogType == null || publishBrowser == null
+                || maniaCommand == null || overrideBrowser == null || uiRev == null || post == null || browserAt == null
+                || sessionType.GetField("Title") == null || sessionType.GetField("CoverKey") == null)
+            {
+                Fail("mania browser override: engine seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-browser-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                ((System.Collections.IList)engineType.GetField("_queueTracks", f).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "111", "Title", "队列歌曲", "Artist", "队列歌手"));
+                engineType.GetField("_index", f).SetValue(engine, 0);
+                object catalog = Activator.CreateInstance(catalogType, root);
+                object session = catalogType.GetField("Session").GetValue(catalog);
+                sessionType.GetField("Phase").SetValue(session, "playing");
+                sessionType.GetField("Title").SetValue(session, "Bad Apple!!");
+                sessionType.GetField("Artist").SetValue(session, "nomico");
+                sessionType.GetField("End").SetValue(session, 219000);
+                string coverKey = new string('a', 64);
+                sessionType.GetField("CoverKey").SetValue(session, coverKey);
+                engineType.GetField("_mania", f).SetValue(engine, catalog);
+
+                browserAt.SetValue(engine, DateTime.MinValue);   // PublishBrowser debounces 250 ms
+                publishBrowser.Invoke(engine, null);
+                string path = Path.Combine(root, "ncm_browser.txt");
+                if (!File.Exists(path))
+                {
+                    Fail("mania browser override: PublishBrowser did not write ncm_browser.txt");
+                    return;
+                }
+                string body = File.ReadAllText(path);
+                if (!body.Contains("title=Bad Apple!!") || !body.Contains("artist=nomico")
+                    || !body.Contains("cover_key=" + coverKey) || body.Contains("title=队列歌曲"))
+                {
+                    Fail("mania browser override: ncm_browser.txt still reports the queue track:\n" + body);
+                    return;
+                }
+
+                // The command bumps once at dispatch; the async worker has to bump again once
+                // its rows are written, or the game keeps its cached snapshot for the whole run.
+                var posted = new List<Action>();
+                Action<Action> previous = (Action<Action>)post.GetValue(null);
+                post.SetValue(null, (Action<Action>)(a => posted.Add(a)));
+                try
+                {
+                    string before = (string)uiRev.GetValue(engine);
+                    maniaCommand.Invoke(engine, new object[] { "scan" });
+                    string dispatched = (string)uiRev.GetValue(engine);
+                    if (dispatched == before)
+                    {
+                        Fail("mania browser override: dispatch did not bump ui_rev");
+                        return;
+                    }
+                    if (posted.Count != 1)
+                    {
+                        Fail("mania browser override: scan was not posted to the async seam, posted=" + posted.Count);
+                        return;
+                    }
+                    posted[0].Invoke();   // simulate the worker finishing off the state loop
+                    string finished = (string)uiRev.GetValue(engine);
+                    if (finished == dispatched)
+                    {
+                        Fail("mania browser override: ui_rev did not advance after async work completed");
+                        return;
+                    }
+                    browserAt.SetValue(engine, DateTime.MinValue);
+                    publishBrowser.Invoke(engine, null);
+                    string refreshed = File.ReadAllText(path);
+                    if (!refreshed.StartsWith("ui_rev=" + finished, StringComparison.Ordinal))
+                    {
+                        Fail("mania browser override: refreshed snapshot did not carry the new ui_rev:\n" + refreshed);
+                        return;
+                    }
+                }
+                finally
+                {
+                    post.SetValue(null, previous);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania chart metadata publishes to ncm_browser.txt and async workers bump ui_rev");
+        }
+
         static void CheckCoverRootSwitch(Assembly asm)
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
@@ -18931,14 +20437,102 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.6.2"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.6.2</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.6.2"))
+            if (version == null || version.ToString(3) != "2.7.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.7.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.7.0"))
             {
-                Fail("upstream gap final gate: release version is not 2.6.2 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.7.0 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.6.2 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.7.0 are in place");
+        }
+
+        /// <summary>Final gate for the mania 1.5.0 coupling-fix branch. Pins the six production
+        /// seams delivered by Tasks 1-7, the 2.7.0 release bump and the research-doc verdicts
+        /// (fixed gaps closed, intentional divergences and unverified items untouched). Reads
+        /// sources and the loaded assembly; writes nothing.</summary>
+        static void CheckManiaCouplingFinalGate(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string mania = File.ReadAllText(SourceOf("src", "Mania.cs"));
+            foreach (string marker in new[]
+            {
+                "EndManiaRun", "RestoreQueueCovers", "OverrideManiaBrowserRows", "ManiaRequestMatches", "ManiaOwnsPlayback"
+            })
+            {
+                if (!engine.Contains(marker))
+                {
+                    Fail("mania coupling final gate: Engine.cs lacks " + marker);
+                    return;
+                }
+            }
+            if (!mania.Contains("PublishProgress"))
+            {
+                Fail("mania coupling final gate: Mania.cs lacks PublishProgress");
+                return;
+            }
+
+            // The release bump is part of the gate: assembly, project file and status bar must agree.
+            Version version = asm.GetName().Version;
+            if (version == null || version.ToString(3) != "2.7.0"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.7.0</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.7.0"))
+            {
+                Fail("mania coupling final gate: release version is not 2.7.0 in the assembly, project file and status bar");
+                return;
+            }
+
+            string doc = File.ReadAllText(SourceOf("docs", "mania-1.5.0-coupling-gaps.md"));
+
+            // AGENTS.md §4 requires either a refreshed docs/window.png or a durable reason for
+            // skipping it. Pin that reason in the research doc so the exemption cannot be lost.
+            const string screenshotNote = "docs/window.png 未更新：本分支没有新增或重排界面控件，只改变 mania 生命周期/封面/浏览器行与状态栏版本串；截图不用于校验版本号。";
+            if (!doc.Contains(screenshotNote))
+            {
+                Fail("mania coupling final gate: research doc lacks the durable screenshot-exemption note");
+                return;
+            }
+
+            // Fixed gaps must be marked closed with the seam that closed them.
+            foreach (string closure in new[]
+            {
+                "1 离开/结算/超时音频与队列恢复 | 已关闭 | `EndManiaRun`",
+                "2 谱面封面回填 | 已关闭 | `RestoreQueueCovers`",
+                "3 browser/ui_rev 刷新 | 已关闭 | `OverrideManiaBrowserRows`",
+                "4 8 秒超时 keep-alive | 已关闭 | `PublishProgress`",
+                "5 生命周期请求号校验 | 已关闭 | `ManiaRequestMatches`",
+                "6 队列传输隔离 | 已关闭 | `ManiaOwnsPlayback`",
+                "7 上游谱面目录候选 | 已关闭 | `ManiaChartRoots`",
+                "9 本地谱面 160 行 | 已关闭 | `MaxLocalRows`",
+                "10 活动根切换清封面缓存 | 已关闭 | `SetRunRoot`",
+                "12 prepare Busy | 已关闭 | `EnterBusy`"
+            })
+            {
+                if (!doc.Contains(closure))
+                {
+                    Fail("mania coupling final gate: research doc lacks closure " + closure);
+                    return;
+                }
+            }
+
+            // Intentional divergences and unverified items must survive the verdict refresh verbatim.
+            foreach (string kept in new[]
+            {
+                "#8（部分有意 / 未验证）",
+                "#11（有意拆分，可不改）",
+                "#13（可接受的自愈延迟）",
+                "A（有意差异）",
+                "B（游戏侧 / 有意差异）"
+            })
+            {
+                if (!doc.Contains(kept))
+                {
+                    Fail("mania coupling final gate: research doc lost intentional/unverified marker " + kept);
+                    return;
+                }
+            }
+
+            Pass("mania coupling final gate: six seams, version 2.7.0 and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
