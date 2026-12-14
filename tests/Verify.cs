@@ -491,6 +491,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Task 5 request-id guard check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaBlocksQueueTransport(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 6 mania transport gate check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckFinalReviewFindings(asm); }
             catch (Exception e)
             {
@@ -8959,6 +8965,230 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 if (audioStart != null) audioStart.SetValue(null, previousAudio);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 6: a live chart owns StreamPlayer and EndManiaRun is the only path that
+        /// puts the queue back. Queue transport commands must be refused with a clear notice
+        /// instead of starting a second decoder or moving _index/_seekSerial; the chart lifecycle,
+        /// room, history, view and volume commands must still pass through the one parser. Offline.</summary>
+        static void CheckManiaBlocksQueueTransport(Assembly asm)
+        {
+            int before = _failed;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type i18nType = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo i18nText = i18nType?.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo sessionField = catalogType.GetField("Session");
+            FieldInfo phaseField = sessionType.GetField("Phase");
+            FieldInfo indexField = engineType.GetField("_index", nf);
+            FieldInfo seekSerialField = engineType.GetField("_seekSerial", nf);
+            FieldInfo noticeField = engineType.GetField("_notice", nf);
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo queueField = engineType.GetField("_queueTracks", nf);
+            FieldInfo listField = engineType.GetField("_currentListId", nf);
+            FieldInfo uiOpenField = engineType.GetField("_uiOpen", nf);
+            FieldInfo workerField = engineType.GetField("_queue", nf);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            if (command == null || i18nText == null || sessionField == null || phaseField == null
+                || indexField == null || seekSerialField == null || noticeField == null || stateField == null
+                || queueField == null || listField == null || uiOpenField == null || workerField == null
+                || playerField == null || playerType == null || trackType == null)
+            {
+                Fail("Task 6: mania transport gate seams are missing");
+                return;
+            }
+            const string Key = "谱面演奏中，播放由谱面接管";
+            if (!WordsHas(Key))
+            {
+                Fail("Task 6: the chart-owns-playback notice \"" + Key + "\" is not bilingual");
+                return;
+            }
+            string expected = (string)i18nText.Invoke(null, new object[] { Key });
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-gate-" + Guid.NewGuid().ToString("N"));
+            object engine = engineOf(asm);
+            try
+            {
+                Directory.CreateDirectory(root);
+                engineType.GetField("Root").SetValue(engine, root);
+                // A fresh player makes Toggle/Seek no-ops rather than null dereferences before the
+                // gate exists, so each command fails on the notice/state assertions below.
+                playerField.SetValue(engine, Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                object catalog = Activator.CreateInstance(catalogType, root);
+                engineType.GetField("_mania", nf).SetValue(engine, catalog);
+                object session = sessionField.GetValue(catalog);
+                phaseField.SetValue(session, "playing");
+                indexField.SetValue(engine, 0);
+                seekSerialField.SetValue(engine, 7);
+                stateField.SetValue(engine, "playing");
+                listField.SetValue(engine, "list6");
+                uiOpenField.SetValue(engine, false);
+                var tracks = (System.Collections.IList)queueField.GetValue(engine);
+                for (int i = 0; i < 2; i++)
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, "t" + i);
+                    trackType.GetField("Duration").SetValue(track, 120.0);
+                    tracks.Add(track);
+                }
+                object worker = workerField.GetValue(engine);
+                PropertyInfo count = worker.GetType().GetProperty("Count");
+                Func<int> posted = () => (int)count.GetValue(worker);
+
+                foreach (string cmd in new[] { "next", "toggle", "seek list6 1 7 30" })
+                {
+                    // Each command starts from the same live-chart queue slot so one blocked
+                    // command cannot hide another's mutation.
+                    int beforePosts = posted();
+                    stateField.SetValue(engine, "playing");
+                    noticeField.SetValue(engine, "");
+                    command.Invoke(engine, new object[] { cmd, 0.0 });
+                    string notice = (string)noticeField.GetValue(engine);
+                    if (!string.Equals(notice, expected, StringComparison.Ordinal))
+                        Fail("Task 6: " + cmd + " notice was \"" + notice + "\", expected \"" + expected + "\"");
+                    if ((int)indexField.GetValue(engine) != 0)
+                        Fail("Task 6: " + cmd + " advanced the queue index during a chart");
+                    if ((int)seekSerialField.GetValue(engine) != 7)
+                        Fail("Task 6: " + cmd + " changed _seekSerial during a chart");
+                    if (!string.Equals((string)stateField.GetValue(engine), "playing", StringComparison.Ordinal))
+                        Fail("Task 6: " + cmd + " changed the transport state during a chart");
+                    if (posted() != beforePosts)
+                        Fail("Task 6: " + cmd + " queued " + (posted() - beforePosts)
+                            + " transport actions during a chart");
+                }
+
+                // Allowed commands still pass through the same parser while the chart owns audio.
+                noticeField.SetValue(engine, "");
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                if (!(bool)uiOpenField.GetValue(engine)
+                    || string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal))
+                    Fail("Task 6: ui_view must still work during a chart");
+                command.Invoke(engine, new object[] { "vol_set 40", 0.0 });
+                if (string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal))
+                    Fail("Task 6: vol_set must still work during a chart");
+
+                // Review fix round 1: history_play/history_continue can call StartPlayAt and would
+                // create a second playback owner, so a live chart must refuse them even though the
+                // other history_* commands are harmless. Seed a recent row and a checkpoint that
+                // WOULD restart playback if the gate let them through, then assert the notice and
+                // an untouched queue slot.
+                Type recentType = engineType.GetNestedType("RecentEntry", BindingFlags.NonPublic);
+                FieldInfo recentField = engineType.GetField("_recent", nf);
+                FieldInfo checkpointField = engineType.GetField("_historyCheckpoint", nf);
+                const string HistoryId = "0123456789abcdef01234567";
+                string historyPath = Path.Combine(root, "hist.mp3");
+                File.WriteAllText(historyPath, "x");
+                if (recentType == null || recentField == null || checkpointField == null)
+                    Fail("Task 6: history seams are missing for the chart gate");
+                else
+                {
+                    object recent = Activator.CreateInstance(recentType);
+                    recentType.GetField("Id").SetValue(recent, HistoryId);
+                    recentType.GetField("Title").SetValue(recent, "hist");
+                    recentType.GetField("Path").SetValue(recent, historyPath);
+                    var recentRows = (System.Collections.IList)recentField.GetValue(engine);
+                    recentRows.Clear();
+                    recentRows.Add(recent);
+                    var checkpoint = new Dictionary<string, object>
+                    {
+                        { "list_id", "checkpointList" }, { "name", "checkpoint" },
+                        { "index", 1L }, { "position", 0.0 },
+                        { "tracks", new object[]
+                            {
+                                new Dictionary<string, object>
+                                {
+                                    { "id", HistoryId }, { "title", "hist" }, { "artist", "art" },
+                                    { "duration", 120.0 }, { "cover", "http://cover.invalid/x" },
+                                    { "path", historyPath }
+                                }
+                            }
+                        }
+                    };
+                    checkpointField.SetValue(engine, checkpoint);
+                    Action resetChart = () =>
+                    {
+                        indexField.SetValue(engine, 0);
+                        seekSerialField.SetValue(engine, 7);
+                        stateField.SetValue(engine, "playing");
+                        listField.SetValue(engine, "list6");
+                        noticeField.SetValue(engine, "");
+                        var q = (System.Collections.IList)queueField.GetValue(engine);
+                        q.Clear();
+                        foreach (string id in new[] { "t0", "t1", HistoryId })
+                        {
+                            object t = Activator.CreateInstance(trackType);
+                            trackType.GetField("Id").SetValue(t, id);
+                            trackType.GetField("Duration").SetValue(t, 120.0);
+                            trackType.GetField("LocalPath").SetValue(t, historyPath);
+                            q.Add(t);
+                        }
+                    };
+                    foreach (string cmd in new[] { "history_play " + HistoryId, "history_continue" })
+                    {
+                        // Each command starts from the same live-chart slot so one ungated
+                        // command cannot hide another's StartPlayAt side effects.
+                        resetChart();
+                        int beforePosts = posted();
+                        command.Invoke(engine, new object[] { cmd, 0.0 });
+                        string notice = (string)noticeField.GetValue(engine);
+                        if (!string.Equals(notice, expected, StringComparison.Ordinal))
+                            Fail("Task 6: " + cmd + " notice was \"" + notice + "\", expected chart notice \"" + expected + "\"");
+                        if ((int)indexField.GetValue(engine) != 0)
+                            Fail("Task 6: " + cmd + " started playback and moved _index during a chart");
+                        if ((int)seekSerialField.GetValue(engine) != 7)
+                            Fail("Task 6: " + cmd + " changed _seekSerial during a chart");
+                        if (!string.Equals((string)stateField.GetValue(engine), "playing", StringComparison.Ordinal))
+                            Fail("Task 6: " + cmd + " changed the transport state during a chart");
+                        if (((System.Collections.IList)queueField.GetValue(engine)).Count != 3)
+                            Fail("Task 6: " + cmd + " rebuilt the queue during a chart");
+                        if (posted() != beforePosts)
+                            Fail("Task 6: " + cmd + " queued " + (posted() - beforePosts) + " transport actions during a chart");
+                    }
+                    // history_check stays harmless and must keep passing through the gate.
+                    resetChart();
+                    command.Invoke(engine, new object[] { "history_check", 0.0 });
+                    if (string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal))
+                        Fail("Task 6: history_check must still work during a chart");
+                }
+
+                // Spec 1.6 audio device commands are non-transport: they must pass the gate and
+                // leave queue playback state untouched.
+                foreach (string cmd in new[] { "audio_devices", "audio_device default", "audio_test left" })
+                {
+                    indexField.SetValue(engine, 0);
+                    seekSerialField.SetValue(engine, 7);
+                    stateField.SetValue(engine, "playing");
+                    noticeField.SetValue(engine, "");
+                    int beforePosts = posted();
+                    command.Invoke(engine, new object[] { cmd, 0.0 });
+                    string notice = (string)noticeField.GetValue(engine);
+                    if (string.Equals(notice, expected, StringComparison.Ordinal))
+                        Fail("Task 6: " + cmd + " must still work during a chart");
+                    if ((int)indexField.GetValue(engine) != 0 || (int)seekSerialField.GetValue(engine) != 7
+                        || !string.Equals((string)stateField.GetValue(engine), "playing", StringComparison.Ordinal))
+                        Fail("Task 6: " + cmd + " changed queue playback during a chart");
+                    if (posted() != beforePosts)
+                        Fail("Task 6: " + cmd + " queued transport actions during a chart");
+                }
+
+                // Chart lifecycle still works: leave ends the run and clears the gate's phase.
+                command.Invoke(engine, new object[] { "mania leave", 0.0 });
+                if (!string.IsNullOrEmpty((string)phaseField.GetValue(session)))
+                    Fail("Task 6: mania leave must still end the chart while transport is gated");
+
+                if (_failed == before)
+                    Pass("Task 6: chart playback blocks transport/history-play commands with a bilingual notice, leaves queue state intact, and keeps view/volume/history-check/audio/mania commands");
+            }
+            finally
+            {
                 try { Directory.Delete(root, true); } catch { }
             }
         }

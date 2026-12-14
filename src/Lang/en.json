@@ -568,6 +568,7 @@
   "谱面准备中": "Preparing chart",
   "已离开谱面": "Left the chart",
   "谱面已结束，队列已暂停，点播放继续": "Chart ended; queue paused. Press play to continue",
+  "谱面演奏中，播放由谱面接管": "A chart is playing; playback is owned by the chart",
   "已选目录": "Selected folder",
   "移除当前": "Remove current",
   "添加文件夹": "Add folder",

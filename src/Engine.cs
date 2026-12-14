@@ -3644,6 +3644,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return echoed.Length == 0 || echoed == _mania.Session.Request;
 	}
 
+	/// <summary>A mania run owns StreamPlayer from the F7 prepare until EndManiaRun puts the
+	/// displaced queue slot back. Its run frame stays live in every phase, so any non-empty phase
+	/// gates queue transport: a second decoder or a moved _index/_seekSerial would break the slot
+	/// the run will restore. Read the one ManiaSession, never a second cached ownership flag.</summary>
+	private bool ManiaOwnsPlayback => _mania != null && !string.IsNullOrEmpty(_mania.Session.Phase);
+
+	/// <summary>Only commands that cannot start a second decoder or move the displaced queue slot
+	/// survive while a chart owns StreamPlayer: chart lifecycle, snapshots, safe history checks and
+	/// removals, room, view, volume and audio-device setup (spec 1.6). history_play/history_continue
+	/// call StartPlayAt and are refused, as is the whole transport set. Everything else is refused.</summary>
+	private static bool ManiaCommandAllowed(string command)
+	{
+		return command == "mania" || command == "ui_view" || command == "together" || command == "room"
+			|| command == "vol_set" || command == "history_check" || command == "history_remove"
+			|| command == "audio_devices" || command == "audio_device" || command == "audio_test";
+	}
+
 	/// <summary>The mod sends its next-frame intent through ncm_cmd_*; keep is a deadline
 	/// refresh, not a phase change, and leave tears the session down. Never publish a second
 	/// copy of the run state: ManiaCatalog.Session is the only writer.</summary>
@@ -9308,6 +9325,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string value = ((num < 0) ? "" : text.Substring(num + 1));
 		if (text2 == null)
 		{
+			return;
+		}
+		// One parser for the mod's command files and the PC workbench: while a chart owns
+		// StreamPlayer, refuse every transport command before it can start a second decoder or
+		// move the queue slot the run will restore. Chart lifecycle and non-playback commands
+		// pass through unchanged, including the mod's keep/ready/leave on the mania path.
+		if (ManiaOwnsPlayback && !ManiaCommandAllowed(text2))
+		{
+			Notice("谱面演奏中，播放由谱面接管");
 			return;
 		}
 		if (GuestPlaybackCommands.Contains(text2) && string.Equals(RoomRole, "guest", StringComparison.Ordinal))
