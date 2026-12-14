@@ -685,6 +685,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUpstreamGapFinalGate(asm);
             CheckManiaCouplingFinalGate(asm);
             Check153Handshake(asm);
+            CheckPlayTicket(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -21091,6 +21092,81 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(temp, true); } catch { }
             }
             Pass("1.5.3 handshake row, both channel keys and prefix-routed extended receipt are pinned");
+        }
+
+        static void CheckPlayTicket(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+
+            // The protocol seams a 1.5.3 mod looks for: the parser, the opt-in row and
+            // the echo row. Keep the field names pinned too so a later refactor cannot
+            // drop the acknowledgement while leaving an orphan marker behind.
+            foreach (string marker in new[]
+            {
+                "TryReadPlayRequest", "play_ticket_protocol=1", "play_ack=",
+                "AcknowledgePlayTicket", "_playTicket", "_playAck"
+            })
+            {
+                if (!engine.Contains(marker))
+                {
+                    Fail("play ticket: Engine.cs lacks " + marker);
+                    return;
+                }
+            }
+
+            // The length-8 switch owns "playlist". A 1.5.3 mod sends "playlist <id> play"
+            // while older mods send the bare id, so case 'p' must trim the trailing action
+            // before the id reaches _lists or either form would miss the same list.
+            int start = engine.IndexOf("case 8:", StringComparison.Ordinal);
+            int end = start < 0 ? -1 : engine.IndexOf("case 10:", start, StringComparison.Ordinal);
+            if (start < 0 || end < 0)
+            {
+                Fail("play ticket: Engine.cs lacks the case 8 playlist switch");
+                return;
+            }
+            string case8 = engine.Substring(start, end - start);
+            int caseP = case8.IndexOf("case 'p':", StringComparison.Ordinal);
+            if (caseP < 0)
+            {
+                Fail("play ticket: the case 8 switch lacks a case 'p' playlist block");
+                return;
+            }
+            string playlistCase = case8.Substring(caseP);
+            int strip = playlistCase.IndexOf("\" play\"", StringComparison.Ordinal);
+            int lookup = playlistCase.IndexOf("_lists.FirstOrDefault", StringComparison.Ordinal);
+            if (strip < 0 || lookup < 0 || strip > lookup)
+            {
+                Fail("play ticket: case 'p' must strip a trailing \" play\" before looking up _lists");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo tryRead = engineType.GetMethod("TryReadPlayRequest",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (tryRead == null || tryRead.ReturnType != typeof(bool))
+            {
+                Fail("play ticket: Engine.TryReadPlayRequest(string, out string, out string) is missing");
+                return;
+            }
+
+            // An unticketed line must be rejected and passed through unchanged so older
+            // mods keep working; a ticketed one must yield the id and the bare command.
+            object[] plain = new object[] { "playlist 12345 play", null, null };
+            bool plainResult = (bool)tryRead.Invoke(null, plain);
+            if (plainResult || (string)plain[1] != null || (string)plain[2] != "playlist 12345 play")
+            {
+                Fail("play ticket: TryReadPlayRequest must reject an unticketed line and pass it through unchanged");
+                return;
+            }
+            object[] ticketed = new object[] { "play_request 1760000000_000123 playlist 12345 play", null, null };
+            bool ticketedResult = (bool)tryRead.Invoke(null, ticketed);
+            if (!ticketedResult || (string)ticketed[1] != "1760000000_000123"
+                || (string)ticketed[2] != "playlist 12345 play")
+            {
+                Fail("play ticket: TryReadPlayRequest did not split the ticket from its command");
+                return;
+            }
+            Pass("play ticket parser, state rows and legacy-compatible playlist play are pinned");
         }
 
         static bool Same(string left, string right) =>

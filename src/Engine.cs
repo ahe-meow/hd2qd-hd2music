@@ -254,6 +254,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _currentListId = "";
 
+	/// <summary>Upstream 1.5.3 tags each playback command with a ticket when the state advertises
+	/// play_ticket_protocol=1. Echo the last acknowledged ticket so the mod knows its request was
+	/// received instead of waiting on a command file that has already been consumed.</summary>
+	private string _playTicket;
+
+	private string _playAck;
+
 	private int _index = -1;
 
 	private int _trackFirst = 1;
@@ -8958,6 +8965,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			list8.Add("track=" + (l + 1) + "\t" + text5 + "\t");
 		}
+		list8.Add("play_ticket_protocol=1");
+		if (!string.IsNullOrEmpty(_playAck))
+		{
+			list8.Add("play_ack=" + Util.Clean(_playAck));
+		}
 		OverrideManiaStateRows(list8);
 		AppendRoomRows(list8, index2 + 1);
 		try
@@ -9321,6 +9333,35 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Upstream 1.5.3 prefixes playback commands with "play_request &lt;ticket&gt; " once the
+	/// state advertises play_ticket_protocol=1. Split the ticket from the untouched command so the
+	/// normal dispatcher handles both the new and the legacy form; an unticketed line is passed
+	/// through and reported as false.</summary>
+	internal static bool TryReadPlayRequest(string line, out string ticket, out string command)
+	{
+		const string prefix = "play_request ";
+		if (line != null && line.StartsWith(prefix, StringComparison.Ordinal))
+		{
+			int cut = line.IndexOf(' ', prefix.Length);
+			if (cut > prefix.Length && cut + 1 < line.Length)
+			{
+				ticket = line.Substring(prefix.Length, cut - prefix.Length);
+				command = line.Substring(cut + 1);
+				return true;
+			}
+		}
+		ticket = null;
+		command = line;
+		return false;
+	}
+
+	/// <summary>Called by the command reader only after a ticketed line has been dispatched. The mod
+	/// replaces the ticket on every new play request, so only the latest acknowledgement is kept.</summary>
+	internal void AcknowledgePlayTicket()
+	{
+		_playAck = _playTicket;
+	}
+
 	private void ProcessCommands()
 	{
 		string[] files;
@@ -9365,24 +9406,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		int num3 = -1;
 		for (int i = 0; i < list.Count; i++)
 		{
-			if (list[i].StartsWith("playlist ", StringComparison.Ordinal))
+			string unusedTicket;
+			string commandLine;
+			TryReadPlayRequest(list[i], out unusedTicket, out commandLine);
+			if (commandLine.StartsWith("playlist ", StringComparison.Ordinal))
 			{
 				num2 = i;
 			}
-			if (list[i].StartsWith("track_page ", StringComparison.Ordinal))
+			if (commandLine.StartsWith("track_page ", StringComparison.Ordinal))
 			{
 				num3 = i;
 			}
 		}
 		for (int j = 0; j < list.Count; j++)
 		{
-			if ((j < num2 && list[j].StartsWith("playlist ", StringComparison.Ordinal)) || (j < num3 && list[j].StartsWith("track_page ", StringComparison.Ordinal)))
+			string ticket;
+			string commandLine;
+			bool ticketed = TryReadPlayRequest(list[j], out ticket, out commandLine);
+			if ((j < num2 && commandLine.StartsWith("playlist ", StringComparison.Ordinal)) || (j < num3 && commandLine.StartsWith("track_page ", StringComparison.Ordinal)))
 			{
 				continue;
 			}
 			try
 			{
-				Command(list[j], Now());
+				if (ticketed)
+				{
+					_playTicket = ticket;
+				}
+				Command(commandLine, Now());
+				if (ticketed)
+				{
+					AcknowledgePlayTicket();
+				}
 			}
 			catch
 			{
@@ -9608,10 +9663,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					break;
 				}
+				// Upstream 1.5.3 sends "playlist <id> play"; older mods send the bare id.
+				// Drop the trailing action so both forms resolve to the same list id.
+				string listId = value.EndsWith(" play", StringComparison.Ordinal)
+					? value.Substring(0, value.Length - " play".Length)
+					: value;
 				Playlist playlist;
 				lock (_lock)
 				{
-					playlist = _lists.FirstOrDefault((Playlist p) => p.Id == value) ?? _recommended.FirstOrDefault((Playlist p) => p.Id == value);
+					playlist = _lists.FirstOrDefault((Playlist p) => p.Id == listId) ?? _recommended.FirstOrDefault((Playlist p) => p.Id == listId);
 				}
 				if (playlist != null)
 				{
