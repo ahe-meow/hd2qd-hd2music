@@ -689,6 +689,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLyricPreview(asm);
             CheckMusicStats(asm);
             CheckOnlineLyricFallback(asm);
+            CheckOnlineLyricMatchPersists(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -21573,9 +21574,9 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             string view = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
-            if (!view.Contains("Content = \"" + switchKey + "\"") || !view.Contains("UiState.OnlineLyricMatch ="))
+            if (!view.Contains("Content = \"" + switchKey + "\"") || !view.Contains("_engine.SetOnlineLyricMatch("))
             {
-                Fail("online lyric: the settings sheet has no switch bound to UiState.OnlineLyricMatch");
+                Fail("online lyric: the settings sheet switch must write through Engine.SetOnlineLyricMatch");
                 return;
             }
             foreach (string key in new[] { rowKey, switchKey, noteKey })
@@ -21691,6 +21692,87 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("online lyric: opt-in gate, default-off switch, bilingual key, narrowed guard and three Resolve fixtures pass");
+        }
+
+        /// <summary>The opt-in is a user choice: only an explicit Engine.SetOnlineLyricMatch must
+        /// write ncm_online_lyric_pick.txt, a fresh Engine restores it, and no file means OFF.</summary>
+        static void CheckOnlineLyricMatchPersists(Assembly asm)
+        {
+            const string pick = "ncm_online_lyric_pick.txt";
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            MethodInfo setter = engineType.GetMethod("SetOnlineLyricMatch", new[] { typeof(bool) });
+            FieldInfo flag = stateType.GetField("OnlineLyricMatch", BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            MethodInfo start = engineType.GetMethod("Start", Type.EmptyTypes);
+            FieldInfo rootField = engineType.GetField("Root");
+            if (setter == null || flag == null || !flag.IsStatic || flag.FieldType != typeof(bool)
+                || snapshot == null || start == null || rootField == null)
+            {
+                Fail("online lyric: Engine.SetOnlineLyricMatch(bool) and a static bool UiState.OnlineLyricMatch are required for persistence");
+                return;
+            }
+            bool saved = (bool)flag.GetValue(null);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-onlinepick-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = null;
+            object second = null;
+            try
+            {
+                // No pick file: startup leaves the opt-in OFF and must not manufacture a choice.
+                flag.SetValue(null, false);
+                engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                start.Invoke(engine, null);
+                snapshot.Invoke(engine, null);
+                if ((bool)flag.GetValue(null))
+                {
+                    Fail("online lyric: OnlineLyricMatch must default to OFF when no pick file exists");
+                    return;
+                }
+                if (File.Exists(Path.Combine(root, pick)))
+                {
+                    Fail("online lyric: startup wrote a pick file without an explicit user choice");
+                    return;
+                }
+                // Explicit UI toggle is the only writer of the pick file.
+                setter.Invoke(engine, new object[] { true });
+                string written = File.Exists(Path.Combine(root, pick)) ? File.ReadAllText(Path.Combine(root, pick)).Trim() : "";
+                if (written != "1" || !(bool)flag.GetValue(null))
+                {
+                    Fail("online lyric: an explicit toggle must write " + pick + "=1 and enable the opt-in");
+                    return;
+                }
+                // A programmatic change to the flag (sync or external writer) must not be saved.
+                flag.SetValue(null, false);
+                snapshot.Invoke(engine, null);
+                if (File.ReadAllText(Path.Combine(root, pick)).Trim() != "1")
+                {
+                    Fail("online lyric: a programmatic flag change overwrote the persisted user pick");
+                    return;
+                }
+                // A fresh Engine restores the choice from the pick file, regardless of the static.
+                ((IDisposable)engine).Dispose();
+                engine = null;
+                flag.SetValue(null, false);
+                second = engineOf(asm);
+                rootField.SetValue(second, root);
+                start.Invoke(second, null);
+                snapshot.Invoke(second, null);
+                if (!(bool)flag.GetValue(null))
+                {
+                    Fail("online lyric: a fresh Engine did not read the persisted opt-in back as ON");
+                    return;
+                }
+                Pass("online lyric: default-OFF, explicit toggle persists, and a fresh Engine reads the pick back as ON");
+            }
+            finally
+            {
+                try { if (engine != null) ((IDisposable)engine).Dispose(); } catch { }
+                try { if (second != null) ((IDisposable)second).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+                flag.SetValue(null, saved);
+            }
         }
 
         static bool Same(string left, string right) =>

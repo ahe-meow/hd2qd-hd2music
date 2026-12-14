@@ -3409,9 +3409,9 @@ namespace Hd2Qd.HD2Music
                 Content = "开启联网补词（QQ 音乐 / LRCLIB）",
                 Style = Theme.S("Tick"),
                 Foreground = Theme.Ink,
-                IsChecked = UiState.OnlineLyricMatch
+                IsChecked = _engine.OnlineLyricMatch
             };
-            _onlineLyricTick.Click += delegate { UiState.OnlineLyricMatch = _onlineLyricTick.IsChecked == true; };
+            _onlineLyricTick.Click += delegate { _engine.SetOnlineLyricMatch(_onlineLyricTick.IsChecked == true); };
             body.Children.Add(SettingRow("联网补词", _onlineLyricTick));
             body.Children.Add(new TextBlock
             {

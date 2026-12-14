@@ -509,6 +509,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private bool _lyricsEnabled = true;
 
+	// Plugin-owned online-lyric opt-in, restored from its own pick file on every start.
+	// Only SetOnlineLyricMatch writes the file; a load or programmatic sync never does.
+	private bool _onlineLyricMatch;
+
 	private List<Track> _shufflePlan;
 	private int _shufflePlanSignature = 0;
 
@@ -4774,6 +4778,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			WriteSetting("ncm_lyrics_enabled.txt", _lyricsEnabled ? "1" : "0");
 		}
+		// The online-lyric opt-in is our own choice: restore it from its pick file on every
+		// start (OFF when absent) and mirror it for NeteaseClient, without writing the file.
+		// Only SetOnlineLyricMatch, reached from an explicit UI toggle, writes the pick.
+		_onlineLyricMatch = ReadSetting("ncm_online_lyric_pick.txt", "0") == "1";
+		UiState.OnlineLyricMatch = _onlineLyricMatch;
 		// the helper owns the state file when it holds the lock; never follow from here
 		_smtcFollow = !_lockedOut && ReadSetting("ncm_plugin_smtc.txt", "0") == "1";
 		int savedVolume = 65;
@@ -8084,6 +8093,32 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			Player.Executable = path;
 		}
 		WriteSetting("ncm_ffmpeg.txt", path);
+	}
+
+	/// <summary>Plugin-owned online-lyric opt-in, restored from ncm_online_lyric_pick.txt on
+	/// start. NeteaseClient reads the mirrored UiState.OnlineLyricMatch flag.</summary>
+	public bool OnlineLyricMatch
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _onlineLyricMatch;
+			}
+		}
+	}
+
+	/// <summary>The only writer of the online-lyric pick file: an explicit toggle from the
+	/// settings sheet. Loading, Snapshot and programmatic sync never save a choice, so an
+	/// external edit or a reflected flag change cannot become a persisted user pick.</summary>
+	public void SetOnlineLyricMatch(bool enabled)
+	{
+		lock (_lock)
+		{
+			_onlineLyricMatch = enabled;
+		}
+		UiState.OnlineLyricMatch = enabled;
+		WriteSetting("ncm_online_lyric_pick.txt", enabled ? "1" : "0");
 	}
 
 	public void SetLyrics(bool enabled)
