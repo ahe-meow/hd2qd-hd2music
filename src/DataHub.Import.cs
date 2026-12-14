@@ -243,6 +243,24 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		return result;
 	}
 
+		/// <summary>Read one release exe with a bounded buffer and dispose its ZIP stream before
+		/// returning. The caller drops the buffer as soon as the parse is done, so only one
+		/// 64 MB array is ever reachable at a time.</summary>
+		static byte[] ReadExe(ZipArchiveEntry exe)
+		{
+			try
+			{
+				using (Stream stream = exe.Open())
+				{
+					return ReadAll(stream, (int)MaxEntryBytes);
+				}
+			}
+			catch
+			{
+				return null;
+			}
+		}
+
 		static RustManifest ParseRustManifest(byte[] exe)
 		{
 			if (exe == null || exe.Length == 0 || exe.Length > MaxEntryBytes)
@@ -471,46 +489,65 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 					List<ZipArchiveEntry> exeEntries = entries.FindAll(entry =>
 						Normalize(entry.FullName).EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
 					RustManifest manifest = null;
+					// Keep the small parsed objects, never the 64 MB buffers. Each entry is read at
+					// most once: pass 1 drops its buffer before the next read, and pass 2 reuses the
+					// parse instead of reopening an entry it already examined.
+					RustManifest[] parsed = new RustManifest[exeEntries.Count];
+					bool[] visited = new bool[exeEntries.Count];
 					// Pass 1: exes carrying unlock_digest, in ZIP order.
-					foreach (ZipArchiveEntry exe in exeEntries)
+					for (int i = 0; i < exeEntries.Count; i++)
 					{
-						byte[] bytes = null;
-						try { bytes = ReadAll(exe.Open(), (int)MaxEntryBytes); }
-						catch { }
+						byte[] bytes = ReadExe(exeEntries[i]);
+						visited[i] = true;
 						if (bytes == null || IndexAscii(bytes, "unlock_digest") < 0)
 						{
+							bytes = null;
 							continue;
 						}
 						try
 						{
-							manifest = ParseRustManifest(bytes);
-							break;
+							parsed[i] = ParseRustManifest(bytes);
 						}
 						catch
 						{
 							// keep looking: a later digest exe may be the real Rust manifest
 						}
+						bytes = null;
+						if (parsed[i] != null)
+						{
+							manifest = parsed[i];
+							break;
+						}
 					}
-					// Pass 2: every exe in ZIP order, when no digest-carrying exe parsed.
+					// Pass 2: every exe in ZIP order, when no digest-carrying exe parsed. Entries
+					// already visited in pass 1 are skipped; their parse (if any) is reused.
 					if (manifest == null)
 					{
-						foreach (ZipArchiveEntry exe in exeEntries)
+						for (int i = 0; i < exeEntries.Count; i++)
 						{
-							byte[] bytes = null;
-							try { bytes = ReadAll(exe.Open(), (int)MaxEntryBytes); }
-							catch { }
-							if (bytes == null)
+							RustManifest candidate = parsed[i];
+							if (candidate == null && !visited[i])
 							{
-								continue;
+								byte[] bytes = ReadExe(exeEntries[i]);
+								visited[i] = true;
+								if (bytes != null)
+								{
+									try
+									{
+										candidate = ParseRustManifest(bytes);
+									}
+									catch
+									{
+										// keep looking: a later exe may be the real Rust manifest
+									}
+									bytes = null;
+									parsed[i] = candidate;
+								}
 							}
-							try
+							if (candidate != null)
 							{
-								manifest = ParseRustManifest(bytes);
+								manifest = candidate;
 								break;
-							}
-							catch
-							{
-								// keep looking: a later exe may be the real Rust manifest
 							}
 						}
 					}

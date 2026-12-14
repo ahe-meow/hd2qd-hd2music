@@ -705,6 +705,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("import cancel check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckImportExeScan(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("import exe scan check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
             CheckUpstreamGapFinalGate(asm);
             CheckManiaCouplingFinalGate(asm);
             Check153Handshake(asm);
@@ -754,6 +760,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.3 handshake", () => Check153Handshake(asm));
             gate("rust2 receipt", () => CheckRust2Receipt(asm));
             gate("rust import", () => CheckRustImport(asm));
+            gate("import exe scan", () => CheckImportExeScan(asm));
             gate("rust final gate", () => CheckRustFinalGate(asm));
             gate("rust lock roots", () => CheckRustLockRoots(asm));
             gate("mod root routing", () => CheckModRootRouting(asm));
@@ -20310,6 +20317,46 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("import cancellation is re-checked after the pyd probe and before registration or any cache write");
         }
 
+        /// <summary>A release ZIP can carry several 64 MB exes. The importer must dispose every
+        /// entry stream, keep only the parsed manifest instead of the buffer, and never read an
+        /// entry twice: pass 1 prefers digest carriers in ZIP order, pass 2 reuses those parses.</summary>
+        static void CheckImportExeScan(Assembly asm)
+        {
+            string path = SourceOf("src", "DataHub.Import.cs");
+            if (!File.Exists(path))
+            {
+                Fail("import exe scan: src/DataHub.Import.cs not found");
+                return;
+            }
+            string source = File.ReadAllText(path);
+            string body = MethodBody(source, "void DoImport(string zipPath, CancellationToken token)");
+            if (body == null)
+            {
+                Fail("import exe scan: DataHub.DoImport body not found");
+                return;
+            }
+            string code = WithoutComments(body);
+            if (source.Contains("ReadAll(exe.Open()")
+                || Regex.Matches(source, "exe\\.Open\\(\\)").Count != 1
+                || !source.Contains("using (Stream stream = exe.Open())")
+                || !code.Contains("IndexAscii(bytes, \"unlock_digest\") < 0")
+                || !code.Contains("parsed[i] = ParseRustManifest(bytes);")
+                || !code.Contains("!visited[i]")
+                || Regex.Matches(code, "bytes = null;").Count < 2)
+            {
+                Fail("import exe scan: entry streams must be disposed, each exe read at most once, and pass-1 manifests kept for pass 2");
+                return;
+            }
+            int digest = code.IndexOf("IndexAscii(bytes, \"unlock_digest\")", StringComparison.Ordinal);
+            int fallback = code.IndexOf("if (manifest == null)", StringComparison.Ordinal);
+            if (digest < 0 || fallback < 0 || digest > fallback)
+            {
+                Fail("import exe scan: digest-carrying exes must be preferred before the any-parseable fallback");
+                return;
+            }
+            Pass("import scans each exe once, disposes its stream and keeps only parsed manifests");
+        }
+
         static byte[] HexBytes(string text)
         {
             byte[] result = new byte[text.Length / 2];
@@ -21727,12 +21774,12 @@ namespace Hd2Qd.HD2Music.Verify
             string importBody = MethodBody(import, "void DoImport(string zipPath, CancellationToken token)");
             if (import.Contains("ResolveVersion(")
                 || import.Contains("exeCandidates")
-                || !import.Contains("manifest = ParseRustManifest(bytes);")
+                || !import.Contains("ParseRustManifest(bytes)")
                 || importBody == null
                 || !importBody.Contains("IndexAscii(bytes, \"unlock_digest\") < 0")
-                || Regex.Matches(importBody, "foreach \\(ZipArchiveEntry exe in exeEntries\\)").Count < 2)
+                || !importBody.Contains("!visited[i]"))
             {
-                Fail("audit guards: the importer must read one .exe at a time in two passes (preferring unlock_digest) and drop dead ResolveVersion");
+                Fail("audit guards: the importer must scan one .exe at a time, reuse pass-1 parses and drop dead ResolveVersion");
                 return;
             }
             string stats = File.ReadAllText(SourceOf("src", "MusicStats.cs"));
@@ -21771,6 +21818,43 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
+            // StartPlay is also called directly from worker-side paths; its bump belongs at the
+            // very top, ahead of the locked-out branch and StopAudition.
+            string startPlay = WithoutComments(MethodBody(engine, "public void StartPlay(int index)"));
+            if (startPlay == null)
+            {
+                Fail("play cancels lyrics: StartPlay body not found");
+                return;
+            }
+            int startBump = startPlay.IndexOf("Interlocked.Increment(ref _lyricRequestSerial)", StringComparison.Ordinal);
+            int startGuard = startPlay.IndexOf("if (_lockedOut)", StringComparison.Ordinal);
+            int startStop = startPlay.IndexOf("StopAudition(", StringComparison.Ordinal);
+            if (startBump < 0 || startGuard < 0 || startStop < 0 || startBump > startGuard || startBump > startStop)
+            {
+                Fail("play cancels lyrics: StartPlay must bump _lyricRequestSerial before the locked-out guard and StopAudition");
+                return;
+            }
+            // The two podcast rows Post StartPlay onto the worker. Bumping inside the queued
+            // delegate would leave an in-flight chain alive until the busy worker got to it.
+            foreach (string signature in new[]
+            {
+                "public void PodcastPlay(string channelId, string songId)", "public void PodcastPlay(int index)"
+            })
+            {
+                string posted = WithoutComments(MethodBody(engine, signature));
+                if (posted == null)
+                {
+                    Fail("play cancels lyrics: " + signature + " body not found");
+                    return;
+                }
+                int postBump = posted.IndexOf("Interlocked.Increment(ref _lyricRequestSerial)", StringComparison.Ordinal);
+                int postCall = posted.IndexOf("Post(", StringComparison.Ordinal);
+                if (postBump < 0 || postCall < 0 || postBump > postCall)
+                {
+                    Fail("play cancels lyrics: " + signature + " must bump _lyricRequestSerial before Post");
+                    return;
+                }
+            }
             string command = MethodBody(engine, "public void Command(string text, double now)");
             if (command == null)
             {
@@ -21794,7 +21878,11 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo next = engineType.GetMethod("Next", Type.EmptyTypes);
             MethodInfo previous = engineType.GetMethod("Previous", Type.EmptyTypes);
             MethodInfo dispatch = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
-            if (serial == null || play == null || next == null || previous == null || dispatch == null)
+            MethodInfo startPlayEntry = engineType.GetMethod("StartPlay", new[] { typeof(int) });
+            MethodInfo podcastById = engineType.GetMethod("PodcastPlay", new[] { typeof(string), typeof(string) });
+            MethodInfo podcastByIndex = engineType.GetMethod("PodcastPlay", new[] { typeof(int) });
+            if (serial == null || play == null || next == null || previous == null || dispatch == null
+                || startPlayEntry == null || podcastById == null || podcastByIndex == null)
             {
                 Fail("play cancels lyrics: a play-entry seam is missing");
                 return;
@@ -21833,12 +21921,24 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!bumped("Next", () => next.Invoke(probe, null))) return;
                 if (!bumped("Previous", () => previous.Invoke(probe, null))) return;
                 if (!bumped("track_play", () => dispatch.Invoke(probe, new object[] { "track_play fm 1", 0.0 }))) return;
+                // Seed one podcast row so neither overload takes its early-return path. Post is a
+                // no-op on the disposed probe, so any bump seen here is the caller-thread one.
+                object podcastRow = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(podcastRow, "lyric-serial-probe");
+                ((System.Collections.IList)engineType.GetField("_podcastTracks", nf).GetValue(probe)).Add(podcastRow);
+                if (!bumped("PodcastPlay(id)", () => podcastById.Invoke(probe, new object[] { "c", "lyric-serial-probe" }))) return;
+                if (!bumped("PodcastPlay(index)", () => podcastByIndex.Invoke(probe, new object[] { 0 }))) return;
+                // StartPlay runs synchronously; an empty queue and a non-FM list id make
+                // StartPlayAt return before a nested lyric load can bump the serial twice.
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(probe)).Clear();
+                engineType.GetField("_currentListId", nf).SetValue(probe, "");
+                if (!bumped("StartPlay", () => startPlayEntry.Invoke(probe, new object[] { 0 }))) return;
             }
             finally
             {
                 try { ((IDisposable)probe).Dispose(); } catch { }
             }
-            Pass("play requests bump the lyric serial synchronously in all four entry paths");
+            Pass("play requests bump the lyric serial synchronously in all seven entry paths");
         }
 
         /// <summary>A failed FM row retried with keepResumeAttempts must not silence the stats of

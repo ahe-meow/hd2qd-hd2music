@@ -6577,6 +6577,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_index = -1;
 			_podcastChannel = channelId;
 		}
+		// The bump must happen on the caller thread: the worker may be busy with up to six
+		// sequential 8 s lyric requests before it reaches this posted StartPlay.
+		Interlocked.Increment(ref _lyricRequestSerial);
 		Post(delegate
 		{
 			StartPlay(index);
@@ -6600,6 +6603,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_trackFirst = 1;
 			_index = -1;
 		}
+		// The bump must happen on the caller thread: the worker may be busy with up to six
+		// sequential 8 s lyric requests before it reaches this posted StartPlay.
+		Interlocked.Increment(ref _lyricRequestSerial);
 		Post(delegate
 		{
 			StartPlay(index);
@@ -6868,6 +6874,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void StartPlay(int index)
 	{
+		// StartPlay is reached directly from worker-side paths (radio/playlist/FM fills) as well
+		// as from the two posted podcast entries below. Bump here so every one of them cuts an
+		// in-flight opt-in lyric chain before any other work on this thread.
+		Interlocked.Increment(ref _lyricRequestSerial);
 		if (_lockedOut)
 		{
 			lock (_lock)
