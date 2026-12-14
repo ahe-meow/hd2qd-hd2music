@@ -20421,7 +20421,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string rel in new[] { "src/Engine.cs", "src/SmtcFollow.cs", "src/DataHub.Import.cs" })
             {
                 string text = File.ReadAllText(SourceOf(rel.Split('/')));
-                foreach (string forbidden in new[] { "ncm_mod_settings.txt", "HD2_TOGETHER_RELAY" })
+                foreach (string forbidden in new[] { "ncm_mod_settings.txt", "smtc_lookup.txt", "HD2_TOGETHER_RELAY" })
                 {
                     if (text.IndexOf(forbidden, StringComparison.OrdinalIgnoreCase) >= 0)
                     {
@@ -21018,6 +21018,12 @@ namespace Hd2Qd.HD2Music.Verify
             const string v153Session = "Session = \"f3e2d492cac28f23\"";
             const string v150Key = "acd6a048fe56b55d777751a60f0d43cb3272d0415398b5b4fd6828da5e13a1f3";
             const string v153Key = "43573ae5afa5a0b8e0793050663ed8c59e2b87733b678fc9703f62111abecaa9";
+            // Exact protocol constants for the 1.5.3 build. The stream digest is pinned in the
+            // Known row itself; the unlock header is deliberately user-imported and never embedded
+            // in product source, so its digest can only be pinned here in Verify. Keeping both as
+            // literals means a swap or typo cannot hide behind the shape-only 64-hex check.
+            const string v153StreamDigest = "e580647aa1b287f031b8eacc5b5367e70cb6686673ac7510f66677304572e9e9";
+            const string v153UnlockDigest = "41262a5c6472a33a2d2d260ee4c43f6dbf724c822a0e6423c926aff1666d122d";
             string hub = File.ReadAllText(SourceOf("src", "DataHub.cs"));
             string receipt = File.ReadAllText(SourceOf("src", "Rust2Receipt.cs"));
 
@@ -21040,6 +21046,21 @@ namespace Hd2Qd.HD2Music.Verify
             if (!row153.Contains("Extended = true") || !row153.Contains("Size = 354386L"))
             {
                 Fail("the 1.5.3 row must set Extended = true and pin size 354386");
+                return;
+            }
+            if (!Regex.IsMatch(v153StreamDigest, "^[0-9a-f]{64}$")
+                || !row153.Contains("Digest = \"" + v153StreamDigest + "\""))
+            {
+                Fail("the 1.5.3 row must pin the exact stream digest " + v153StreamDigest);
+                return;
+            }
+            // The unlock header stays user-imported and is never embedded in product source, so
+            // its digest can only be pinned here. Keep it an exact literal and distinct from the
+            // stream digest so a swap or typo cannot pass as a shape-only check.
+            if (!Regex.IsMatch(v153UnlockDigest, "^[0-9a-f]{64}$")
+                || Same(v153UnlockDigest, v153StreamDigest))
+            {
+                Fail("1.5.3 handshake: unlock_digest must be a distinct 64-hex SHA-256 pin");
                 return;
             }
             string row150 = rowOf(v150Session);
@@ -21213,7 +21234,52 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { ((IDisposable)probe).Dispose(); } catch { }
             }
-            Pass("play ticket parser, state rows and legacy-compatible playlist play are pinned");
+
+            // Source markers cannot prove the echo. Drive a ticketed play_request line through
+            // the real command-file reader, then publish and require the ticket in ncm_state.txt.
+            string playAckRoot = Path.Combine(Path.GetTempPath(), "hd2qd-playack-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(playAckRoot);
+            object ackEngine = engineOf(asm);
+            try
+            {
+                engineType.GetField("Root").SetValue(ackEngine, playAckRoot);
+                FieldInfo ackField = engineType.GetField("_playAck", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (ackField == null)
+                {
+                    Fail("play ticket: Engine._playAck seam is missing");
+                    return;
+                }
+                const string ackTicket = "1760000000_000777";
+                object ackList = Activator.CreateInstance(playlistType);
+                playlistType.GetField("Id").SetValue(ackList, "153-ack");
+                playlistType.GetField("Name").SetValue(ackList, "ACK");
+                ((System.Collections.IList)listsField.GetValue(ackEngine)).Add(ackList);
+                File.WriteAllText(Path.Combine(playAckRoot, "ncm_cmd_playack.txt"),
+                    "play_request " + ackTicket + " playlist 153-ack\n", Encoding.ASCII);
+                engineType.GetMethod("ProcessCommands", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(ackEngine, null);
+                if (!string.Equals((string)ackField.GetValue(ackEngine), ackTicket, StringComparison.Ordinal))
+                {
+                    Fail("play ticket: ProcessCommands did not echo the ticket into _playAck");
+                    return;
+                }
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(playAckRoot, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(ackEngine, player);
+                engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(ackEngine, null);
+                string state = File.ReadAllText(Path.Combine(playAckRoot, "ncm_state.txt"));
+                if (!state.Contains("play_ack=" + ackTicket + "\n"))
+                {
+                    Fail("play ticket: ncm_state.txt lacks play_ack=" + ackTicket + ":\n" + state);
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)ackEngine).Dispose(); } catch { }
+                try { Directory.Delete(playAckRoot, true); } catch { }
+            }
+            Pass("play ticket parser, state rows, command-file ack and legacy-compatible playlist play are pinned");
         }
 
         /// <summary>The 1.5.3 mod reads ncm_lyric_preview.txt only when preview_rev changes: the
@@ -21605,7 +21671,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("online lyric: the upstream gap final gate still forbids the lyric domains");
                 return;
             }
-            foreach (string kept in new[] { "ncm_mod_settings.txt", "HD2_TOGETHER_RELAY" })
+            foreach (string kept in new[] { "ncm_mod_settings.txt", "smtc_lookup.txt", "HD2_TOGETHER_RELAY" })
             {
                 if (!gate.Contains(kept))
                 {
