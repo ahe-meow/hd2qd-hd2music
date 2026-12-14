@@ -724,6 +724,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLyricPreview(asm);
             CheckMusicStats(asm);
             CheckStateSource(asm);
+            CheckPendingPlayListIds(asm);
             CheckResumeRetriesDoNotInflateStats(asm);
             CheckOnlineLyricFallback(asm);
             CheckSupersededLyricWorkStops(asm);
@@ -777,6 +778,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("lyric preview", () => CheckLyricPreview(asm));
             gate("music stats", () => CheckMusicStats(asm));
             gate("state source", () => CheckStateSource(asm));
+            gate("pending play list ids", () => CheckPendingPlayListIds(asm));
             gate("resume stats", () => CheckResumeRetriesDoNotInflateStats(asm));
             gate("online lyric", () => CheckOnlineLyricFallback(asm));
             gate("lyric supersede", () => CheckSupersededLyricWorkStops(asm));
@@ -21902,6 +21904,54 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
             Pass("state source: online/local vocabulary published for the 1.5.3 mod");
+        }
+
+        /// <summary>1.5.3 confirms a pending search/podcast play by comparing the state row
+        /// <c>list_id</c> with the id it computes from the command it sent (<c>search-</c> plus
+        /// serial, <c>radio_</c> plus channel). The plugin published bare <c>search</c> and
+        /// <c>podcast_</c>, so the confirm never fired for those pages.</summary>
+        static void CheckPendingPlayListIds(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo searchPlay = engineType.GetMethod("SearchPlay", new[] { typeof(int) });
+            MethodInfo podcastPlay = engineType.GetMethod("PodcastPlay", new[] { typeof(string), typeof(string) });
+            FieldInfo listId = engineType.GetField("_currentListId", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo serial = engineType.GetField("_searchSerial", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (searchPlay == null || podcastPlay == null || listId == null || serial == null)
+            {
+                Fail("pending play: SearchPlay/PodcastPlay/list-id seams are missing");
+                return;
+            }
+            object probe = Activator.CreateInstance(engineType, Path.Combine(Path.GetTempPath(), "ffmpeg.exe"));
+            try
+            {
+                serial.SetValue(probe, 42);
+                ((System.Collections.IList)engineType.GetField("_searchResults", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(probe)).Add(Activator.CreateInstance(trackType));
+                searchPlay.Invoke(probe, new object[] { 0 });
+                string searchId = (string)listId.GetValue(probe);
+                if (searchId != "search-42")
+                {
+                    Fail("pending play: a search play must publish list id search-42 (got " + searchId + ")");
+                    return;
+                }
+
+                object episode = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(episode, "e1");
+                ((System.Collections.IList)engineType.GetField("_podcastTracks", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(probe)).Add(episode);
+                podcastPlay.Invoke(probe, new object[] { "9001", "e1" });
+                string podcastId = (string)listId.GetValue(probe);
+                if (podcastId != "radio_9001")
+                {
+                    Fail("pending play: a podcast play must publish list id radio_9001 (got " + podcastId + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)probe).Dispose(); } catch { }
+            }
+            Pass("pending play: search-/radio_ list ids match the 1.5.3 confirm contract");
         }
 
         /// <summary>A resume retry replays the same track up to four times but is still one play:

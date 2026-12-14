@@ -6571,7 +6571,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.AddRange(_podcastTracks);
 			_queueRevision++;
 			_priorityNext = null;
-			_currentListId = "podcast_" + channelId;
+			_currentListId = "radio_" + channelId;
 			_currentList = "网易云播客";
 			_trackFirst = 1;
 			_index = -1;
@@ -6598,7 +6598,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.AddRange(_podcastTracks);
 			_queueRevision++;
 			_priorityNext = null;
-			_currentListId = "podcast_" + _podcastChannel;
+			_currentListId = "radio_" + _podcastChannel;
 			_currentList = "网易云播客";
 			_trackFirst = 1;
 			_index = -1;
@@ -7243,7 +7243,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return;
 			}
 			_queueTracks.Add(track);
-			_currentListId = "search";
+			_currentListId = "search-" + _searchSerial.ToString(CultureInfo.InvariantCulture);
 			_currentList = "搜索结果";
 			_trackFirst = 1;
 			_shuffleHistory.Clear();
@@ -8310,7 +8310,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueRevision++;
 			_priorityNext = null;
 			_currentList = "搜索结果";
-			_currentListId = "search";
+			_currentListId = "search-" + _searchSerial.ToString(CultureInfo.InvariantCulture);
 			_trackFirst = 1;
 			_index = -1;
 		}
