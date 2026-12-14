@@ -687,6 +687,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check153Handshake(asm);
             CheckPlayTicket(asm);
             CheckLyricPreview(asm);
+            CheckMusicStats(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -21346,6 +21347,155 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
             Pass("lyric preview format, single _lyricsRows writer, revision gate and state row are pinned");
+        }
+
+        /// <summary>1.5.3 reads playback statistics from ncm_state.txt. Pin the exact strings the
+        /// mod displays, then drive the real Record/Snapshot/Publish path with isolated dates so
+        /// the local-date/year counts, the most-recent tie-break and the 2000-row cap are proven
+        /// at runtime rather than by source markers alone.</summary>
+        static void CheckMusicStats(Assembly asm)
+        {
+            Type statsType = asm.GetType("Hd2Qd.HD2Music.MusicStats");
+            if (statsType == null)
+            {
+                Fail("music stats: Hd2Qd.HD2Music.MusicStats is missing");
+                return;
+            }
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags inf = BindingFlags.Instance | BindingFlags.Public;
+            MethodInfo summary = statsType.GetMethod("FormatSummary", sf);
+            MethodInfo top = statsType.GetMethod("FormatTop", sf);
+            MethodInfo record = statsType.GetMethod("Record", sf);
+            MethodInfo snapshot = statsType.GetMethod("Snapshot", sf);
+            FieldInfo rootOverride = statsType.GetField("RootOverride", sf);
+            if (summary == null || top == null || record == null || snapshot == null || rootOverride == null)
+            {
+                Fail("music stats: FormatSummary/FormatTop/Record/Snapshot/RootOverride seams are missing");
+                return;
+            }
+            string summaryText = summary.Invoke(null, new object[] { 2, 9, 11 }) as string;
+            string topText = top.Invoke(null, new object[] { "晴天" }) as string;
+            if (summaryText != "今日 2 · 本年 9 · 11 首" || topText != "年度常听  晴天")
+            {
+                Fail("music stats: FormatSummary(2,9,11)=\"" + (summaryText ?? "null")
+                    + "\" FormatTop(晴天)=\"" + (topText ?? "null") + "\"");
+                return;
+            }
+
+            Func<object, string, int> number = (snap, name) =>
+                (int)snap.GetType().GetField(name, inf).GetValue(snap);
+            Func<object, string, string> titleOf = (snap, name) =>
+                (string)snap.GetType().GetField(name, inf).GetValue(snap);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-musicstats-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string savedRoot = rootOverride.GetValue(null) as string;
+            DateTime now = DateTime.Now;
+            Action<string, string, DateTime> add = (id, title, at) =>
+                record.Invoke(null, new object[] { id, title, at });
+            try
+            {
+                rootOverride.SetValue(null, root);
+                add("s1", "晴天", now);
+                add("s2", "晴天", now);
+                add("s3", "晴天", now);
+                add("s4", "雨天", now);
+                add("s5", "雨天", now);
+                add("s6", "雪天", now.AddYears(-2));
+                object snap = snapshot.Invoke(null, null);
+                if (number(snap, "Today") != 5 || number(snap, "Year") != 5 || number(snap, "Total") != 6
+                    || titleOf(snap, "Top") != "晴天")
+                {
+                    Fail("music stats: snapshot = today " + number(snap, "Today") + ", year " + number(snap, "Year")
+                        + ", total " + number(snap, "Total") + ", top " + titleOf(snap, "Top")
+                        + " (expected 5/5/6/晴天)");
+                    return;
+                }
+
+                // Equal counts must break toward the title with the newer last play, not the first.
+                File.Delete(Path.Combine(root, "ncm_music_stats.json"));
+                add("t1", "甲", now.AddMinutes(-10));
+                add("t2", "甲", now.AddMinutes(-9));
+                add("t3", "乙", now.AddMinutes(-8));
+                add("t4", "乙", now.AddMinutes(-7));
+                snap = snapshot.Invoke(null, null);
+                if (titleOf(snap, "Top") != "乙")
+                {
+                    Fail("music stats: a tied most-played title must use the newer play (top=" + titleOf(snap, "Top") + ")");
+                    return;
+                }
+
+                // Seed a full file, then one more play must evict the oldest and keep exactly 2000.
+                var seeded = new List<Dictionary<string, object>>();
+                for (int i = 0; i < 2000; i++)
+                {
+                    seeded.Add(new Dictionary<string, object>
+                    {
+                        { "id", "c" + i }, { "title", "旧" + i }, { "ticks", now.AddMinutes(-3000 + i).Ticks }
+                    });
+                }
+                File.WriteAllText(Path.Combine(root, "ncm_music_stats.json"),
+                    new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(seeded), Encoding.UTF8);
+                add("new", "新", now);
+                snap = snapshot.Invoke(null, null);
+                if (number(snap, "Total") != 2000 || titleOf(snap, "Top") != "新")
+                {
+                    Fail("music stats: the file must cap at 2000 rows and keep the newest (total="
+                        + number(snap, "Total") + ", top=" + titleOf(snap, "Top") + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                rootOverride.SetValue(null, savedRoot);
+                try { Directory.Delete(root, true); } catch { }
+            }
+
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string recordHistory = MethodBody(engineSource, "void RecordHistory(Track track)");
+            string publishBody = MethodBody(engineSource, "private void Publish()");
+            if (recordHistory == null || !recordHistory.Contains("MusicStats.Record(")
+                || publishBody == null || !publishBody.Contains("music_stats=")
+                || !publishBody.Contains("music_top="))
+            {
+                Fail("music stats: RecordHistory must call MusicStats.Record and Publish must add both state rows");
+                return;
+            }
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo engineRoot = engineType.GetField("Root");
+            if (publish == null || engineRoot == null)
+            {
+                Fail("music stats: Engine.Publish/Root seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string stateRoot = Path.Combine(Path.GetTempPath(), "hd2qd-musicstats-state-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stateRoot);
+            savedRoot = rootOverride.GetValue(null) as string;
+            try
+            {
+                rootOverride.SetValue(null, stateRoot);
+                engineRoot.SetValue(engine, stateRoot);
+                Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(stateRoot, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(stateRoot, "ncm_state.txt"));
+                if (!state.Contains("music_stats=") || !state.Contains("music_top="))
+                {
+                    Fail("music stats: ncm_state.txt lacks music_stats= or music_top=:\n" + state);
+                    return;
+                }
+            }
+            finally
+            {
+                rootOverride.SetValue(null, savedRoot);
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(stateRoot, true); } catch { }
+            }
+            Pass("music stats strings, local date/year counts, tie-break, 2000 cap and 1.5.3 state rows are pinned");
         }
 
         static bool Same(string left, string right) =>

@@ -2761,6 +2761,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_recent.RemoveAt(_recent.Count - 1);
 			}
 		}
+		// 1.5.3's recent-play panel reads its counts from ncm_state.txt; a play is recorded once,
+		// here, at the same point as the recent row so the two lists cannot disagree.
+		MusicStats.Record(track.Id, track.Title, DateTime.Now);
 		WriteHistory();
 	}
 
@@ -9019,6 +9022,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			// the mod reads ncm_lyric_preview.txt only when this revision changes
 			list8.Add("preview_rev=" + Util.Clean(previewRevision));
 		}
+		MusicSnapshot stats = MusicStats.Snapshot();
+		list8.Add("music_stats=" + MusicStats.FormatSummary(stats.Today, stats.Year, stats.Total));
+		list8.Add("music_top=" + MusicStats.FormatTop(stats.Top));
 		OverrideManiaStateRows(list8);
 		AppendRoomRows(list8, index2 + 1);
 		try
