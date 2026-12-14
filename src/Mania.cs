@@ -915,6 +915,20 @@ public sealed class ManiaCatalog
 		}
 	}
 
+	/// <summary>Publish a keep-alive run frame during a long prepare or while the mod pages
+	/// through a chart. The mod refreshes run.received only when serial changes and drops the
+	/// run after 8 s, so every progress frame MUST advance serial and refresh the keep deadline;
+	/// the mod-armed request is never touched. Phase stays in the alive loading/ready set until
+	/// the mod's ready command is what actually marks the run playing. This is the single run
+	/// frame protocol — all writes still go through PublishRun.</summary>
+	public void PublishProgress(string phase, int position)
+	{
+		Session.Phase = phase;
+		Session.Position = position;
+		Session.Until = Math.Max(Session.Until, Now() + 8.0);
+		PublishRun();
+	}
+
 	/// <summary>Upstream publishes a loading frame the moment F7 asks for a chart, before
 	/// submitting prepare_play to its pool. The mod can then keep the request alive while a
 	/// 128 MB archive is extracted off the state loop. The positional fields are the same as
@@ -974,6 +988,8 @@ public sealed class ManiaCatalog
 					Notice = "谱面或音频无法读取";
 					return false;
 				}
+				// Chart read is the first expensive stage; refresh serial before moving on.
+				PublishProgress("loading", -3001);
 				string suffix = Path.GetExtension(chart.Audio).ToLowerInvariant();
 				if (suffix != ".mp3" && suffix != ".ogg" && suffix != ".wav" && suffix != ".flac"
 					&& suffix != ".m4a" && suffix != ".opus" && suffix != ".aac")
@@ -1003,6 +1019,10 @@ public sealed class ManiaCatalog
 					{
 						source.CopyTo(target, 128 * 1024);
 					}
+					// Audio extracted: another potentially slow stage on a large .osz.
+					PublishProgress("loading", -3001);
+					// Bracket the page writes so even a 375-page chart keeps the mod's serial fresh.
+					PublishProgress("loading", -3001);
 					for (int offset = 0; offset < chart.Notes.Count; offset += 160)
 					{
 						var page = new StringBuilder();
@@ -1016,6 +1036,7 @@ public sealed class ManiaCatalog
 						File.WriteAllText(Path.Combine(folder, (offset / 160 + 1).ToString(CultureInfo.InvariantCulture) + ".txt"),
 							page.ToString(), Encoding.ASCII);
 					}
+					PublishProgress("loading", -3001);
 					File.WriteAllText(Path.Combine(folder, "hits.txt"), "", Encoding.ASCII);
 
 					RequestArt(id);
@@ -1042,7 +1063,6 @@ public sealed class ManiaCatalog
 					{
 					}
 					Session.Request = request;
-					Session.Phase = "ready";
 					Session.Position = -3001;
 					Session.Keys = chart.Keys;
 					Session.Pages = (chart.Notes.Count + 159) / 160;
@@ -1058,6 +1078,10 @@ public sealed class ManiaCatalog
 					Session.Token = token;
 					Session.Until = Now() + 8.0;
 					Selected = id;
+					// Set the phase last: Touch() on the state loop can publish a keep frame at any
+					// instant, and a "ready" frame with half-populated chart metadata would make the
+					// mod page from an empty folder.
+					Session.Phase = "ready";
 					PublishRun();
 					Notice = automatic ? "自动演奏准备中" : "谱面准备中";
 					return true;
@@ -1118,6 +1142,13 @@ public sealed class ManiaCatalog
 	public void Touch(double until)
 	{
 		Session.Until = until;
+		// The mod's keep command does not bump serial, so mirror it into a run frame: this is
+		// what keeps a long page-reading session alive. A stale keep after Leave has no phase
+		// and must never resurrect a run file that Leave already deleted.
+		if (!string.IsNullOrEmpty(Session.Phase))
+		{
+			PublishProgress(Session.Phase, Session.Position);
+		}
 	}
 
 	public bool IsDone() => Session.Phase == "done";

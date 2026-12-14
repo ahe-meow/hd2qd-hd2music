@@ -479,6 +479,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Task 1 fix check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaPrepareKeepsSerialFresh(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 4 prepare-progress check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckFinalReviewFindings(asm); }
             catch (Exception e)
             {
@@ -8707,6 +8713,134 @@ namespace Hd2Qd.HD2Music.Verify
             if (_failed == before)
             {
                 Pass("Task 1 fix: numeric F7 index, loading frame, off-loop prepare, re-translatable mode label and full online mirror");
+            }
+        }
+
+        /// <summary>Task 4: the mod refreshes run.received only when serial changes and reports
+        /// "助手未响应" after 8 s without one. During prepare/page loading no position frames are
+        /// published, so a progress frame must advance serial, keep the mod-armed request stable,
+        /// hold an alive (loading/ready) phase and push the plugin's own keep deadline forward.
+        /// Everything here is offline and reads the real ncm_mania_run.txt.</summary>
+        static void CheckManiaPrepareKeepsSerialFresh(Assembly asm)
+        {
+            int before = _failed;
+            Type catalog = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            MethodInfo prepareLoading = catalog.GetMethod("PrepareLoading");
+            MethodInfo publishProgress = catalog.GetMethod("PublishProgress");
+            FieldInfo sessionField = catalog.GetField("Session");
+            FieldInfo untilField = sessionType.GetField("Until");
+            if (prepareLoading == null || publishProgress == null || sessionField == null || untilField == null)
+            {
+                Fail("Task 4: ManiaCatalog.PublishProgress / PrepareLoading or the Session.Until seam is missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-progress-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string runPath = Path.Combine(root, "ncm_mania_run.txt");
+            double epoch = (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            try
+            {
+                object instance = Activator.CreateInstance(catalog, root);
+                object session = sessionField.GetValue(instance);
+
+                // One reader for the single run-frame protocol: the mod parses exactly nine
+                // space-separated positional fields and one trailing newline.
+                string[] ReadFrame()
+                {
+                    if (!File.Exists(runPath))
+                    {
+                        Fail("Task 4: a progress frame did not write ncm_mania_run.txt");
+                        return null;
+                    }
+                    string text = File.ReadAllText(runPath);
+                    if (text.Count(c => c == '\n') != 1 || !text.EndsWith("\n", StringComparison.Ordinal))
+                    {
+                        Fail("Task 4: exactly one run frame per line with a trailing newline, got: " + text);
+                        return null;
+                    }
+                    string[] fields = text.TrimEnd('\n').Split(' ');
+                    if (fields.Length != 9)
+                    {
+                        Fail("Task 4: run frame must keep the nine-field protocol: " + text);
+                        return null;
+                    }
+                    return fields;
+                }
+
+                prepareLoading.Invoke(instance, new object[] { "12345678901234", false, null });
+                string[] first = ReadFrame();
+                if (first == null)
+                {
+                    return;
+                }
+                int serial0 = int.Parse(first[2], CultureInfo.InvariantCulture);
+                if (first[0] != "12345678901234" || first[1] != "loading" || first[3] != "-3001")
+                {
+                    Fail("Task 4: prepare must open with <request> loading <serial> -3001: " + string.Join(" ", first));
+                    return;
+                }
+
+                // A stale deadline makes the refresh unambiguous, independent of wall-clock drift.
+                untilField.SetValue(session, 1.0);
+                publishProgress.Invoke(instance, new object[] { "loading", -3001 });
+                string[] second = ReadFrame();
+                if (second == null)
+                {
+                    return;
+                }
+                int serial1 = int.Parse(second[2], CultureInfo.InvariantCulture);
+                double until1 = (double)untilField.GetValue(session);
+                if (serial1 <= serial0)
+                {
+                    Fail("Task 4: loading progress must advance serial (" + serial0 + " -> " + serial1 + ")");
+                    return;
+                }
+                if (second[0] != "12345678901234" || second[1] != "loading" || second[3] != "-3001")
+                {
+                    Fail("Task 4: loading progress must keep request/phase/position stable: " + string.Join(" ", second));
+                    return;
+                }
+                if (until1 <= epoch + 5.0)
+                {
+                    Fail("Task 4: loading progress must extend the keep deadline into the future, got " + until1);
+                    return;
+                }
+
+                untilField.SetValue(session, 1.0);
+                publishProgress.Invoke(instance, new object[] { "ready", -3001 });
+                string[] third = ReadFrame();
+                if (third == null)
+                {
+                    return;
+                }
+                int serial2 = int.Parse(third[2], CultureInfo.InvariantCulture);
+                double until2 = (double)untilField.GetValue(session);
+                if (serial2 <= serial1)
+                {
+                    Fail("Task 4: ready progress must advance serial (" + serial1 + " -> " + serial2 + ")");
+                    return;
+                }
+                if (third[0] != "12345678901234" || third[1] != "ready" || third[3] != "-3001")
+                {
+                    Fail("Task 4: ready progress must keep the request stable and stay in an alive phase (ready, not playing): " + string.Join(" ", third));
+                    return;
+                }
+                if (until2 <= epoch + 5.0)
+                {
+                    Fail("Task 4: ready progress must extend the keep deadline into the future, got " + until2);
+                    return;
+                }
+
+                if (_failed == before)
+                {
+                    Pass("Task 4: progress frames keep serial strictly increasing, request stable, alive phase and a fresh Until");
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
             }
         }
 
