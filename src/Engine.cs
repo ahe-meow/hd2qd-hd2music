@@ -130,6 +130,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// default Music folder; null uses the real LocalAppData Data root.</summary>
 	internal static string UpstreamMusicRootOverride;
 
+	static string UpstreamDataRoot => UpstreamMusicRootOverride
+		?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+			"HD2Music-RustPreview", "Data");
+
 	public readonly string Root;
 
 	internal string EffectiveModRoot => _dataHub != null ? _dataHub.ModRoot : Root;
@@ -1129,6 +1133,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_roomName = RoomDisplayName(_roomNickname);
 		_session = new RoomSession(this);
 		_mania = new ManiaCatalog(Root);
+		_mania.SetChartRoots(ManiaChartRoots());
 	}
 
 	private static readonly string OwnerPath = Path.Combine(Util.Root, "ncm_plugin_owner.txt");
@@ -1240,6 +1245,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		LoadHistory();
 		LoadAudioDevice();
 		_mania = new ManiaCatalog(Root);
+		_mania.SetChartRoots(ManiaChartRoots());
 		// one shot was the bug: a helper that was merely shutting down, or a second manager
 		// window, left this instance with the lock refusal it could never retry, and it spent
 		// the rest of the session doing nothing at all while its notice stayed stale
@@ -1648,13 +1654,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			yield return pluginDefault;
 		}
-		string upstreamRoot = UpstreamMusicRootOverride
-			?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-				"HD2Music-RustPreview", "Data");
+		string upstreamRoot = UpstreamDataRoot;
 		string upstreamMusic = Path.Combine(upstreamRoot, "Music");
 		if (seen.Add(upstreamMusic))
 		{
 			yield return upstreamMusic;
+		}
+	}
+
+	/// <summary>Chart roots the F7 catalog scans: the plugin's writable folder first, then the
+	/// upstream helper's Data\mania_beatmaps when it exists (the same Data root LocalDefaultFolders
+	/// uses for Music). The run-frame RootPath is deliberately not one of these — it follows the
+	/// active mod root, and downloads must stay in the plugin's own directory.</summary>
+	internal IEnumerable<string> ManiaChartRoots()
+	{
+		string own = Path.Combine(Root, "mania_beatmaps");
+		yield return own;
+		string upstream = Path.Combine(UpstreamDataRoot, "mania_beatmaps");
+		if (!string.Equals(upstream, own, StringComparison.OrdinalIgnoreCase) && Directory.Exists(upstream))
+		{
+			yield return upstream;
 		}
 	}
 
@@ -3468,6 +3487,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// the run state can be driven without a decoder; production plays the extracted track.</summary>
 	internal static Func<string, object, double, bool> ManiaAudioStart = null;
 
+	/// <summary>Verify seam: capture the folder the F7 "folder" command opens instead of
+	/// launching explorer. Production leaves it null.</summary>
+	internal static Action<string> OpenChartFolder = null;
+
 	/// <summary>Verify seam: capture mania work instead of scheduling it, so a test can prove
 	/// a 128 MB prepare_play is never run on Player.Tick's state loop.</summary>
 	internal static Action<Action> ManiaPost = null;
@@ -3683,15 +3706,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (!_maniaScanPending)
 			{
 				_maniaScanPending = true;
+				// Busy must be visible on the state loop from the moment the pass is queued:
+				// the mod's mania_busy guard is the only thing stopping a double F7 press.
+				var scanCatalog = _mania;
+				scanCatalog.EnterBusy();
 				ManiaWork(delegate
 				{
 					try
 					{
-						_mania.Scan();
+						scanCatalog.Scan();
 					}
 					finally
 					{
 						_maniaScanPending = false;
+						scanCatalog.ExitBusy();
 					}
 				});
 			}
@@ -3742,8 +3770,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		case "folder":
 			try
 			{
-				Directory.CreateDirectory(_mania.Folder);
-				Process.Start(new ProcessStartInfo("explorer.exe", _mania.Folder) { UseShellExecute = true });
+				// The writable download root may be empty while an auxiliary scan root holds the
+				// charts; open the first root that actually exists instead of always _root.
+				string folder = _mania.FirstExistingChartRoot() ?? _mania.Folder;
+				if (OpenChartFolder != null)
+				{
+					OpenChartFolder(folder);
+				}
+				else
+				{
+					Directory.CreateDirectory(folder);
+					Process.Start(new ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = true });
+				}
 			}
 			catch
 			{
@@ -3775,8 +3813,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				object token = Player == null ? null : Player.GameWatch.Token;
 				// Publish loading before handing the archive to the command worker, exactly as
 				// upstream does; the extraction must never stall Player.Tick for up to 128 MB.
-				_mania.PrepareLoading(request, auto, token);
-				ManiaWork(() => _mania.Prepare(id, request, auto, token));
+				// Busy is set here, not inside the worker, so the next state snapshot already
+				// carries mania_busy=1 and a second F7 press cannot start a parallel prepare.
+				var prepareCatalog = _mania;
+				prepareCatalog.EnterBusy();
+				bool handedOff = false;
+				try
+				{
+					// PrepareLoading deliberately stays on the dispatch side for the immediate
+					// loading frame; it shares this busy scope, so a throw here cannot latch it.
+					prepareCatalog.PrepareLoading(request, auto, token);
+					ManiaWork(delegate
+					{
+						try
+						{
+							prepareCatalog.Prepare(id, request, auto, token);
+						}
+						finally
+						{
+							prepareCatalog.ExitBusy();
+						}
+					});
+					handedOff = true;
+				}
+				finally
+				{
+					// Once handed off the worker's finally owns the scope; before that, any throw
+					// from PrepareLoading or the handoff itself must release it.
+					if (!handedOff)
+					{
+						prepareCatalog.ExitBusy();
+					}
+				}
 			}
 			break;
 		case "replay":

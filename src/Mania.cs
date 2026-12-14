@@ -8,6 +8,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace Hd2Qd.HD2Music;
 
@@ -104,12 +105,21 @@ public sealed class ManiaCatalog
 	const int SayoPageSize = 25;
 	const int MaxArchive = 128 * 1024 * 1024;
 	const int MaxCoverKeys = 8;
+	/// <summary>The mod parses at most this many mania_local rows per F7 page.</summary>
+	const int MaxLocalRows = 160;
 
 	/// <summary>Offline transport seams for Verify. Null means use the real Sayobot HTTP call.</summary>
 	internal static Func<string, int, string> FetchPage = null;
 	internal static Func<string, byte[]> FetchOsz = null;
+	/// <summary>Verify seam: a throw here proves a PrepareLoading fault cannot latch mania_busy.
+	/// Production leaves it null.</summary>
+	internal static Action PrepareLoadingFault = null;
 
 	readonly string _root;
+	/// <summary>Chart folders the F7 scan reads. The plugin's own writable mania_beatmaps is
+	/// always first; the upstream helper's Data\mania_beatmaps is an auxiliary candidate only.
+	/// RootPath (the run-frame root) and downloads stay untouched by this list.</summary>
+	readonly List<string> _scanRoots = new List<string>();
 
 	string _runRoot;
 	public readonly List<ManiaEntry> Entries = new List<ManiaEntry>();
@@ -121,9 +131,22 @@ public sealed class ManiaCatalog
 
 	public void SetRunRoot(string root)
 	{
-		if (!string.IsNullOrEmpty(root))
+		if (string.IsNullOrEmpty(root))
 		{
+			return;
+		}
+		lock (_gate)
+		{
+			// Covers are written under the active run root. A real root change invalidates both
+			// caches, otherwise CoverUrl still points at an archive in the previous root; a no-op
+			// root must not churn them on every SyncActiveRoots pass.
+			if (string.Equals(_runRoot, root, StringComparison.OrdinalIgnoreCase))
+			{
+				return;
+			}
 			_runRoot = root;
+			_covers.Clear();
+			_coverUrls.Clear();
 		}
 	}
 	public string Query = "";
@@ -134,7 +157,37 @@ public sealed class ManiaCatalog
 	public int Serial;
 	public int PasteSerial;
 	public string PastedText = "";
-	public bool Busy;
+	/// <summary>One busy scope per in-flight command. Search, download, scan and prepare can
+	/// overlap; a single bool let whichever finished first clear the flag while the other was
+	/// still running, so the mod's mania_busy guard could be fooled into a second prepare.</summary>
+	readonly object _busyGate = new object();
+	int _busyDepth;
+	public volatile bool Busy;
+	internal void EnterBusy()
+	{
+		lock (_busyGate)
+		{
+			_busyDepth++;
+			Busy = true;
+		}
+	}
+	internal void ExitBusy()
+	{
+		lock (_busyGate)
+		{
+			if (_busyDepth > 0) _busyDepth--;
+			Busy = _busyDepth > 0;
+		}
+	}
+	/// <summary>Leave tears the run down: no worker may keep mania_busy latched after it.</summary>
+	internal void ClearBusy()
+	{
+		lock (_busyGate)
+		{
+			_busyDepth = 0;
+			Busy = false;
+		}
+	}
 	readonly Dictionary<string, string> _covers = new Dictionary<string, string>(StringComparer.Ordinal);
 	readonly Dictionary<string, string> _coverUrls = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -155,9 +208,44 @@ public sealed class ManiaCatalog
 	{
 		_root = Path.Combine(root, "mania_beatmaps");
 		_runRoot = root;
+		_scanRoots.Add(_root);
+	}
+
+	/// <summary>Install the existing upstream chart folder alongside the plugin's own root.
+	/// The plugin root stays first and is never replaced, so downloads and session folders keep
+	/// landing in the writable directory; a vanished candidate is simply not scanned.</summary>
+	internal void SetChartRoots(IEnumerable<string> roots)
+	{
+		var next = new List<string> { _root };
+		if (roots != null)
+		{
+			foreach (string path in roots)
+			{
+				if (!string.IsNullOrEmpty(path) && Directory.Exists(path)
+					&& !next.Any(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase)))
+				{
+					next.Add(path);
+				}
+			}
+		}
+		lock (_gate)
+		{
+			_scanRoots.Clear();
+			_scanRoots.AddRange(next);
+		}
 	}
 
 	public string Folder => _root;
+
+	/// <summary>The F7 "folder" command opens where the charts actually are: the first chart
+	/// scan root that exists, which is not necessarily the writable download root.</summary>
+	internal string FirstExistingChartRoot()
+	{
+		lock (_gate)
+		{
+			return _scanRoots.FirstOrDefault(Directory.Exists);
+		}
+	}
 
 	public void Scan()
 	{
@@ -168,13 +256,21 @@ public sealed class ManiaCatalog
 		try
 		{
 			Directory.CreateDirectory(_root);
-			foreach (string path in Directory.EnumerateFiles(_root, "*.osz", SearchOption.TopDirectoryOnly)
-				.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+			string[] roots;
+			lock (_gate)
 			{
-				ManiaEntry entry = Read(path);
-				if (entry != null)
+				roots = _scanRoots.ToArray();
+			}
+			foreach (string folder in roots)
+			{
+				foreach (string path in Directory.EnumerateFiles(folder, "*.osz", SearchOption.TopDirectoryOnly)
+					.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
 				{
-					rows.Add(entry);
+					ManiaEntry entry = Read(path);
+					if (entry != null)
+					{
+						rows.Add(entry);
+					}
 				}
 			}
 			notice = rows.Count == 0 ? "本地谱面为空" : "本地谱面 " + rows.Count + " 个";
@@ -494,7 +590,7 @@ public sealed class ManiaCatalog
 
 	void Fetch(string query, int cursor, bool more)
 	{
-		Busy = true;
+		EnterBusy();
 		Notice = "正在搜索…";
 		try
 		{
@@ -511,7 +607,7 @@ public sealed class ManiaCatalog
 		}
 		finally
 		{
-			Busy = false;
+			ExitBusy();
 		}
 	}
 
@@ -609,7 +705,7 @@ public sealed class ManiaCatalog
 		{
 			return;
 		}
-		Busy = true;
+		EnterBusy();
 		Notice = "正在下载谱面…";
 		string path = Path.Combine(_root, sid + ".osz");
 		string temporary = null;
@@ -648,7 +744,7 @@ public sealed class ManiaCatalog
 			{
 				try { File.Delete(temporary); } catch { }
 			}
-			Busy = false;
+			ExitBusy();
 		}
 	}
 
@@ -865,7 +961,7 @@ public sealed class ManiaCatalog
 		KeyValuePair<string, string>[] covers;
 		lock (_gate)
 		{
-			local = Entries.Take(40).ToArray();
+			local = Entries.Take(MaxLocalRows).ToArray();
 			covers = _covers.ToArray();
 		}
 		yield return "mania_notice=" + Util.Clean(Notice);
@@ -935,6 +1031,11 @@ public sealed class ManiaCatalog
 	/// a run frame with zero keys/pages/end and an empty folder.</summary>
 	public void PrepareLoading(string request, bool automatic, object token)
 	{
+		Action fault = PrepareLoadingFault;
+		if (fault != null)
+		{
+			fault();
+		}
 		Session.Request = request;
 		Session.Phase = "loading";
 		Session.Position = -3001;
@@ -1179,6 +1280,12 @@ public sealed class ManiaCatalog
 
 	public void Leave()
 	{
+		// Keep the live folder name before the Session is cleared: a long chart's folder is
+		// already older than the stale threshold, but it is the run being torn down, not garbage.
+		string liveFolder = Session.Folder;
+		// A prepare can still be running on the worker when leave lands. No in-flight scope may
+		// keep mania_busy latched once the run is torn down.
+		ClearBusy();
 		Session.Phase = "";
 		Session.Folder = "";
 		Session.Media = "";
@@ -1204,6 +1311,11 @@ public sealed class ManiaCatalog
 			{
 				try
 				{
+					if (!string.IsNullOrEmpty(liveFolder)
+						&& string.Equals(Path.GetFileName(stale), liveFolder, StringComparison.OrdinalIgnoreCase))
+					{
+						continue;
+					}
 					if (Directory.GetLastWriteTimeUtc(stale) > staleBefore)
 					{
 						continue;

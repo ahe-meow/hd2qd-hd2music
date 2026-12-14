@@ -497,6 +497,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Task 6 mania transport gate check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaCatalogRobustness(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 7 catalog robustness check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckFinalReviewFindings(asm); }
             catch (Exception e)
             {
@@ -9190,6 +9196,356 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 7: four catalog robustness fixes, all offline. F7 must see the upstream
+        /// helper's Data\mania_beatmaps, publish the 160 rows the mod parses, stay busy while
+        /// prepare/scan run on the command worker, and keep Leave's stale sweep away from the live
+        /// and just-created session folders.</summary>
+        static void CheckManiaCatalogRobustness(Assembly asm)
+        {
+            int before = _failed;
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type entryType = asm.GetType("Hd2Qd.HD2Music.ManiaEntry", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo stateRows = catalogType.GetMethod("StateRows");
+            MethodInfo chartRoots = engineType.GetMethod("ManiaChartRoots", nf);
+            MethodInfo setChartRoots = catalogType.GetMethod("SetChartRoots", nf);
+            MethodInfo scan = catalogType.GetMethod("Scan");
+            MethodInfo leave = catalogType.GetMethod("Leave");
+            FieldInfo busy = catalogType.GetField("Busy");
+            FieldInfo entriesField = catalogType.GetField("Entries");
+            FieldInfo session = catalogType.GetField("Session");
+            FieldInfo folder = sessionType.GetField("Folder");
+            FieldInfo post = engineType.GetField("ManiaPost", sf);
+            FieldInfo upstream = engineType.GetField("UpstreamMusicRootOverride", sf);
+            MethodInfo enterBusy = catalogType.GetMethod("EnterBusy", nf);
+            MethodInfo exitBusy = catalogType.GetMethod("ExitBusy", nf);
+            MethodInfo setRunRoot = catalogType.GetMethod("SetRunRoot");
+            PropertyInfo rootPath = catalogType.GetProperty("RootPath");
+            FieldInfo covers = catalogType.GetField("_covers", nf);
+            FieldInfo coverUrls = catalogType.GetField("_coverUrls", nf);
+            FieldInfo prepareFault = catalogType.GetField("PrepareLoadingFault", sf);
+            MethodInfo firstRoot = catalogType.GetMethod("FirstExistingChartRoot", nf);
+            FieldInfo openFolder = engineType.GetField("OpenChartFolder", sf);
+            if (command == null || stateRows == null || chartRoots == null || setChartRoots == null
+                || scan == null || leave == null || busy == null || entriesField == null || session == null
+                || folder == null || post == null || upstream == null)
+            {
+                Fail("Task 7: catalog robustness seams are missing (ManiaChartRoots/SetChartRoots/Busy/StateRows/Leave)");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-t7-catalog-" + Guid.NewGuid().ToString("N"));
+            string upstreamRoot = Path.Combine(Path.GetTempPath(), "hd2qd-t7-upstream-" + Guid.NewGuid().ToString("N"));
+            string upstreamCharts = Path.Combine(upstreamRoot, "mania_beatmaps");
+            Action<Action> previousPost = (Action<Action>)post.GetValue(null);
+            object previousUpstream = upstream.GetValue(null);
+            object previousFault = prepareFault == null ? null : prepareFault.GetValue(null);
+            try
+            {
+                // (1) Root candidates: the official Data\mania_beatmaps counts only when present.
+                Directory.CreateDirectory(root);
+                Directory.CreateDirectory(upstreamCharts);
+                File.WriteAllBytes(Path.Combine(upstreamCharts, "upstream.osz"), ManiaOsz("Upstream Song"));
+                upstream.SetValue(null, upstreamRoot);
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                string[] candidates = ((IEnumerable<string>)chartRoots.Invoke(engine, null)).ToArray();
+                if (!candidates.Any(x => string.Equals(x, upstreamCharts, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("Task 7: the existing upstream Data\\mania_beatmaps is not a chart-root candidate: "
+                        + string.Join(", ", candidates));
+                }
+                else
+                {
+                    object rootsCatalog = Activator.CreateInstance(catalogType, root);
+                    setChartRoots.Invoke(rootsCatalog, new object[] { candidates });
+                    scan.Invoke(rootsCatalog, null);
+                    var titles = ((System.Collections.IList)entriesField.GetValue(rootsCatalog)).Cast<object>()
+                        .Select(x => (string)x.GetType().GetField("Title").GetValue(x)).ToList();
+                    if (!titles.Contains("Upstream Song"))
+                    {
+                        Fail("Task 7: the upstream chart was not scanned into the catalog: " + string.Join(", ", titles));
+                    }
+                }
+                Directory.Delete(upstreamCharts, true);
+                string[] absent = ((IEnumerable<string>)chartRoots.Invoke(engine, null)).ToArray();
+                if (absent.Any(x => string.Equals(x, upstreamCharts, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("Task 7: an absent upstream Data\\mania_beatmaps was still a chart-root candidate");
+                }
+
+                // (2) The mod parses up to 160 mania_local rows; 200 local charts must not be cut at 40.
+                object rowsCatalog = Activator.CreateInstance(catalogType, root);
+                var rowList = (System.Collections.IList)entriesField.GetValue(rowsCatalog);
+                for (int i = 0; i < 200; i++)
+                {
+                    object row = Activator.CreateInstance(entryType);
+                    entryType.GetField("Id").SetValue(row, i.ToString("x24", CultureInfo.InvariantCulture));
+                    entryType.GetField("Title").SetValue(row, "Chart " + i);
+                    entryType.GetField("Artist").SetValue(row, "Artist");
+                    entryType.GetField("Difficulty").SetValue(row, "Insane");
+                    rowList.Add(row);
+                }
+                int localRows = ((IEnumerable<string>)stateRows.Invoke(rowsCatalog, null))
+                    .Count(x => x.StartsWith("mania_local=", StringComparison.Ordinal));
+                if (localRows != 160)
+                {
+                    Fail("Task 7: StateRows emitted " + localRows + " mania_local rows, expected 160");
+                }
+
+                // (3) Busy must be visible at dispatch, not only once the worker reaches Prepare,
+                // and must clear on success and on a thrown worker action.
+                string charts = Path.Combine(root, "mania_beatmaps");
+                Directory.CreateDirectory(charts);
+                File.WriteAllBytes(Path.Combine(charts, "busy.osz"), ManiaOsz("Busy Song"));
+                object busyCatalog = Activator.CreateInstance(catalogType, root);
+                scan.Invoke(busyCatalog, null);
+                object busyEngine = engineOf(asm);
+                engineType.GetField("Root").SetValue(busyEngine, root);
+                FieldInfo maniaField = engineType.GetField("_mania", nf);
+                maniaField.SetValue(busyEngine, busyCatalog);
+                var posted = new List<Action>();
+                post.SetValue(null, (Action<Action>)(a => posted.Add(a)));
+                try
+                {
+                    command.Invoke(busyEngine, new object[] { "mania play 1 314159 0", 0.0 });
+                    if (!(bool)busy.GetValue(busyCatalog))
+                    {
+                        Fail("Task 7: Busy was not set when prepare was dispatched");
+                    }
+                    if (posted.Count == 1)
+                    {
+                        posted[0].Invoke();
+                        if ((bool)busy.GetValue(busyCatalog))
+                        {
+                            Fail("Task 7: Busy stayed set after prepare completed");
+                        }
+                    }
+                    else
+                    {
+                        Fail("Task 7: prepare work was not posted once, posted=" + posted.Count);
+                    }
+
+                    if (prepareFault == null)
+                    {
+                        Fail("Task 7: PrepareLoadingFault seam is missing; the failure path cannot be driven");
+                    }
+                    else
+                    {
+                        // A real throw: nulling Engine._mania was vacuous because the worker
+                        // delegate already captured the catalog. Inject a fault at dispatch and
+                        // verify it actually ran before checking Busy was cleared.
+                        int faults = 0;
+                        bool busyAtFault = false;
+                        prepareFault.SetValue(null, (Action)(() =>
+                        {
+                            faults++;
+                            busyAtFault = (bool)busy.GetValue(busyCatalog);
+                            throw new IOException("prepare fault");
+                        }));
+                        posted.Clear();
+                        bool dispatchThrew = false;
+                        try { command.Invoke(busyEngine, new object[] { "mania play 1 271828 0", 0.0 }); }
+                        catch { dispatchThrew = true; }
+                        bool threw = dispatchThrew;
+                        try { if (posted.Count == 1) posted[0].Invoke(); } catch { threw = true; }
+                        if (faults != 1 || !threw)
+                        {
+                            Fail("Task 7: the injected PrepareLoading fault never ran (vacuous failure path), faults=" + faults);
+                        }
+                        if (!busyAtFault)
+                        {
+                            Fail("Task 7: Busy was not set when the faulting prepare was dispatched");
+                        }
+                        if ((bool)busy.GetValue(busyCatalog))
+                        {
+                            Fail("Task 7: Busy stayed set after PrepareLoading threw");
+                        }
+                        prepareFault.SetValue(null, null);
+                    }
+
+                    posted.Clear();
+                    command.Invoke(busyEngine, new object[] { "mania scan", 0.0 });
+                    if (!(bool)busy.GetValue(busyCatalog))
+                    {
+                        Fail("Task 7: Busy was not set when the async scan was dispatched");
+                    }
+                    if (posted.Count == 1)
+                    {
+                        posted[0].Invoke();
+                        if ((bool)busy.GetValue(busyCatalog))
+                        {
+                            Fail("Task 7: Busy stayed set after the scan completed");
+                        }
+                    }
+                }
+                finally
+                {
+                    post.SetValue(null, previousPost);
+                }
+
+                // (4) Leave's age sweep must spare the live Session.Folder as well as fresh folders.
+                string sweepRoot = Path.Combine(root, "sweep");
+                Directory.CreateDirectory(Path.Combine(sweepRoot, "mania_beatmaps"));
+                string live = Path.Combine(sweepRoot, "mania_session_live001");
+                string stale = Path.Combine(sweepRoot, "mania_session_stale001");
+                string fresh = Path.Combine(sweepRoot, "mania_session_fresh001");
+                foreach (string path in new[] { live, stale, fresh })
+                {
+                    Directory.CreateDirectory(path);
+                    File.WriteAllText(Path.Combine(path, "hits.txt"), "", Encoding.ASCII);
+                }
+                DateTime old = DateTime.UtcNow.AddMinutes(-5);
+                foreach (string path in new[] { live, stale })
+                {
+                    Directory.SetLastWriteTimeUtc(path, old);
+                    File.SetLastWriteTimeUtc(Path.Combine(path, "hits.txt"), old);
+                }
+                object sweepCatalog = Activator.CreateInstance(catalogType, sweepRoot);
+                object sweepSession = session.GetValue(sweepCatalog);
+                folder.SetValue(sweepSession, "mania_session_live001");
+                leave.Invoke(sweepCatalog, null);
+                if (!Directory.Exists(live))
+                {
+                    Fail("Task 7: Leave deleted the active Session.Folder during its stale sweep");
+                }
+                if (!Directory.Exists(fresh))
+                {
+                    Fail("Task 7: Leave deleted a fresh session folder");
+                }
+                if (Directory.Exists(stale))
+                {
+                    Fail("Task 7: Leave left a five-minute-old stale session folder behind");
+                }
+
+                // (5) Leave must drop every busy scope: a stuck prepare cannot leave mania_busy=1.
+                object leaveBusy = Activator.CreateInstance(catalogType, root);
+                if (enterBusy != null) enterBusy.Invoke(leaveBusy, null);
+                else busy.SetValue(leaveBusy, true); // legacy single bool: same observable contract
+                if (!(bool)busy.GetValue(leaveBusy))
+                {
+                    Fail("Task 7: the busy scope was not armed before Leave");
+                }
+                leave.Invoke(leaveBusy, null);
+                if ((bool)busy.GetValue(leaveBusy))
+                {
+                    Fail("Task 7: Leave left mania_busy latched after a stuck prepare");
+                }
+
+                // (6) Two concurrent scopes need two clears: a download finishing during prepare
+                // must not clear the flag while prepare is still running.
+                if (enterBusy == null || exitBusy == null)
+                {
+                    Fail("Task 7: EnterBusy/ExitBusy seams are missing; Busy cannot be depth-counted");
+                }
+                else
+                {
+                    object depthCatalog = Activator.CreateInstance(catalogType, root);
+                    enterBusy.Invoke(depthCatalog, null);
+                    enterBusy.Invoke(depthCatalog, null);
+                    exitBusy.Invoke(depthCatalog, null);
+                    if (!(bool)busy.GetValue(depthCatalog))
+                    {
+                        Fail("Task 7: one clear ended a two-scope busy window");
+                    }
+                    exitBusy.Invoke(depthCatalog, null);
+                    if ((bool)busy.GetValue(depthCatalog))
+                    {
+                        Fail("Task 7: Busy stayed set after both busy scopes cleared");
+                    }
+                    exitBusy.Invoke(depthCatalog, null);
+                    if ((bool)busy.GetValue(depthCatalog))
+                    {
+                        Fail("Task 7: an extra clear revived Busy (depth underflow)");
+                    }
+                }
+
+                // (7) A changed run root invalidates the cached covers; an unchanged root keeps them.
+                if (covers == null || coverUrls == null || setRunRoot == null || rootPath == null)
+                {
+                    Fail("Task 7: SetRunRoot/_covers/_coverUrls/RootPath seams are missing");
+                }
+                else
+                {
+                    object coverCatalog = Activator.CreateInstance(catalogType, root);
+                    var coverMap = (System.Collections.IDictionary)covers.GetValue(coverCatalog);
+                    var urlMap = (System.Collections.IDictionary)coverUrls.GetValue(coverCatalog);
+                    coverMap["abc"] = "key-abc";
+                    urlMap["abc"] = Path.Combine(root, "ncm_mania_art_abc.png");
+                    setRunRoot.Invoke(coverCatalog, new object[] { root });
+                    if (coverMap.Count != 1 || urlMap.Count != 1)
+                    {
+                        Fail("Task 7: SetRunRoot cleared covers for an unchanged root");
+                    }
+                    string otherRoot = Path.Combine(root, "moved-root");
+                    setRunRoot.Invoke(coverCatalog, new object[] { otherRoot });
+                    if (coverMap.Count != 0 || urlMap.Count != 0)
+                    {
+                        Fail("Task 7: SetRunRoot kept stale cover caches after the root changed");
+                    }
+                    if (!string.Equals((string)rootPath.GetValue(coverCatalog, null), otherRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Fail("Task 7: RootPath did not follow the changed run root");
+                    }
+                }
+
+                // (8) "mania folder" opens an existing chart root, not the writable download root
+                // that may be absent while the upstream folder holds the charts.
+                if (firstRoot == null || openFolder == null)
+                {
+                    Fail("Task 7: FirstExistingChartRoot/OpenChartFolder seams are missing");
+                }
+                else
+                {
+                    string folderRoot = Path.Combine(root, "folder-case");
+                    string folderUpstream = Path.Combine(root, "folder-upstream");
+                    string folderCharts = Path.Combine(folderUpstream, "mania_beatmaps");
+                    Directory.CreateDirectory(folderRoot);
+                    Directory.CreateDirectory(folderCharts);
+                    upstream.SetValue(null, folderUpstream);
+                    object folderEngine = engineOf(asm);
+                    engineType.GetField("Root").SetValue(folderEngine, folderRoot);
+                    object folderCatalog = Activator.CreateInstance(catalogType, folderRoot);
+                    string[] folderCandidates = ((IEnumerable<string>)chartRoots.Invoke(folderEngine, null)).ToArray();
+                    setChartRoots.Invoke(folderCatalog, new object[] { folderCandidates });
+                    maniaField.SetValue(folderEngine, folderCatalog);
+                    string opened = null;
+                    object previousOpen = openFolder.GetValue(null);
+                    openFolder.SetValue(null, (Action<string>)(p => opened = p));
+                    try
+                    {
+                        command.Invoke(folderEngine, new object[] { "mania folder", 0.0 });
+                    }
+                    finally
+                    {
+                        openFolder.SetValue(null, previousOpen);
+                    }
+                    if (!string.Equals(opened, folderCharts, StringComparison.OrdinalIgnoreCase)
+                        || string.IsNullOrEmpty(opened) || !Directory.Exists(opened))
+                    {
+                        Fail("Task 7: mania folder opened '" + opened + "' instead of the existing chart root '" + folderCharts + "'");
+                    }
+                }
+            }
+            finally
+            {
+                post.SetValue(null, previousPost);
+                upstream.SetValue(null, previousUpstream);
+                if (prepareFault != null) prepareFault.SetValue(null, previousFault);
+                if (openFolder != null) openFolder.SetValue(null, null);
+                try { Directory.Delete(root, true); } catch { }
+                try { Directory.Delete(upstreamRoot, true); } catch { }
+            }
+            if (_failed == before)
+            {
+                Pass("Task 7: chart roots/caps, busy depth, Leave, root-change covers and folder root are robust");
             }
         }
 
