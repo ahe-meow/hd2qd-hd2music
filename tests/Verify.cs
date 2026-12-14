@@ -12615,6 +12615,24 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     Pass("F7 track_play survives a stale list id");
                 }
+
+                // The 1.5.3 queue modal appends its queue revision to the click:
+                // "track_play <list> <row> <revision>". The row is still ours.
+                engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, 0);
+                command.Invoke(engine, new object[] { "track_play 735040 4 12", 0.0 });
+                while (pending.TryTake(out action))
+                {
+                    action();
+                }
+                index = (int)engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(engine);
+                if (index != 3)
+                {
+                    Fail("F7 queue click with a revision argument was dropped: index=" + index);
+                }
+                else
+                {
+                    Pass("F7 track_play accepts the 1.5.3 revision argument");
+                }
             }
             catch (Exception e)
             {

@@ -9903,11 +9903,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						break;
 					}
-					int num3 = value.IndexOf(' ');
 					// F7 numbers rows from the state file it last read. The list id can drift
 					// (room switch, playlist refresh) while the rows are still ours; treating
 					// that as a silent no-op made a middle-row click look broken in game.
-					if (num3 > 0 && int.TryParse(value.Substring(num3 + 1), NumberStyles.Integer,
+					// 1.5.3 also appends its queue revision: "track_play <list> <row> <revision>".
+					// The row is still ours; ignore the list id and the trailing revision.
+					string[] parts = value.Split(new char[2] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+					if (parts.Length >= 2 && int.TryParse(parts[1], NumberStyles.Integer,
 						CultureInfo.InvariantCulture, out var number) && number >= 1 && number <= _queueTracks.Count)
 					{
 						// The mod's ticketed play request is a fresh play like Play/Next: cut any
