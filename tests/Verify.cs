@@ -143,7 +143,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckDataHub(asm);
             Check139HandshakePayload(asm);
             Check140HandshakePayload(asm);
-            CheckRust2Receipt(asm);
+            try { CheckRust2Receipt(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Rust2 receipt check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckModRootRouting(asm);
             CheckRustLockRoots(asm);
             CheckRustFinalGate(asm);
@@ -679,6 +684,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             CheckUpstreamGapFinalGate(asm);
             CheckManiaCouplingFinalGate(asm);
+            Check153Handshake(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -1121,7 +1127,9 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     versions.Add(version);
                 }
-                if (!Regex.IsMatch(session ?? "", "^[0-9a-f]{24}$") || size <= 0 || size > 1048576
+                // Older rows pin the full 24-hex session; 1.5.3 pins the 16-hex build prefix
+                // because its shell appends a per-run suffix.
+                if (!Regex.IsMatch(session ?? "", "^[0-9a-f]{16}([0-9a-f]{8})?$") || size <= 0 || size > 1048576
                     || !Regex.IsMatch(digest ?? "", "^[0-9a-f]{64}$"))
                 {
                     Fail("DataHub payload row is malformed: " + session + " / " + size);
@@ -20838,7 +20846,8 @@ namespace Hd2Qd.HD2Music.Verify
                 byte[] nonce = new byte[12];
                 Buffer.BlockCopy(receipt, 5, nonce, 0, 12);
                 byte[] expected = (byte[])asm.GetType("Hd2Qd.HD2Music.Rust2Receipt")
-                    .GetMethod("Seal", BindingFlags.Public | BindingFlags.Static)
+                    .GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                        new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]) }, null)
                     .Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce });
                 if (delivered.Length != stream.Length || !zeroed
                     || !Same(BitConverter.ToString(receipt), BitConverter.ToString(expected)))
@@ -20954,11 +20963,14 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Rust2Receipt primitive is missing");
                 return;
             }
-            MethodInfo seal = type.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo seal = type.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]) }, null);
+            MethodInfo sealExtended = type.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]), typeof(string) }, null);
             MethodInfo random = type.GetMethod("RandomNonce", BindingFlags.Public | BindingFlags.Static);
-            if (seal == null || random == null)
+            if (seal == null || sealExtended == null || random == null)
             {
-                Fail("Rust2Receipt is missing Seal or RandomNonce");
+                Fail("Rust2Receipt is missing a Seal overload or RandomNonce");
                 return;
             }
             byte[] unlock = HexBytes("d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962");
@@ -20972,6 +20984,15 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Rust2 receipt vector mismatch: " + actual);
                 return;
             }
+            object extendedKey = type.GetField("ExtendedChannelKeyHex", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+            byte[] extended = (byte[])sealExtended.Invoke(null, new object[] { unlock, request, nonce, extendedKey });
+            if (extendedKey == null || extended.Length != 65
+                || !Same(Encoding.ASCII.GetString(extended, 0, 5), "HD2R2")
+                || Same(BitConverter.ToString(extended), BitConverter.ToString(receipt)))
+            {
+                Fail("the 1.5.3 channel key must produce a distinct 65-byte HD2R2 receipt");
+                return;
+            }
             byte[] a = (byte[])random.Invoke(null, null);
             byte[] b = (byte[])random.Invoke(null, null);
             if (a == null || b == null || a.Length != 12 || b.Length != 12 || Same(BitConverter.ToString(a), BitConverter.ToString(b)))
@@ -20980,6 +21001,96 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("Rust2 receipt matches the fixed HD2R2 vector and uses a fresh 12-byte nonce");
+        }
+
+        /// <summary>1.5.3 keeps every older Known row intact and seals the unlock with its own
+        /// channel key; a 1.5.0 handshake must still get the 1.5.0 receipt. These are source pins
+        /// because both channel keys are protocol constants and the row shape is the routing
+        /// contract between the handshake session and the receipt delivered to the game.</summary>
+        static void Check153Handshake(Assembly asm)
+        {
+            const string v150Session = "Session = \"f1cf0ce90f76fb1f01814a70\"";
+            const string v153Session = "Session = \"f3e2d492cac28f23\"";
+            const string v150Key = "acd6a048fe56b55d777751a60f0d43cb3272d0415398b5b4fd6828da5e13a1f3";
+            const string v153Key = "43573ae5afa5a0b8e0793050663ed8c59e2b87733b678fc9703f62111abecaa9";
+            string hub = File.ReadAllText(SourceOf("src", "DataHub.cs"));
+            string receipt = File.ReadAllText(SourceOf("src", "Rust2Receipt.cs"));
+
+            Func<string, string> rowOf = marker =>
+            {
+                int start = hub.IndexOf(marker, StringComparison.Ordinal);
+                if (start < 0) return "";
+                int next = hub.IndexOf("new Payload", start + marker.Length, StringComparison.Ordinal);
+                return hub.Substring(start, (next < 0 ? hub.Length : next) - start);
+            };
+            foreach (string session in new[] { v150Session, v153Session })
+            {
+                if (!hub.Contains(session))
+                {
+                    Fail("1.5.3 handshake: DataHub.cs lacks " + session);
+                    return;
+                }
+            }
+            string row153 = rowOf(v153Session);
+            if (!row153.Contains("Extended = true") || !row153.Contains("Size = 354386L"))
+            {
+                Fail("the 1.5.3 row must set Extended = true and pin size 354386");
+                return;
+            }
+            string row150 = rowOf(v150Session);
+            if (!row150.Contains("Size = 348069L") || row150.Contains("Extended = true"))
+            {
+                Fail("the 1.5.0 row must keep its 348069 pin and stay unextended");
+                return;
+            }
+            foreach (string key in new[] { v150Key, v153Key })
+            {
+                if (!Regex.IsMatch(key, "^[0-9a-f]{64}$") || !receipt.Contains(key))
+                {
+                    Fail("1.5.3 handshake: Rust2Receipt.cs lacks a 32-byte channel key " + key);
+                    return;
+                }
+            }
+            if (!hub.Contains("DeliverRust2(string request, byte[] unlock, bool extended)")
+                || !receipt.Contains("Seal(byte[] unlock, byte[] request, byte[] nonce, string channelKeyHex)"))
+            {
+                Fail("1.5.3 handshake must route the row's extended flag into a channel-key Seal overload");
+                return;
+            }
+
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Type payload = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static).FieldType.GetElementType();
+            FieldInfo imported = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo find = hubType.GetMethod("FindRow", BindingFlags.NonPublic | BindingFlags.Instance);
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            if (find == null || ctor == null || payload.GetField("Extended") == null)
+            {
+                Fail("1.5.3 handshake: FindRow, the dual-root constructor or Payload.Extended is missing");
+                return;
+            }
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-verify-153-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            object savedImported = imported.GetValue(null);
+            try
+            {
+                // Isolate the store so this check never reads the user's imported rows.
+                imported.SetValue(null, Activator.CreateInstance(typeof(List<>).MakeGenericType(payload)));
+                object hubProbe = ctor.Invoke(new object[] { temp, temp, temp, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                object selected153 = find.Invoke(hubProbe, new object[] { "f3e2d492cac28f23693bd91d" });
+                object selected150 = find.Invoke(hubProbe, new object[] { "f1cf0ce90f76fb1f01814a70" });
+                if (selected153 == null || !(bool)payload.GetField("Extended").GetValue(selected153)
+                    || selected150 == null || (bool)payload.GetField("Extended").GetValue(selected150))
+                {
+                    Fail("the 1.5.3 session prefix must select the extended row while 1.5.0 stays unextended");
+                    return;
+                }
+            }
+            finally
+            {
+                imported.SetValue(null, savedImported);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            Pass("1.5.3 handshake row, both channel keys and prefix-routed extended receipt are pinned");
         }
 
         static bool Same(string left, string right) =>

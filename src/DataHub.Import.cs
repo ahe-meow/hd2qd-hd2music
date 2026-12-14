@@ -41,6 +41,7 @@ sealed partial class DataHub
 		public string UnlockDigest { get; set; }
 		public string UnlockedDigest { get; set; }
 		public bool Rust2 { get; set; }
+		public bool Extended { get; set; }
 	}
 
 	sealed class Store
@@ -166,7 +167,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		}
 		foreach (Payload known in Known)
 		{
-			if (known.Rust2 && string.Equals(known.Session, row.Session, StringComparison.OrdinalIgnoreCase))
+			if (known.Rust2 && SameSession(known.Session, row.Session))
 			{
 				known.Unlock = row.Unlock;
 				known.UnlockDigest = row.UnlockDigest;
@@ -179,7 +180,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 	{
 		foreach (Payload item in Known)
 		{
-			if (string.Equals(item.Session, session, StringComparison.OrdinalIgnoreCase))
+			if (SameSession(item.Session, session))
 			{
 				return true;
 			}
@@ -217,7 +218,8 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			Digest = row.Digest.ToLowerInvariant(),
 			UnlockDigest = row.UnlockDigest.ToLowerInvariant(),
 			UnlockedDigest = row.UnlockedDigest,
-			Rust2 = row.Rust2
+			Rust2 = row.Rust2,
+			Extended = row.Extended
 		};
 		try
 		{
@@ -325,7 +327,9 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				Digest = manifest.Digest,
 				UnlockDigest = manifest.UnlockDigest,
 				Unlock = manifest.Unlock,
-				Rust2 = true
+				Rust2 = true,
+				Extended = manifest.Session != null
+					&& manifest.Session.StartsWith("f3e2d492cac28f23", StringComparison.OrdinalIgnoreCase)
 			};
 		}
 
@@ -343,7 +347,8 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				Unlock = BitConverter.ToString(item.Unlock).Replace("-", "").ToLowerInvariant(),
 				UnlockDigest = item.UnlockDigest,
 				UnlockedDigest = item.UnlockedDigest,
-				Rust2 = item.Rust2
+				Rust2 = item.Rust2,
+				Extended = item.Extended
 			});
 		}
 		Util.AtomicWrite(StorePath, Util.Serialize(store));

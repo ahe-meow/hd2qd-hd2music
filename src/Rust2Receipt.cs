@@ -5,13 +5,19 @@ using System.Text;
 
 namespace Hd2Qd.HD2Music
 {
-	/// <summary>1.5.0 delivers the unlock in an RFC 8439 ChaCha20-Poly1305 receipt. The channel
-	/// key is pinned by the game shell; the unlock itself comes from the user-selected ZIP.</summary>
+	/// <summary>1.5.0 and 1.5.3 deliver the unlock in an RFC 8439 ChaCha20-Poly1305 receipt. The
+	/// channel key is pinned by the game shell for each handshake session; the unlock itself comes
+	/// from the user-selected ZIP. 1.5.3 keeps this envelope and only changes the channel key —
+	/// the extended per-module HChaCha20 derivation is entirely game-side.</summary>
 	internal static class Rust2Receipt
 	{
 		public const string ChannelKeyHex = "acd6a048fe56b55d777751a60f0d43cb3272d0415398b5b4fd6828da5e13a1f3";
 
+		public const string ExtendedChannelKeyHex = "43573ae5afa5a0b8e0793050663ed8c59e2b87733b678fc9703f62111abecaa9";
+
 		static readonly byte[] ChannelKey = Hex(ChannelKeyHex);
+
+		static readonly byte[] ExtendedChannelKey = Hex(ExtendedChannelKeyHex);
 
 		static readonly BigInteger Prime = (BigInteger.One << 130) - 5;
 
@@ -29,12 +35,18 @@ namespace Hd2Qd.HD2Music
 
 		public static byte[] Seal(byte[] unlock, byte[] request, byte[] nonce)
 		{
+			return Seal(unlock, request, nonce, ChannelKeyHex);
+		}
+
+		public static byte[] Seal(byte[] unlock, byte[] request, byte[] nonce, string channelKeyHex)
+		{
 			if (unlock == null || unlock.Length != 32 || request == null || nonce == null || nonce.Length != 12)
 			{
 				throw new ArgumentException("Rust2 receipt needs a 32-byte unlock, a request and a 12-byte nonce");
 			}
-			byte[] polyKey = ChaChaBlock(0, nonce);
-			byte[] stream = ChaChaBlock(1, nonce);
+			byte[] key = KeyFor(channelKeyHex);
+			byte[] polyKey = ChaChaBlock(key, 0, nonce);
+			byte[] stream = ChaChaBlock(key, 1, nonce);
 			byte[] cipher = new byte[32];
 			for (int i = 0; i < cipher.Length; i++)
 			{
@@ -49,7 +61,20 @@ namespace Hd2Qd.HD2Music
 			return receipt;
 		}
 
-		static byte[] ChaChaBlock(uint counter, byte[] nonce)
+		static byte[] KeyFor(string channelKeyHex)
+		{
+			if (string.Equals(channelKeyHex, ChannelKeyHex, StringComparison.OrdinalIgnoreCase))
+			{
+				return ChannelKey;
+			}
+			if (string.Equals(channelKeyHex, ExtendedChannelKeyHex, StringComparison.OrdinalIgnoreCase))
+			{
+				return ExtendedChannelKey;
+			}
+			throw new ArgumentException("unknown Rust2 channel key");
+		}
+
+		static byte[] ChaChaBlock(byte[] key, uint counter, byte[] nonce)
 		{
 			uint[] state = new uint[16];
 			state[0] = 0x61707865;
@@ -58,7 +83,7 @@ namespace Hd2Qd.HD2Music
 			state[3] = 0x6b206574;
 			for (int i = 0; i < 8; i++)
 			{
-				state[4 + i] = BitConverter.ToUInt32(ChannelKey, i * 4);
+				state[4 + i] = BitConverter.ToUInt32(key, i * 4);
 			}
 			state[12] = counter;
 			state[13] = BitConverter.ToUInt32(nonce, 0);

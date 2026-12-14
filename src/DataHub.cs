@@ -45,6 +45,10 @@ sealed partial class DataHub
 		// 1.5.0 uses the same stream but delivers unlock in a signed receipt instead of in the
 		// data header. Its Known row deliberately has no Unlock until the user imports a ZIP.
 		public bool Rust2;
+
+		// 1.5.3 keeps the 1.5.0 receipt envelope but the game shell pins a different channel key.
+		// It is per handshake row, not per session string parsing, so older rows stay untouched.
+		public bool Extended;
 	}
 
 	// stream_size and stream_digest, read from the helper manifest in each version's release ZIP
@@ -162,6 +166,15 @@ sealed partial class DataHub
 			Size = 348069L,
 			Digest = "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536",
 			Rust2 = true
+		},
+		new Payload
+		{
+			Session = "f3e2d492cac28f23",
+			Version = "1.5.3",
+			Size = 354386L,
+			Digest = "e580647aa1b287f031b8eacc5b5367e70cb6686673ac7510f66677304572e9e9",
+			Rust2 = true,
+			Extended = true
 		}
 	};
 
@@ -359,6 +372,18 @@ sealed partial class DataHub
 		}
 	}
 
+	// Older rows pin the full 24-hex handshake session. The 1.5.3 shell appends a per-run
+	// suffix to its 16-hex build prefix, so that row pins the prefix and matches by prefix.
+	static bool SameSession(string pinned, string offered)
+	{
+		if (string.IsNullOrEmpty(pinned) || string.IsNullOrEmpty(offered)
+			|| offered.Length < pinned.Length)
+		{
+			return false;
+		}
+		return string.Compare(pinned, 0, offered, 0, pinned.Length, StringComparison.OrdinalIgnoreCase) == 0;
+	}
+
 	Payload FindRow(string session)
 	{
 		if (string.IsNullOrEmpty(session))
@@ -367,7 +392,7 @@ sealed partial class DataHub
 		}
 		foreach (Payload item in Rows())
 		{
-			if (string.Equals(item.Session, session, StringComparison.OrdinalIgnoreCase))
+			if (SameSession(item.Session, session))
 			{
 				return item;
 			}
@@ -513,7 +538,7 @@ sealed partial class DataHub
 				_note = "未知版本，需要导入发布 ZIP";
 				return;
 			}
-			DeliverRust2(request, row.Unlock);
+			DeliverRust2(request, row.Unlock, row.Extended);
 			return;
 		}
 		if (_media == null && !FindMedia(request))
@@ -583,7 +608,7 @@ sealed partial class DataHub
 		Payload known = null;
 		foreach (Payload item in Rows())
 		{
-			if (string.Equals(item.Session, session, StringComparison.OrdinalIgnoreCase))
+			if (SameSession(item.Session, session))
 			{
 				known = item;
 				break;
@@ -869,7 +894,7 @@ sealed partial class DataHub
 		}
 	}
 
-	void DeliverRust2(string request, byte[] unlock)
+	void DeliverRust2(string request, byte[] unlock, bool extended)
 	{
 		try
 		{
@@ -879,7 +904,9 @@ sealed partial class DataHub
 				data[i] = 0;
 			}
 			Util.AtomicWrite(Path.Combine(_rustRoot, "hd2_music_data.dat"), data);
-			byte[] receipt = Rust2Receipt.Seal(unlock, Encoding.ASCII.GetBytes(request), Rust2Receipt.RandomNonce());
+			byte[] receipt = extended
+				? Rust2Receipt.Seal(unlock, Encoding.ASCII.GetBytes(request), Rust2Receipt.RandomNonce(), Rust2Receipt.ExtendedChannelKeyHex)
+				: Rust2Receipt.Seal(unlock, Encoding.ASCII.GetBytes(request), Rust2Receipt.RandomNonce());
 			Util.AtomicWrite(Path.Combine(_rustRoot, "hd2_music_ready.dat"), receipt);
 			string session = request.Substring(0, request.IndexOf(':')).ToLowerInvariant();
 			Util.AtomicWrite(Path.Combine(_root, ProtocolMarker),
