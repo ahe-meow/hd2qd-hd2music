@@ -485,6 +485,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Task 4 prepare-progress check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaRequestIdGuard(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Task 5 request-id guard check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckFinalReviewFindings(asm); }
             catch (Exception e)
             {
@@ -8840,6 +8846,119 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Task 5: the mod echoes its armed request id on every lifecycle command, and
+        /// ProcessCommands keeps a 45 s window of command files. A ready/keep/leave left by the
+        /// previous run carries a different request id and must not touch the new run; an older
+        /// mod build that omits the id stays compatible.</summary>
+        static void CheckManiaRequestIdGuard(Assembly asm)
+        {
+            int before = _failed;
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publishRun = catalogType.GetMethod("PublishRun");
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo sessionField = catalogType.GetField("Session");
+            FieldInfo requestField = sessionType.GetField("Request");
+            FieldInfo phaseField = sessionType.GetField("Phase");
+            FieldInfo untilField = sessionType.GetField("Until");
+            if (command == null || publishRun == null || sessionField == null || requestField == null
+                || phaseField == null || untilField == null)
+            {
+                Fail("Task 5: request-id guard seams are missing");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-request-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string runPath = Path.Combine(root, "ncm_mania_run.txt");
+            object engine = engineOf(asm);
+            FieldInfo audioStart = engineType.GetField("ManiaAudioStart", BindingFlags.Static | BindingFlags.NonPublic);
+            Func<string, object, double, bool> previousAudio = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                object catalog = Activator.CreateInstance(catalogType, root);
+                catalogType.GetMethod("SetRunRoot").Invoke(catalog, new object[] { root });
+                engineType.GetField("_mania", nf).SetValue(engine, catalog);
+                object session = sessionField.GetValue(catalog);
+                requestField.SetValue(session, "123");
+                phaseField.SetValue(session, "ready");
+                // A stale deadline makes a keep's refresh unambiguous, independent of wall clock.
+                untilField.SetValue(session, 1.0);
+                publishRun.Invoke(catalog, null);
+                string original = File.ReadAllText(runPath);
+                if (audioStart != null)
+                {
+                    previousAudio = (Func<string, object, double, bool>)audioStart.GetValue(null);
+                    audioStart.SetValue(null, (Func<string, object, double, bool>)((media, token, duration) => true));
+                }
+
+                // Previous run's 999: every lifecycle command must be silently ignored.
+                command.Invoke(engine, new object[] { "mania ready 999", 0.0 });
+                if ((string)phaseField.GetValue(session) != "ready" || !File.Exists(runPath)
+                    || !string.Equals(File.ReadAllText(runPath), original, StringComparison.Ordinal))
+                {
+                    Fail("Task 5: a stale ready/999 must not start the new run's audio or rewrite its frame");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania keep 999", 0.0 });
+                if ((double)untilField.GetValue(session) != 1.0
+                    || !string.Equals(File.ReadAllText(runPath), original, StringComparison.Ordinal))
+                {
+                    Fail("Task 5: a stale keep/999 must not refresh the deadline or publish a frame");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania leave 999", 0.0 });
+                if ((string)phaseField.GetValue(session) != "ready" || !File.Exists(runPath)
+                    || !string.Equals(File.ReadAllText(runPath), original, StringComparison.Ordinal))
+                {
+                    Fail("Task 5: a stale leave/999 must not tear the new run down");
+                    return;
+                }
+
+                // Current request 123: the same commands keep their original effect.
+                command.Invoke(engine, new object[] { "mania ready 123", 0.0 });
+                if ((string)phaseField.GetValue(session) != "playing")
+                {
+                    Fail("Task 5: mania ready with the active request id must start the chart");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania keep 123", 0.0 });
+                if ((double)untilField.GetValue(session) <= 1.0)
+                {
+                    Fail("Task 5: mania keep with the active request id must refresh the deadline");
+                    return;
+                }
+                command.Invoke(engine, new object[] { "mania leave 123", 0.0 });
+                if (!string.IsNullOrEmpty((string)phaseField.GetValue(session)) || File.Exists(runPath))
+                {
+                    Fail("Task 5: mania leave with the active request id must end the run");
+                    return;
+                }
+
+                // Older mod builds send no request id; their commands must still be accepted.
+                phaseField.SetValue(session, "ready");
+                publishRun.Invoke(catalog, null);
+                command.Invoke(engine, new object[] { "mania ready", 0.0 });
+                if ((string)phaseField.GetValue(session) != "playing")
+                {
+                    Fail("Task 5: a legacy ready with no request id must still be accepted");
+                    return;
+                }
+                if (_failed == before)
+                {
+                    Pass("Task 5: stale request ids are ignored, active ids apply and legacy no-id commands still work");
+                }
+            }
+            finally
+            {
+                if (audioStart != null) audioStart.SetValue(null, previousAudio);
                 try { Directory.Delete(root, true); } catch { }
             }
         }

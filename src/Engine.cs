@@ -3629,6 +3629,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>The 1.5.0 mod echoes its armed request id on every lifecycle command; ProcessCommands
+	/// keeps command files fresh for 45 s, so a leftover from the previous run can still land in a
+	/// new one. Reject a mismatched id before touching the session. Older mod builds send no id,
+	/// which stays accepted for compatibility.</summary>
+	bool ManiaRequestMatches(string arg)
+	{
+		if (_mania == null)
+		{
+			return false;
+		}
+		string[] parts = (arg ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+		string echoed = parts.Length == 0 ? "" : parts[parts.Length - 1];
+		return echoed.Length == 0 || echoed == _mania.Session.Request;
+	}
+
 	/// <summary>The mod sends its next-frame intent through ncm_cmd_*; keep is a deadline
 	/// refresh, not a phase change, and leave tears the session down. Never publish a second
 	/// copy of the run state: ManiaCatalog.Session is the only writer.</summary>
@@ -3750,14 +3765,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		case "replay":
 			{
 				string[] parts = arg.Split(' ');
-				if (parts.Length == 2 && _mania.IsDone() && parts[0] == _mania.Session.Request
-					&& _mania.Replay(parts[1]))
+				// Replay echoes the active request first and carries the replay's fresh request
+				// last; guard on the echoed one, not on the trailing token other commands use.
+				if (parts.Length == 2 && !string.IsNullOrEmpty(parts[0]) && ManiaRequestMatches(parts[0])
+					&& _mania.IsDone() && _mania.Replay(parts[1]))
 				{
 					_mania.Notice = "重玩准备中";
 				}
 			}
 			break;
 		case "ready":
+			if (!ManiaRequestMatches(arg)) break;
 			if (_mania.Session.Phase == "ready")
 			{
 				// Save the queue slot before the chart audio below replaces it; without this the
@@ -3800,9 +3818,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			break;
 		case "keep":
+			if (!ManiaRequestMatches(arg)) break;
 			_mania.Touch(Now() + 5.0);
 			break;
 		case "leave":
+			if (!ManiaRequestMatches(arg)) break;
 			EndManiaRun(true);
 			_mania.Notice = "已离开谱面";
 			break;
