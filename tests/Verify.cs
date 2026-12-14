@@ -21657,13 +21657,14 @@ namespace Hd2Qd.HD2Music.Verify
                     Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
                 engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
                 engineType.GetField("_lyricsEnabled", f).SetValue(engine, true);
+                engineType.GetField("_state", f).SetValue(engine, "playing");
                 Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
                 object track = Activator.CreateInstance(trackType);
                 trackType.GetField("Id").SetValue(track, "song-1");
                 ((System.Collections.IList)engineType.GetField("_queueTracks", f).GetValue(engine)).Add(track);
                 engineType.GetField("_index", f).SetValue(engine, 0);
                 string lrc = Path.Combine(root, "song.lrc");
-                File.WriteAllText(lrc, "[00:00.00]第一句\n[00:12.34]second line\n", Encoding.UTF8);
+                File.WriteAllText(lrc, "[00:00.00]第一句\n[00:12.345]second line\n", Encoding.UTF8);
 
                 loadLyrics.Invoke(engine, new object[] { "song-1", lrc });
                 string previewFile = Path.Combine(root, "ncm_lyric_preview.txt");
@@ -21688,6 +21689,14 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     Fail("lyric preview: ncm_state.txt does not advertise preview_rev=" + revision);
                     return;
+                }
+                if (!state.Contains("lyric_until=12.345\n"))
+                {
+                    Fail("lyric until: ncm_state.txt must publish the next line time as lyric_until (first line ends at 12.345):\n" + state);
+                }
+                else
+                {
+                    Pass("lyric until: lyric_until follows the active line");
                 }
             }
             finally

@@ -8910,6 +8910,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			// page shows it, and anything but "verified" reads as "not ready"
 			"deployment=" + ((Player.GameWatch.Beat || (_dataHub != null && _dataHub.Handshaked)) ? "verified" : "waiting"),
 			"lyric_at=" + ((index >= 0 && index < list7.Count) ? list7[index].At.ToString("0.000", CultureInfo.InvariantCulture) : ""),
+			"lyric_until=" + ((index >= 0 && index < list7.Count)
+				? ((index + 1 < list7.Count && list7[index + 1].At > list7[index].At)
+					? list7[index + 1].At : (num2 > list7[index].At ? num2 : list7[index].At + 1.0))
+					.ToString("0.000", CultureInfo.InvariantCulture)
+				: ""),
 			"lyric_total=" + list7.Count.ToString(CultureInfo.InvariantCulture),
 			"diagnostic_recovery=" + Util.Clean(recovery),
 			"diagnostic_audio=" + Util.Clean(_playbackError),
