@@ -449,6 +449,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Mania teardown park check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckQueueCoverRestoredAfterMania(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Queue cover restore check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckManiaPcUi(asm); }
             catch (Exception e)
             {
@@ -8189,6 +8195,130 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
             Pass("mania teardown parks state and shows a bilingual paused notice when the queue cannot be restored");
+        }
+
+        /// <summary>Task 2: ManiaCatalog.Prepare overwrites the queue's ncm_cover_texture.dat and
+        /// ncm_mini_cover.dat with chart art, while Engine keeps the queue's cover keys cached.
+        /// Once OverrideManiaStateRows stops publishing the chart keys, ncm_state.txt reports the
+        /// queue key again but the files still carry chart art and UpdateCovers skips them (the
+        /// cached key did not change). EndManiaRun must drop the chart keys and invalidate the
+        /// cached cover state so the queue cover is written back into the active root.</summary>
+        static void CheckQueueCoverRestoredAfterMania(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo end = engineType.GetMethod("EndManiaRun", nf);
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", nf);
+            MethodInfo restore = engineType.GetMethod("RestoreQueueCovers", nf);
+            MethodInfo localArtKey = engineType.GetMethod("LocalArtKey", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo artCacheField = engineType.GetField("_artCache", nf);
+            MethodInfo artCacheSet = artCacheField == null ? null : artCacheField.FieldType.GetMethod("Set", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo textureKeyField = engineType.GetField("_coverTextureKey", nf);
+            FieldInfo miniKeyField = engineType.GetField("_miniKey", nf);
+            if (end == null || updateCovers == null || restore == null || localArtKey == null || artCacheSet == null
+                || textureKeyField == null || miniKeyField == null || sessionType == null || trackType == null || coverArtType == null)
+            {
+                Fail("queue cover restore: EndManiaRun/RestoreQueueCovers/UpdateCovers or cover seams are missing");
+                return;
+            }
+            Func<string, string> header = path =>
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                return bytes.Length < 64 ? "" : Encoding.ASCII.GetString(bytes, 0, 64);
+            };
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-cover-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object player = null;
+            try
+            {
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                player = NewStreamPlayer(asm, root);
+                engineType.GetField("Player").SetValue(engine, player);
+                object mania = engineType.GetField("_mania", nf).GetValue(engine);
+                mania.GetType().GetMethod("SetRunRoot").Invoke(mania, new object[] { root });
+                object session = mania.GetType().GetField("Session").GetValue(mania);
+
+                string queueTexture = new string('a', 64);
+                string queueMini = new string('b', 64);
+                string chartTexture = new string('c', 64);
+                string chartMini = new string('d', 64);
+                string texturePath = Path.Combine(root, "ncm_cover_texture.dat");
+                string miniPath = Path.Combine(root, "ncm_mini_cover.dat");
+
+                // A local queue track with a seeded decoded cover: UpdateCovers writes its texture
+                // synchronously and stamps the queue keys into the engine cache.
+                byte[] png = Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+                object track = CreateRow(trackType, "Id", "queue-cover", "Title", "队列歌曲", "Artist", "队列歌手",
+                    "CoverBytes", png, "Duration", 180.0);
+                object art = Activator.CreateInstance(coverArtType);
+                coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(queueTexture + new string('0', 32)));
+                coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(queueMini + new string('0', 32)));
+                coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
+                artCacheSet.Invoke(artCacheField.GetValue(engine), new object[]
+                {
+                    localArtKey.Invoke(null, new object[] { track, png, 160, false }), art, false
+                });
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine)).Add(track);
+                engineType.GetField("_index", nf).SetValue(engine, 0);
+                updateCovers.Invoke(engine, null);
+                if (!Same((string)textureKeyField.GetValue(engine), queueTexture)
+                    || header(texturePath) != queueTexture || header(miniPath) != queueMini)
+                {
+                    Fail("queue cover restore: the queue cover fixture was not published before the chart");
+                    return;
+                }
+
+                // Prepare() writes chart art to the same files and publishes its keys for the
+                // now-playing override; the queue keys cached above stay untouched.
+                sessionType.GetField("Phase").SetValue(session, "playing");
+                sessionType.GetField("Title").SetValue(session, "谱面歌曲");
+                sessionType.GetField("CoverKey").SetValue(session, chartTexture);
+                sessionType.GetField("MiniKey").SetValue(session, chartMini);
+                File.WriteAllBytes(texturePath, Encoding.ASCII.GetBytes(chartTexture + new string('0', 32)));
+                File.WriteAllBytes(miniPath, Encoding.ASCII.GetBytes(chartMini + new string('0', 32)));
+                if (header(texturePath) != chartTexture || header(miniPath) != chartMini)
+                {
+                    Fail("queue cover restore: the chart cover fixture was not written");
+                    return;
+                }
+
+                end.Invoke(engine, new object[] { true });
+                updateCovers.Invoke(engine, null);
+
+                if (!Same((string)sessionType.GetField("CoverKey").GetValue(session), "")
+                    || !Same((string)sessionType.GetField("MiniKey").GetValue(session), ""))
+                {
+                    Fail("queue cover restore: chart cover keys survived teardown");
+                    return;
+                }
+                if (!Same((string)textureKeyField.GetValue(engine), queueTexture)
+                    || !Same((string)miniKeyField.GetValue(engine), queueMini))
+                {
+                    Fail("queue cover restore: cached keys did not return to the queue: texture=" + textureKeyField.GetValue(engine)
+                        + " mini=" + miniKeyField.GetValue(engine));
+                    return;
+                }
+                if (header(texturePath) != queueTexture || header(miniPath) != queueMini)
+                {
+                    Fail("queue cover restore: cover files still carry chart art: texture=" + header(texturePath)
+                        + " mini=" + header(miniPath));
+                    return;
+                }
+            }
+            finally
+            {
+                if (player != null)
+                {
+                    try { player.GetType().GetMethod("Stop").Invoke(player, null); } catch { }
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania teardown restores the queue cover files and keys instead of leaving chart art");
         }
 
         /// <summary>Task 1 PC window: the catalog already offers search/more/download/art, but the

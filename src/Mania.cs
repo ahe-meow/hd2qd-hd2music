@@ -950,6 +950,9 @@ public sealed class ManiaCatalog
 			Notice = "谱面或音频无法读取";
 			return false;
 		}
+		// A new run must not inherit the previous chart's art: a chart without a background
+		// leaves these empty until a later decode, and a stale key would be published as its art.
+		ClearNowPlayingArt();
 		try
 		{
 			using (ZipArchive archive = ZipFile.OpenRead(entry.File))
@@ -1074,6 +1077,14 @@ public sealed class ManiaCatalog
 		}
 	}
 
+	/// <summary>Drop the chart's now-playing cover keys. Engine calls this when a run ends so a
+	/// stale chart key can never be published as the queue's cover; Leave uses the same seam.</summary>
+	public void ClearNowPlayingArt()
+	{
+		Session.CoverKey = "";
+		Session.MiniKey = "";
+	}
+
 	public void SetPlaying(int position)
 	{
 		Session.Phase = "playing";
@@ -1142,8 +1153,7 @@ public sealed class ManiaCatalog
 		Session.Media = "";
 		Session.Title = "";
 		Session.Artist = "";
-		Session.CoverKey = "";
-		Session.MiniKey = "";
+		ClearNowPlayingArt();
 		Session.CoverUrl = "";
 		Session.Token = null;
 		Session.Position = -3001;

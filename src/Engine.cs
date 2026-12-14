@@ -3522,6 +3522,29 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Prepare() overwrites ncm_cover_texture.dat / ncm_mini_cover.dat with chart art while
+	/// the engine keeps the queue's cover keys cached. Dropping the chart keys and the cached root
+	/// guard makes UpdateCovers rewrite both files from _queueTracks[_index] into the active root.
+	/// Chart art lives only on ManiaSession as a transient state-row override, never in the cache.</summary>
+	private void RestoreQueueCovers()
+	{
+		if (_mania == null)
+		{
+			return;
+		}
+		_mania.ClearNowPlayingArt();
+		lock (_lock)
+		{
+			// UpdateCovers trusts these keys and _coverRoot to decide the files are current. The
+			// chart replaced the files behind their back, so force one rewrite for the queue.
+			_coverRoot = "";
+			_coverTextureKey = "";
+			_coverPreviewKey = "";
+			_miniKey = "";
+		}
+		UpdateCovers();
+	}
+
 	/// <summary>The single teardown for a chart run: stop the chart audio that owns StreamPlayer,
 	/// clear the run frame, then resume the saved queue slot. Done/error stay visible to the mod
 	/// until it sends leave; the keep deadline covers a mod that never sends it at all.</summary>
@@ -3546,6 +3569,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		catch
 		{
 		}
+		// Put the queue's cover back before clearing the chart session: the chart keys are still
+		// on ManiaSession here, and the rewrite must use the queue track that _index points at.
+		RestoreQueueCovers();
 		_mania.Leave();
 		bool restored = false;
 		if (restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null
@@ -8283,6 +8309,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		SetStateRow(rows, "artist", Util.Clean(session.Artist));
 		SetStateRow(rows, "playlist", "Mania 谱面");
 		SetStateRow(rows, "duration", (session.End / 1000.0).ToString("0.###", CultureInfo.InvariantCulture));
+		// These are transient now-playing rows for the chart's lifetime only. Never stamp the
+		// chart keys into _coverTextureKey/_miniKey: those describe the queue's cover files, and
+		// RestoreQueueCovers must be able to rewrite them when the run ends.
 		if (!string.IsNullOrEmpty(session.CoverKey))
 		{
 			SetStateRow(rows, "cover_key", session.CoverKey);
