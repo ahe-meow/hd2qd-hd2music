@@ -256,6 +256,7 @@ namespace Hd2Qd.HD2Music
         TextBlock _lyricOffsetText;
         TextBlock _diagnosticsText;
         CheckBox _translationTick;
+        CheckBox _onlineLyricTick;
         TextBlock _sheetAccount;
         TextBlock _sheetLock;
 
@@ -3400,6 +3401,25 @@ namespace Hd2Qd.HD2Music
             };
             _translationTick.Click += delegate { _engine.SetTranslation(_translationTick.IsChecked == true); };
             body.Children.Add(SettingRow("译文", _translationTick));
+
+            // Opt-in online lyric matching for the plugin's own playback. SMTC follow stays
+            // read-only and never sends metadata. Raw literals are bilingual keys, not pre-translated text.
+            _onlineLyricTick = new CheckBox
+            {
+                Content = "开启联网补词（QQ 音乐 / LRCLIB）",
+                Style = Theme.S("Tick"),
+                Foreground = Theme.Ink,
+                IsChecked = UiState.OnlineLyricMatch
+            };
+            _onlineLyricTick.Click += delegate { UiState.OnlineLyricMatch = _onlineLyricTick.IsChecked == true; };
+            body.Children.Add(SettingRow("联网补词", _onlineLyricTick));
+            body.Children.Add(new TextBlock
+            {
+                Text = "联网补词说明",
+                FontSize = 10.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(92.0, 0.0, 0.0, 6.0)
+            });
 
             _languageMode = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (string mode in new[] { I18n.Follow, I18n.Chinese, I18n.English })

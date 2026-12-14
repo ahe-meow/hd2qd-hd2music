@@ -137,6 +137,11 @@ public sealed class UiState
 
 	public bool LyricsEnabled = true;
 
+	/// <summary>Opt-in QQ/LRCLIB lyric matching for the plugin's own playback, off by default.
+	/// Static because NeteaseClient.LyricsFor has no snapshot reference; UiState remains the one
+	/// state source and PlayerView writes this field from its settings switch.</summary>
+	public static bool OnlineLyricMatch;
+
 	public int LyricOffsetMs;
 
 	public bool Automix = true;

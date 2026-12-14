@@ -688,6 +688,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckPlayTicket(asm);
             CheckLyricPreview(asm);
             CheckMusicStats(asm);
+            CheckOnlineLyricFallback(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
             return _failed == 0 ? 0 : 1;
@@ -20419,7 +20420,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string rel in new[] { "src/Engine.cs", "src/SmtcFollow.cs", "src/DataHub.Import.cs" })
             {
                 string text = File.ReadAllText(SourceOf(rel.Split('/')));
-                foreach (string forbidden in new[] { "qq.com", "lrclib.net", "ncm_mod_settings.txt", "HD2_TOGETHER_RELAY" })
+                foreach (string forbidden in new[] { "ncm_mod_settings.txt", "HD2_TOGETHER_RELAY" })
                 {
                     if (text.IndexOf(forbidden, StringComparison.OrdinalIgnoreCase) >= 0)
                     {
@@ -21496,6 +21497,200 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(stateRoot, true); } catch { }
             }
             Pass("music stats strings, local date/year counts, tie-break, 2000 cap and 1.5.3 state rows are pinned");
+        }
+
+        /// <summary>Task 5: opt-in QQ/LRCLIB lyric matching. The resolver is driven with an
+        /// injected send so QQ hit, QQ miss -&gt; LRCLIB hit and both miss are proven without a
+        /// network; source checks pin the opt-in gate, the default-off switch, bilingual labels
+        /// and the narrowed upstream-gap forbidden list.</summary>
+        static void CheckOnlineLyricFallback(Assembly asm)
+        {
+            const string rowKey = "联网补词";
+            const string switchKey = "开启联网补词（QQ 音乐 / LRCLIB）";
+            const string noteKey = "联网补词说明";
+
+            string resolverPath = SourceOf("src", "OnlineLyricFallback.cs");
+            if (!File.Exists(resolverPath))
+            {
+                Fail("online lyric: src/OnlineLyricFallback.cs is missing");
+                return;
+            }
+            string resolver = File.ReadAllText(resolverPath);
+            foreach (string marker in new[]
+            {
+                "https://u.y.qq.com/cgi-bin/musicu.fcg",
+                "https://y.qq.com/portal/player.html",
+                "g_tk=5381",
+                "format=json",
+                "music.search.SearchCgiService",
+                "DoSearchForQQMusicDesktop",
+                "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
+                "https://lrclib.net/api/get",
+                "syncedLyrics"
+            })
+            {
+                if (!resolver.Contains(marker))
+                {
+                    Fail("online lyric: resolver lacks pinned marker " + marker);
+                    return;
+                }
+            }
+            if (resolver.IndexOf("ncm_mod_settings.txt", StringComparison.OrdinalIgnoreCase) >= 0
+                || resolver.IndexOf("smtc_lookup.txt", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Fail("online lyric: the resolver must not write the mod or helper settings files");
+                return;
+            }
+
+            // LyricsFor must call Resolve behind the opt-in gate, after Netease rows are empty.
+            string client = File.ReadAllText(SourceOf("src", "NeteaseClient.cs"));
+            int forAt = client.IndexOf("public List<LyricLine> LyricsFor(string song)", StringComparison.Ordinal);
+            if (forAt < 0)
+            {
+                Fail("online lyric: NeteaseClient.LyricsFor is missing");
+                return;
+            }
+            int detailAt = client.IndexOf("SongDetailPayload(IEnumerable<string> ids)", forAt, StringComparison.Ordinal);
+            string forBody = client.Substring(forAt, (detailAt < 0 ? client.Length : detailAt) - forAt);
+            int gateAt = forBody.IndexOf("if (UiState.OnlineLyricMatch", StringComparison.Ordinal);
+            int resolveAt = forBody.IndexOf(".Resolve(", StringComparison.Ordinal);
+            if (gateAt < 0 || resolveAt < gateAt || !forBody.Contains("Count == 0") || !forBody.Contains("TrackNames("))
+            {
+                Fail("online lyric: LyricsFor must call Resolve only behind OnlineLyricMatch && empty rows, using TrackNames/SongDetailPayload metadata");
+                return;
+            }
+
+            Type uiType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            FieldInfo flag = uiType?.GetField("OnlineLyricMatch", BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance);
+            if (flag == null || flag.FieldType != typeof(bool))
+            {
+                Fail("online lyric: UiState.OnlineLyricMatch (bool) is missing");
+                return;
+            }
+            if ((bool)flag.GetValue(flag.IsStatic ? null : Activator.CreateInstance(uiType)))
+            {
+                Fail("online lyric: OnlineLyricMatch must default to false");
+                return;
+            }
+            string view = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            if (!view.Contains("Content = \"" + switchKey + "\"") || !view.Contains("UiState.OnlineLyricMatch ="))
+            {
+                Fail("online lyric: the settings sheet has no switch bound to UiState.OnlineLyricMatch");
+                return;
+            }
+            foreach (string key in new[] { rowKey, switchKey, noteKey })
+            {
+                if (!WordsHas(key))
+                {
+                    Fail("online lyric: bilingual key is missing: " + key);
+                    return;
+                }
+            }
+
+            // The final gate keeps the helper-settings and relay guards but no longer forbids
+            // the two lyric domains: the plugin now calls them behind the visible switch.
+            string verify = File.ReadAllText(SourceOf("tests", "Verify.cs"));
+            int gateStart = verify.IndexOf("static void CheckUpstreamGapFinalGate", StringComparison.Ordinal);
+            int gateStop = gateStart < 0 ? -1 : verify.IndexOf("static void CheckManiaCouplingFinalGate", gateStart, StringComparison.Ordinal);
+            if (gateStart < 0 || gateStop < 0)
+            {
+                Fail("online lyric: cannot locate the upstream gap final gate");
+                return;
+            }
+            string gate = verify.Substring(gateStart, gateStop - gateStart);
+            if (gate.IndexOf("qq.com", StringComparison.OrdinalIgnoreCase) >= 0
+                || gate.IndexOf("lrclib.net", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Fail("online lyric: the upstream gap final gate still forbids the lyric domains");
+                return;
+            }
+            foreach (string kept in new[] { "ncm_mod_settings.txt", "HD2_TOGETHER_RELAY" })
+            {
+                if (!gate.Contains(kept))
+                {
+                    Fail("online lyric: the upstream gap final gate lost its " + kept + " guard");
+                    return;
+                }
+            }
+
+            Type lyricType = asm.GetType("Hd2Qd.HD2Music.OnlineLyricFallback");
+            MethodInfo resolve = lyricType?.GetMethod("Resolve", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (resolve == null)
+            {
+                Fail("online lyric: OnlineLyricFallback.Resolve(title, artist, album, durationSec, send) is missing");
+                return;
+            }
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            Func<object, string> textOf = row => (string)lineType.GetField("Text").GetValue(row);
+            Func<object, string> transOf = row => (string)lineType.GetField("Translation").GetValue(row);
+
+            // QQ hit: search envelope and lyric request must carry the pinned fields, and LRCLIB
+            // must never be consulted.
+            var qqSeen = new List<string>();
+            Func<string, string> qqHit = url =>
+            {
+                qqSeen.Add(url);
+                string decoded = Uri.UnescapeDataString(url);
+                if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                {
+                    if (!decoded.Contains("g_tk=5381") || !decoded.Contains("format=json")
+                        || !decoded.Contains("music.search.SearchCgiService") || !decoded.Contains("DoSearchForQQMusicDesktop"))
+                        throw new InvalidOperationException("QQ search lost a pinned field: " + decoded);
+                    return "{\"req\":{\"data\":{\"body\":{\"songlist\":[{\"songmid\":\"MOCKMID\"}]}}}}";
+                }
+                if (decoded.Contains("c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"))
+                {
+                    if (!decoded.Contains("songmid=MOCKMID")) throw new InvalidOperationException("QQ lyric lost songmid: " + decoded);
+                    return "{\"lyric\":\"[00:01.00]QQ line\\n[00:02.00]QQ second\",\"translyric\":\"[00:01.00]QQ translation\"}";
+                }
+                throw new InvalidOperationException("QQ hit must not call LRCLIB: " + url);
+            };
+            object qqRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, qqHit });
+            var qqList = new List<object>();
+            foreach (object row in (System.Collections.IEnumerable)qqRows) qqList.Add(row);
+            if (qqList.Count != 2 || textOf(qqList[0]) != "QQ line" || transOf(qqList[0]) != "QQ translation" || qqSeen.Count != 2)
+            {
+                Fail("online lyric: QQ hit fixture returned " + qqList.Count + " rows over " + qqSeen.Count + " requests");
+                return;
+            }
+
+            // QQ miss -> LRCLIB hit: metadata must reach api/get and syncedLyrics must build rows.
+            var fbSeen = new List<string>();
+            Func<string, string> fallbackHit = url =>
+            {
+                fbSeen.Add(url);
+                string decoded = Uri.UnescapeDataString(url);
+                if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                    return "{\"req\":{\"data\":{\"body\":{\"songlist\":[]}}}}";
+                if (decoded.Contains("c.y.qq.com")) throw new InvalidOperationException("QQ miss must not request a lyric");
+                if (decoded.Contains("lrclib.net/api/get"))
+                {
+                    if (!decoded.Contains("track_name=Title") || !decoded.Contains("artist_name=Artist") || !decoded.Contains("duration=123"))
+                        throw new InvalidOperationException("LRCLIB lost metadata: " + decoded);
+                    return "{\"syncedLyrics\":\"[00:03.00]LRCLIB line\"}";
+                }
+                throw new InvalidOperationException("unexpected request: " + url);
+            };
+            object fbRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, fallbackHit });
+            var fbList = new List<object>();
+            foreach (object row in (System.Collections.IEnumerable)fbRows) fbList.Add(row);
+            if (fbList.Count != 1 || textOf(fbList[0]) != "LRCLIB line" || fbSeen.Count != 2)
+            {
+                Fail("online lyric: QQ-miss/LRCLIB-hit fixture returned " + fbList.Count + " rows over " + fbSeen.Count + " requests");
+                return;
+            }
+
+            // Both miss, and a throwing transport, must yield an empty list rather than an exception.
+            Func<string, string> miss = url => "{}";
+            Func<string, string> broken = url => { throw new InvalidOperationException("offline"); };
+            object missRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, miss });
+            object brokenRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, broken });
+            if (((System.Collections.ICollection)missRows).Count != 0 || ((System.Collections.ICollection)brokenRows).Count != 0)
+            {
+                Fail("online lyric: a miss or a failed request must produce an empty lyric list");
+                return;
+            }
+            Pass("online lyric: opt-in gate, default-off switch, bilingual key, narrowed guard and three Resolve fixtures pass");
         }
 
         static bool Same(string left, string right) =>

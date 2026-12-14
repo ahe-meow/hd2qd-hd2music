@@ -49,6 +49,7 @@
     <Compile Include="ModPresence.cs" />
     <Compile Include="MusicStats.cs" />
     <Compile Include="NeteaseClient.cs" />
+    <Compile Include="OnlineLyricFallback.cs" />
     <Compile Include="OSError.cs" />
     <Compile Include="PcmSource.cs" />
     <Compile Include="PlaybackStatus.cs" />
