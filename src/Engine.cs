@@ -3270,6 +3270,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				rows.Add("track=" + (_trackFirst + i).ToString(CultureInfo.InvariantCulture) + "\t" + Util.Clean(track.Title) + "\t" + Util.Clean(track.Artist) + "\t" + Util.Clean(track.Album));
 			}
 		}
+		OverrideManiaBrowserRows(rows);
 		return rows;
 	}
 
@@ -3480,18 +3481,32 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// so injected transports run inline while the real ones go to the command worker.</summary>
 	void ManiaWork(Action action)
 	{
+		// ManiaCommand bumps at dispatch so the mod sees a pending change. The F7 browser
+		// snapshot is cached by ui_rev, so the worker must bump again once its rows are
+		// actually written; one bump up front leaves the finished list/cover invisible.
+		Action finished = delegate
+		{
+			try
+			{
+				action();
+			}
+			finally
+			{
+				NotebookBump();
+			}
+		};
 		if (ManiaPost != null)
 		{
-			ManiaPost(action);
+			ManiaPost(finished);
 			return;
 		}
 		if (ManiaCatalog.FetchPage != null && ManiaCatalog.FetchOsz != null)
 		{
-			action();
+			finished();
 		}
 		else
 		{
-			Post(action);
+			Post(finished);
 		}
 	}
 
@@ -8297,14 +8312,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		rows.Add(prefix + value);
 	}
 
-	void OverrideManiaStateRows(List<string> rows)
+	ManiaSession ActiveManiaSession()
 	{
-		ManiaSession session = _mania != null && (_mania.Session.Phase == "playing" || _mania.Session.Phase == "ready")
+		return _mania != null && (_mania.Session.Phase == "playing" || _mania.Session.Phase == "ready")
 			? _mania.Session : null;
-		if (session == null)
-		{
-			return;
-		}
+	}
+
+	/// <summary>The chart's now-playing identity is what both published files must agree on: the
+	/// mod reads ncm_state.txt for the card and ncm_browser.txt while F7 is open.</summary>
+	void OverrideManiaNowPlayingRows(List<string> rows, ManiaSession session)
+	{
 		SetStateRow(rows, "title", Util.Clean(session.Title));
 		SetStateRow(rows, "artist", Util.Clean(session.Artist));
 		SetStateRow(rows, "playlist", "Mania 谱面");
@@ -8321,6 +8338,29 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			SetStateRow(rows, "mini_texture_key", session.MiniKey);
 		}
+	}
+
+	/// <summary>F7 reads ncm_browser.txt instead of ncm_state.txt, so the chart's title, artist
+	/// and cover have to be stamped there as well or the F7 card keeps showing the queue song.
+	/// Queue rows are left alone: the mod pages its own queue_hit/track list from that file.</summary>
+	private void OverrideManiaBrowserRows(List<string> rows)
+	{
+		ManiaSession session = ActiveManiaSession();
+		if (session == null)
+		{
+			return;
+		}
+		OverrideManiaNowPlayingRows(rows, session);
+	}
+
+	void OverrideManiaStateRows(List<string> rows)
+	{
+		ManiaSession session = ActiveManiaSession();
+		if (session == null)
+		{
+			return;
+		}
+		OverrideManiaNowPlayingRows(rows, session);
 		rows.RemoveAll(line =>
 			line.StartsWith("lyric=", StringComparison.Ordinal)
 			|| line.StartsWith("lyric_pos=", StringComparison.Ordinal)

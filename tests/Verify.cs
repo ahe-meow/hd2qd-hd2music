@@ -287,6 +287,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckManiaRunRootFollowsModRoot(asm);
             CheckCoverRootSwitch(asm);
             CheckManiaNowPlayingOverride(asm);
+            try { CheckManiaBrowserOverrideAndUiRev(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("mania browser override check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckLyricProtocol(asm);
             CheckLyricScroll(asm);
             CheckTogetherUi(asm);
@@ -15965,6 +15971,113 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
             Pass("mania now-playing overrides title, artist, cover and clears queue lyrics");
+        }
+
+        /// <summary>While F7 is open the mod reads ncm_browser.txt and only reloads it when
+        /// ui_rev changes. A chart run must publish its now-playing rows there too, and every
+        /// async mania worker must advance ui_rev once its rows are actually written.</summary>
+        static void CheckManiaBrowserOverrideAndUiRev(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            MethodInfo maniaCommand = engineType.GetMethod("ManiaCommand", f);
+            MethodInfo overrideBrowser = engineType.GetMethod("OverrideManiaBrowserRows", f);
+            PropertyInfo uiRev = engineType.GetProperty("UiRev", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            FieldInfo post = engineType.GetField("ManiaPost", sf);
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            if (trackType == null || sessionType == null || catalogType == null || publishBrowser == null
+                || maniaCommand == null || overrideBrowser == null || uiRev == null || post == null || browserAt == null
+                || sessionType.GetField("Title") == null || sessionType.GetField("CoverKey") == null)
+            {
+                Fail("mania browser override: engine seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-browser-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                ((System.Collections.IList)engineType.GetField("_queueTracks", f).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "111", "Title", "队列歌曲", "Artist", "队列歌手"));
+                engineType.GetField("_index", f).SetValue(engine, 0);
+                object catalog = Activator.CreateInstance(catalogType, root);
+                object session = catalogType.GetField("Session").GetValue(catalog);
+                sessionType.GetField("Phase").SetValue(session, "playing");
+                sessionType.GetField("Title").SetValue(session, "Bad Apple!!");
+                sessionType.GetField("Artist").SetValue(session, "nomico");
+                sessionType.GetField("End").SetValue(session, 219000);
+                string coverKey = new string('a', 64);
+                sessionType.GetField("CoverKey").SetValue(session, coverKey);
+                engineType.GetField("_mania", f).SetValue(engine, catalog);
+
+                browserAt.SetValue(engine, DateTime.MinValue);   // PublishBrowser debounces 250 ms
+                publishBrowser.Invoke(engine, null);
+                string path = Path.Combine(root, "ncm_browser.txt");
+                if (!File.Exists(path))
+                {
+                    Fail("mania browser override: PublishBrowser did not write ncm_browser.txt");
+                    return;
+                }
+                string body = File.ReadAllText(path);
+                if (!body.Contains("title=Bad Apple!!") || !body.Contains("artist=nomico")
+                    || !body.Contains("cover_key=" + coverKey) || body.Contains("title=队列歌曲"))
+                {
+                    Fail("mania browser override: ncm_browser.txt still reports the queue track:\n" + body);
+                    return;
+                }
+
+                // The command bumps once at dispatch; the async worker has to bump again once
+                // its rows are written, or the game keeps its cached snapshot for the whole run.
+                var posted = new List<Action>();
+                Action<Action> previous = (Action<Action>)post.GetValue(null);
+                post.SetValue(null, (Action<Action>)(a => posted.Add(a)));
+                try
+                {
+                    string before = (string)uiRev.GetValue(engine);
+                    maniaCommand.Invoke(engine, new object[] { "scan" });
+                    string dispatched = (string)uiRev.GetValue(engine);
+                    if (dispatched == before)
+                    {
+                        Fail("mania browser override: dispatch did not bump ui_rev");
+                        return;
+                    }
+                    if (posted.Count != 1)
+                    {
+                        Fail("mania browser override: scan was not posted to the async seam, posted=" + posted.Count);
+                        return;
+                    }
+                    posted[0].Invoke();   // simulate the worker finishing off the state loop
+                    string finished = (string)uiRev.GetValue(engine);
+                    if (finished == dispatched)
+                    {
+                        Fail("mania browser override: ui_rev did not advance after async work completed");
+                        return;
+                    }
+                    browserAt.SetValue(engine, DateTime.MinValue);
+                    publishBrowser.Invoke(engine, null);
+                    string refreshed = File.ReadAllText(path);
+                    if (!refreshed.StartsWith("ui_rev=" + finished, StringComparison.Ordinal))
+                    {
+                        Fail("mania browser override: refreshed snapshot did not carry the new ui_rev:\n" + refreshed);
+                        return;
+                    }
+                }
+                finally
+                {
+                    post.SetValue(null, previous);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("mania chart metadata publishes to ncm_browser.txt and async workers bump ui_rev");
         }
 
         static void CheckCoverRootSwitch(Assembly asm)
