@@ -4382,12 +4382,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					Player.GameWatch.Modern = _dataHub.Handshaked;
 					// A new game session (new pid, or a fresh handshake for the current pid)
 					// must not advertise the previous session's play ticket acknowledgement.
-					string ackSession = CurrentAckSession();
-					if (!string.Equals(ackSession, _playAckSession, StringComparison.Ordinal))
-					{
-						_playAckSession = ackSession;
-						_playAck = null;
-					}
+					SyncPlayAckSession();
 				}
 				if (DateTime.UtcNow >= _nextTrace)
 				{
@@ -6852,6 +6847,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void Play(int index)
 	{
+		// A fresh play request must invalidate an in-flight opt-in lyric chain on the caller's
+		// thread, now — the worker may be busy with up to six sequential 8 s HTTP calls and the
+		// queue behind it would otherwise keep painting stale rows onto the new song.
+		Interlocked.Increment(ref _lyricRequestSerial);
 		if (_lockedOut)
 		{
 			lock (_lock)
@@ -6967,7 +6966,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			if (playImmediately)
 			{
-				StartPlayAt(first, 0.0, keepResumeAttempts);
+				// The retry flag belongs to the failed FM row that triggered this refill; a fresh
+				// row from PersonalizedTracks is a real new play and must be counted.
+				StartPlayAt(first, 0.0);
 			}
 		}
 		finally
@@ -7589,6 +7590,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void Next()
 	{
+		// See Play(): cancel any opt-in lyric lookup before the worker queues this track.
+		Interlocked.Increment(ref _lyricRequestSerial);
 		if (_lockedOut)
 		{
 			SendCommand("next");
@@ -7603,6 +7606,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void Previous()
 	{
+		// See Play(): cancel any opt-in lyric lookup before the worker queues this track.
+		Interlocked.Increment(ref _lyricRequestSerial);
 		if (_lockedOut)
 		{
 			SendCommand("prev");
@@ -9496,6 +9501,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			+ "|" + ((_dataHub != null && _dataHub.Handshaked) ? "1" : "0");
 	}
 
+	/// <summary>Heartbeat housekeeping: drop a play-ticket acknowledgement when the session it
+	/// was earned in is gone (new pid, or a fresh/lost handshake for the current pid). Kept as
+	/// its own method so the persist-vs-clear decision can be driven without the loop thread.</summary>
+	void SyncPlayAckSession()
+	{
+		string ackSession = CurrentAckSession();
+		if (!string.Equals(ackSession, _playAckSession, StringComparison.Ordinal))
+		{
+			_playAckSession = ackSession;
+			_playAck = null;
+		}
+	}
+
 	/// <summary>Called by the command reader only after a ticketed line has been dispatched. The mod
 	/// replaces the ticket on every new play request, so only the latest acknowledgement is kept.</summary>
 	internal void AcknowledgePlayTicket()
@@ -9877,6 +9895,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					if (num3 > 0 && int.TryParse(value.Substring(num3 + 1), NumberStyles.Integer,
 						CultureInfo.InvariantCulture, out var number) && number >= 1 && number <= _queueTracks.Count)
 					{
+						// The mod's ticketed play request is a fresh play like Play/Next: cut any
+						// in-flight opt-in lyric chain before this row is queued on the worker.
+						Interlocked.Increment(ref _lyricRequestSerial);
 						Post(delegate
 						{
 							StartPlayAt(number - 1, 0.0);

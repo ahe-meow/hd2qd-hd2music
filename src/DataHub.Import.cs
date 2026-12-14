@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -465,24 +464,23 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				{
 					// No Python helper: the 1.5.x release ships a Rust exe with the manifest embedded.
 					// A ZIP can hold several exes (launcher, installer, the actual helper), so take the
-					// first one that really parses as a manifest, preferring those carrying
-					// unlock_digest. Picking the first .exe by name stranded valid releases.
-					var exeCandidates = new List<byte[]>();
-					foreach (ZipArchiveEntry exe in entries.FindAll(entry =>
-						Normalize(entry.FullName).EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
-					{
-						try
-						{
-							exeCandidates.Add(ReadAll(exe.Open(), (int)MaxEntryBytes));
-						}
-						catch
-						{
-						}
-					}
+					// first that really parses as a manifest, preferring those carrying unlock_digest
+					// — picking the first .exe by name stranded valid releases. Read one entry at a
+					// time instead of buffering every exe: each can be 64 MB, so a ZIP full of exes
+					// used to allocate gigabytes before the first parse was even attempted.
+					List<ZipArchiveEntry> exeEntries = entries.FindAll(entry =>
+						Normalize(entry.FullName).EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
 					RustManifest manifest = null;
-					foreach (byte[] bytes in exeCandidates.OrderByDescending(
-						b => IndexAscii(b, "unlock_digest") >= 0 ? 1 : 0))
+					// Pass 1: exes carrying unlock_digest, in ZIP order.
+					foreach (ZipArchiveEntry exe in exeEntries)
 					{
+						byte[] bytes = null;
+						try { bytes = ReadAll(exe.Open(), (int)MaxEntryBytes); }
+						catch { }
+						if (bytes == null || IndexAscii(bytes, "unlock_digest") < 0)
+						{
+							continue;
+						}
 						try
 						{
 							manifest = ParseRustManifest(bytes);
@@ -490,7 +488,30 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 						}
 						catch
 						{
-							// keep looking: a later exe may be the real Rust manifest
+							// keep looking: a later digest exe may be the real Rust manifest
+						}
+					}
+					// Pass 2: every exe in ZIP order, when no digest-carrying exe parsed.
+					if (manifest == null)
+					{
+						foreach (ZipArchiveEntry exe in exeEntries)
+						{
+							byte[] bytes = null;
+							try { bytes = ReadAll(exe.Open(), (int)MaxEntryBytes); }
+							catch { }
+							if (bytes == null)
+							{
+								continue;
+							}
+							try
+							{
+								manifest = ParseRustManifest(bytes);
+								break;
+							}
+							catch
+							{
+								// keep looking: a later exe may be the real Rust manifest
+							}
 						}
 					}
 					if (manifest == null)

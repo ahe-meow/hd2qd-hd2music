@@ -716,6 +716,9 @@ namespace Hd2Qd.HD2Music.Verify
             CheckSupersededLyricWorkStops(asm);
             CheckOnlineLyricMatchPersists(asm);
             CheckAuditStateGuards(asm);
+            CheckPlayCancelsLyricLookup(asm);
+            CheckFmRefillRecordsNewSong(asm);
+            CheckPlayAckSessionPersist(asm);
             CheckReleaseWorkflowGate(asm);
 
             Console.WriteLine(_failed == 0 ? "OK: all checks passed" : _failed + " check(s) failed");
@@ -764,6 +767,9 @@ namespace Hd2Qd.HD2Music.Verify
             gate("lyric supersede", () => CheckSupersededLyricWorkStops(asm));
             gate("online lyric persists", () => CheckOnlineLyricMatchPersists(asm));
             gate("audit guards", () => CheckAuditStateGuards(asm));
+            gate("play cancels lyrics", () => CheckPlayCancelsLyricLookup(asm));
+            gate("fm refill stats", () => CheckFmRefillRecordsNewSong(asm));
+            gate("play ack session", () => CheckPlayAckSessionPersist(asm));
             gate("release gate", () => CheckReleaseWorkflowGate(asm));
             gate("unknown session", () => CheckUnknownSessionHandshake(asm));
             gate("stale request", () => CheckStaleRequestKeepsVersion(asm));
@@ -21718,12 +21724,15 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             string import = File.ReadAllText(SourceOf("src", "DataHub.Import.cs"));
+            string importBody = MethodBody(import, "void DoImport(string zipPath, CancellationToken token)");
             if (import.Contains("ResolveVersion(")
-                || !import.Contains("exeCandidates.OrderByDescending(")
+                || import.Contains("exeCandidates")
                 || !import.Contains("manifest = ParseRustManifest(bytes);")
-                || !import.Contains("\"unlock_digest\") >= 0 ? 1 : 0"))
+                || importBody == null
+                || !importBody.Contains("IndexAscii(bytes, \"unlock_digest\") < 0")
+                || Regex.Matches(importBody, "foreach \\(ZipArchiveEntry exe in exeEntries\\)").Count < 2)
             {
-                Fail("audit guards: the importer must try every .exe (preferring unlock_digest) and drop dead ResolveVersion");
+                Fail("audit guards: the importer must read one .exe at a time in two passes (preferring unlock_digest) and drop dead ResolveVersion");
                 return;
             }
             string stats = File.ReadAllText(SourceOf("src", "MusicStats.cs"));
@@ -21733,6 +21742,228 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("audit guards: volatile opt-in, locked preview revision, session ack and manifest scan are pinned");
+        }
+
+        /// <summary>A new play request must cut an in-flight opt-in lyric chain from the caller's
+        /// thread, not only when the single worker eventually reaches LoadLyrics. Pin the bump
+        /// before Post in all four entry paths, then drive each on a disposed engine (Post is a
+        /// no-op there, so the +1 can only be the synchronous bump).</summary>
+        static void CheckPlayCancelsLyricLookup(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            foreach (string signature in new[]
+            {
+                "public void Play(int index)", "public void Next()", "public void Previous()"
+            })
+            {
+                string body = MethodBody(engine, signature);
+                if (body == null)
+                {
+                    Fail("play cancels lyrics: " + signature + " body not found");
+                    return;
+                }
+                string code = WithoutComments(body);
+                int bump = code.IndexOf("Interlocked.Increment(ref _lyricRequestSerial)", StringComparison.Ordinal);
+                int post = code.IndexOf("Post(", StringComparison.Ordinal);
+                if (bump < 0 || post < 0 || bump > post)
+                {
+                    Fail("play cancels lyrics: " + signature + " must bump _lyricRequestSerial before Post");
+                    return;
+                }
+            }
+            string command = MethodBody(engine, "public void Command(string text, double now)");
+            if (command == null)
+            {
+                Fail("play cancels lyrics: Command body not found");
+                return;
+            }
+            int track = command.IndexOf("text2 == \"track_play\"", StringComparison.Ordinal);
+            int commandPost = command.IndexOf("Post(delegate", track, StringComparison.Ordinal);
+            int commandBump = command.IndexOf("Interlocked.Increment(ref _lyricRequestSerial)", track, StringComparison.Ordinal);
+            if (track < 0 || commandPost < 0 || commandBump < 0 || commandBump > commandPost)
+            {
+                Fail("play cancels lyrics: the ticketed track_play dispatch must bump before Post");
+                return;
+            }
+
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            FieldInfo serial = engineType.GetField("_lyricRequestSerial", nf);
+            MethodInfo play = engineType.GetMethod("Play", new[] { typeof(int) });
+            MethodInfo next = engineType.GetMethod("Next", Type.EmptyTypes);
+            MethodInfo previous = engineType.GetMethod("Previous", Type.EmptyTypes);
+            MethodInfo dispatch = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            if (serial == null || play == null || next == null || previous == null || dispatch == null)
+            {
+                Fail("play cancels lyrics: a play-entry seam is missing");
+                return;
+            }
+
+            object probe = engineOf(asm);
+            ((IDisposable)probe).Dispose(); // stops the worker so Post cannot race the assertion
+            try
+            {
+                // The F7 track_play dispatch addresses a queue row by number.
+                object row = Activator.CreateInstance(trackType);
+                ((System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(probe)).Add(row);
+
+                Func<string, Action, bool> bumped = (name, act) =>
+                {
+                    try
+                    {
+                        serial.SetValue(probe, 4321);
+                        act();
+                        int after = (int)serial.GetValue(probe);
+                        if (after != 4322)
+                        {
+                            Fail("play cancels lyrics: " + name + " did not bump the serial synchronously (got " + after + ")");
+                            return false;
+                        }
+                        return true;
+                    }
+                    catch (Exception e)
+                    {
+                        Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e;
+                        Fail("play cancels lyrics: " + name + " threw " + cause.GetType().Name + ": " + cause.Message);
+                        return false;
+                    }
+                };
+                if (!bumped("Play", () => play.Invoke(probe, new object[] { 0 }))) return;
+                if (!bumped("Next", () => next.Invoke(probe, null))) return;
+                if (!bumped("Previous", () => previous.Invoke(probe, null))) return;
+                if (!bumped("track_play", () => dispatch.Invoke(probe, new object[] { "track_play fm 1", 0.0 }))) return;
+            }
+            finally
+            {
+                try { ((IDisposable)probe).Dispose(); } catch { }
+            }
+            Pass("play requests bump the lyric serial synchronously in all four entry paths");
+        }
+
+        /// <summary>A failed FM row retried with keepResumeAttempts must not silence the stats of
+        /// the genuinely new row RefillFm starts once the queue runs dry.</summary>
+        static void CheckFmRefillRecordsNewSong(Assembly asm)
+        {
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string refill = MethodBody(engine, "void RefillFm(bool keepResumeAttempts, bool playImmediately = true)");
+            string start = MethodBody(engine, "private void StartPlayAt(int index, double position, bool keepResumeAttempts = false)");
+            if (refill == null || start == null)
+            {
+                Fail("fm refill stats: RefillFm/StartPlayAt bodies not found");
+                return;
+            }
+            string code = WithoutComments(refill);
+            if (!code.Contains("StartPlayAt(first, 0.0);")
+                || code.Contains("StartPlayAt(first, 0.0, keepResumeAttempts)"))
+            {
+                Fail("fm refill stats: a fresh FM row must start with the default (recording) flag");
+                return;
+            }
+            if (!WithoutComments(start).Contains("RefillFm(keepResumeAttempts);"))
+            {
+                Fail("fm refill stats: the exhausted-queue branch must still forward the retry flag");
+                return;
+            }
+            Pass("fm refill records a genuinely new song while retries still skip stats");
+        }
+
+        /// <summary>The session-stamped play ack is a state transition, not just source text. Drive
+        /// AcknowledgePlayTicket, then the heartbeat's SyncPlayAckSession with the same and with a
+        /// changed pid/handshake: only a changed session may clear the ticket.</summary>
+        static void CheckPlayAckSessionPersist(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Type watchType = asm.GetType("Hd2Qd.HD2Music.GameWatch", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo ack = engineType.GetMethod("AcknowledgePlayTicket", nf);
+            MethodInfo sync = engineType.GetMethod("SyncPlayAckSession", nf);
+            FieldInfo ticket = engineType.GetField("_playTicket", nf);
+            FieldInfo playAck = engineType.GetField("_playAck", nf);
+            FieldInfo hubField = engineType.GetField("_dataHub", nf);
+            FieldInfo pidField = watchType.GetField("_pid", nf);
+            if (ack == null || sync == null || ticket == null || playAck == null || hubField == null || pidField == null)
+            {
+                Fail("play ack session: a reflection seam is missing");
+                return;
+            }
+            string loop = MethodBody(File.ReadAllText(SourceOf("src", "Engine.cs")), "private void LoopRun()");
+            if (loop == null || !loop.Contains("SyncPlayAckSession()"))
+            {
+                Fail("play ack session: the heartbeat must run SyncPlayAckSession");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-playack-session-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player").SetValue(engine, player);
+                object watch = playerType.GetField("GameWatch").GetValue(player);
+
+                int[] livePid = new int[] { 111 };
+                object hub = Activator.CreateInstance(hubType, new object[] { root, (Func<int>)(() => livePid[0]) });
+                hubType.GetField("_handshaked", nf).SetValue(hub, true);
+                hubType.GetField("_handshakePid", nf).SetValue(hub, 111);
+                hubField.SetValue(engine, hub);
+                pidField.SetValue(watch, 111);
+
+                ticket.SetValue(engine, "T-ONE");
+                ack.Invoke(engine, null);
+                if (!Same((string)playAck.GetValue(engine), "T-ONE"))
+                {
+                    Fail("play ack session: AcknowledgePlayTicket did not stamp the ticket");
+                    return;
+                }
+
+                // Same heartbeat identity: the ticket survives.
+                sync.Invoke(engine, null);
+                if (!Same((string)playAck.GetValue(engine), "T-ONE"))
+                {
+                    Fail("play ack session: an unchanged pid/handshake must keep the ticket");
+                    return;
+                }
+
+                // New pid: the ticket is stale.
+                livePid[0] = 222;
+                pidField.SetValue(watch, 222);
+                sync.Invoke(engine, null);
+                if (playAck.GetValue(engine) != null)
+                {
+                    Fail("play ack session: a new pid must clear the ticket");
+                    return;
+                }
+
+                // Same pid, but the handshake lapses: also stale.
+                hubType.GetField("_handshakePid", nf).SetValue(hub, 222);
+                hubType.GetField("_handshaked", nf).SetValue(hub, true);
+                ticket.SetValue(engine, "T-TWO");
+                ack.Invoke(engine, null);
+                if (!Same((string)playAck.GetValue(engine), "T-TWO"))
+                {
+                    Fail("play ack session: the second ticket was not stamped");
+                    return;
+                }
+                hubType.GetField("_handshaked", nf).SetValue(hub, false);
+                sync.Invoke(engine, null);
+                if (playAck.GetValue(engine) != null)
+                {
+                    Fail("play ack session: a lapsed handshake must clear the ticket");
+                    return;
+                }
+            }
+            finally
+            {
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("play ack survives same-session heartbeats and clears on a new pid or lapsed handshake");
         }
 
         /// <summary>Task 5: opt-in QQ/LRCLIB lyric matching. The resolver is driven with an
