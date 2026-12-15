@@ -5236,7 +5236,11 @@ namespace Hd2Qd.HD2Music
             }
             catch
             {
+                // A failed load must not pin the bad URL: the next tick can retry, and the
+                // transport must not keep the previous track's art beside a cleared main cover.
+                _coverUrl = "";
                 _cover.Source = null;
+                _dockCover.Source = null;
             }
         }
 

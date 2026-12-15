@@ -748,6 +748,9 @@ internal sealed class SmtcSession
 		_manager = null;
 		_config = null;
 		_lastGood = null;
+		// A follow session teardown must not leave the transport gate latched: a command from the
+		// old session that is still pending must not drop every click in the next session.
+		Interlocked.Exchange(ref _transportBusy, 0);
 		lock (_gate)
 		{
 			_session = null;
@@ -810,7 +813,7 @@ internal sealed class SmtcSession
 			if (task == null || !task.Wait(TimeSpan.FromMilliseconds(500.0)))
 			{
 				// the wait timed out but does not cancel the WinRT operation: keep the gate shut
-				// until it actually finishes so the clicks that follow are not replayed later
+				// until that task finishes so later clicks cannot double-toggle the player
 				keepBusy = single && task != null;
 				return false;
 			}
@@ -822,14 +825,29 @@ internal sealed class SmtcSession
 		}
 		finally
 		{
-			if (single && !keepBusy)
+			if (single)
 			{
-				Interlocked.Exchange(ref _transportBusy, 0);
-			}
-			else if (single)
-			{
-				System.Threading.Tasks.Task.WhenAny(task, System.Threading.Tasks.Task.Delay(5000))
-					.ContinueWith(delegate { Interlocked.Exchange(ref _transportBusy, 0); }, System.Threading.Tasks.TaskScheduler.Default);
+				if (keepBusy && task != null)
+				{
+					// Release as soon as the command completes, but never leave the gate shut for
+					// more than 30 s: a WinRT transport task that never finishes would otherwise
+					// drop every later click of this session. WhenAny fires once, so the fallback
+					// cannot release a newer command's gate after a late completion, and the normal
+					// path still opens the gate the instant the first command finishes.
+					System.Threading.Tasks.Task.WhenAny(
+						task,
+						System.Threading.Tasks.Task.Delay(30000))
+						.ContinueWith(
+							delegate { Interlocked.Exchange(ref _transportBusy, 0); },
+							System.Threading.CancellationToken.None,
+							System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously,
+							System.Threading.Tasks.TaskScheduler.Default);
+				}
+				else
+				{
+					// Probe, no session, or a command that already finished: nothing is in flight.
+					Interlocked.Exchange(ref _transportBusy, 0);
+				}
 			}
 		}
 	}
