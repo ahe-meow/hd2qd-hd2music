@@ -245,6 +245,11 @@ sealed partial class DataHub
 
 	string _approved;
 
+	// Raised by the import Task thread, consumed by Peek on the engine state thread. The
+	// import thread must never touch _approved/_media/_mediaSession/_nextScan itself: Tick
+	// owns them, and a reset landing mid-tick would be overwritten or null _media mid-delivery.
+	bool _redeliver;
+
 	string _session;
 
 	string _modVersion;
@@ -473,6 +478,22 @@ sealed partial class DataHub
 		return row.Version ?? "";
 	}
 
+	/// <summary>Applies a pending import redelivery reset on the state thread (lock held). A
+	/// successful import re-answers the same request; doing it here keeps every write to these
+	/// four fields on the thread that reads them in Tick.</summary>
+	void ConsumeRedeliver()
+	{
+		if (!_redeliver)
+		{
+			return;
+		}
+		_redeliver = false;
+		_approved = null;
+		_media = null;
+		_mediaSession = null;
+		_nextScan = DateTime.MinValue;
+	}
+
 	public void Peek()
 	{
 		string legacy = ReadRequest(_root);
@@ -500,6 +521,7 @@ sealed partial class DataHub
 			_rust2 = marked || Handshaked;
 			lock (_stateLock)
 			{
+				ConsumeRedeliver();
 				_session = marked ? markerSession : null;
 				if (marked)
 				{
@@ -517,6 +539,7 @@ sealed partial class DataHub
 		string asked = request.Substring(0, request.IndexOf(':'));
 		lock (_stateLock)
 		{
+			ConsumeRedeliver();
 			_session = asked;
 			_modVersion = ResolveVisibleVersion(asked);
 		}

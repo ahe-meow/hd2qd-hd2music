@@ -303,6 +303,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckModInstalledProbe(asm);
             CheckUnknownSessionHandshake(asm);
             CheckStaleRequestKeepsVersion(asm);
+            try { CheckImportRedeliveryStateThread(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("import redelivery check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckModStatusVisual(asm); }
             catch (Exception e)
             {
@@ -875,6 +881,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("release gate", () => CheckReleaseWorkflowGate(asm));
             gate("unknown session", () => CheckUnknownSessionHandshake(asm));
             gate("stale request", () => CheckStaleRequestKeepsVersion(asm));
+            gate("import redelivery state thread", () => CheckImportRedeliveryStateThread(asm));
             gate("handoff protocol", () => CheckHandoffProtocol(asm));
             gate("chat command paths", () => CheckChatCommandPaths(asm));
             gate("handoff flow", () => CheckHandoffFlow(asm));
@@ -19565,6 +19572,183 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>RegisterImported runs on the import Task thread, while Tick/Peek own
+        /// _approved/_media/_mediaSession/_nextScan on the engine state thread. The import must
+        /// only raise a redelivery flag that Peek consumes once on the state thread, clearing
+        /// those fields so the same pending request is delivered again; clearing them on the
+        /// import thread races Tick and can lose the reset or null _media mid-delivery.</summary>
+        static void CheckImportRedeliveryStateThread(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(Func<int>) });
+            MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo register = hubType.GetMethod("RegisterImported", BindingFlags.Instance | BindingFlags.NonPublic);
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            const BindingFlags inf = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo knownField = hubType.GetField("Known", sf);
+            FieldInfo importedField = hubType.GetField("_imported", sf);
+            FieldInfo storeOverride = hubType.GetField("StorePathOverride", sf);
+            Type payload = knownField == null ? null : knownField.FieldType.GetElementType();
+            FieldInfo approvedField = hubType.GetField("_approved", inf);
+            FieldInfo mediaField = hubType.GetField("_media", inf);
+            FieldInfo mediaSessionField = hubType.GetField("_mediaSession", inf);
+            FieldInfo nextScanField = hubType.GetField("_nextScan", inf);
+            FieldInfo sessionField = hubType.GetField("_session", inf);
+            if (ctor == null || peek == null || tick == null || register == null
+                || payload == null || importedField == null || storeOverride == null
+                || approvedField == null || mediaField == null || mediaSessionField == null
+                || nextScanField == null || sessionField == null)
+            {
+                Fail("import redelivery: DataHub seams are missing");
+                return;
+            }
+            const string session = "a1b2c3d4e5f60718293a4b5c";
+            string request = session + ":1765600000:0x1\n";
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-redeliver-" + Guid.NewGuid().ToString("N"));
+            string storeFile = Path.Combine(temp, "hd2_music_unlocks.json");
+            Directory.CreateDirectory(temp);
+            object savedImported = importedField.GetValue(null);
+            string savedStore = storeOverride.GetValue(null) as string;
+            try
+            {
+                storeOverride.SetValue(null, storeFile);
+                Func<byte[], string> shaHex = bytes => BitConverter.ToString(
+                    System.Security.Cryptography.SHA256.Create().ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                byte[] stream = new byte[1024];
+                for (int i = 0; i < stream.Length; i++) stream[i] = (byte)(i * 17 + 5);
+                byte[] unlock = new byte[32];
+                for (int i = 0; i < unlock.Length; i++) unlock[i] = (byte)(i * 13 + 9);
+                byte[] unlocked = (byte[])stream.Clone();
+                Buffer.BlockCopy(unlock, 0, unlocked, 8, unlock.Length);
+                Func<string, object> makeRow = rowSession =>
+                {
+                    object row = Activator.CreateInstance(payload, true);
+                    payload.GetField("Session").SetValue(row, rowSession);
+                    payload.GetField("Version").SetValue(row, "1.9.9");
+                    payload.GetField("Size").SetValue(row, (long)stream.Length);
+                    payload.GetField("Digest").SetValue(row, shaHex(stream));
+                    payload.GetField("Unlock").SetValue(row, (byte[])unlock.Clone());
+                    payload.GetField("UnlockDigest").SetValue(row, shaHex(unlock));
+                    payload.GetField("UnlockedDigest").SetValue(row, shaHex(unlocked));
+                    payload.GetField("Rust2").SetValue(row, false);
+                    payload.GetField("Extended").SetValue(row, false);
+                    payload.GetField("ChannelKeyHex").SetValue(row, null);
+                    return row;
+                };
+
+                // 1) With a pending request, a successful import must leave the state-thread
+                //    delivery fields alone; the next Peek/Tick consumes the flag once and
+                //    re-delivers the same request from the freshly registered row.
+                string root = Path.Combine(temp, "request");
+                Directory.CreateDirectory(root);
+                File.WriteAllBytes(Path.Combine(root, "hd2_music_stream.bin"), stream);
+                File.WriteAllText(Path.Combine(root, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object hub = ctor.Invoke(new object[] { root, (Func<int>)(() => 0) });
+                byte[] stale = new byte[] { 9, 8, 7, 6 };
+                DateTime future = DateTime.UtcNow.AddHours(1);
+                sessionField.SetValue(hub, session);
+                approvedField.SetValue(hub, request);
+                mediaField.SetValue(hub, stale);
+                mediaSessionField.SetValue(hub, session);
+                nextScanField.SetValue(hub, future);
+                importedField.SetValue(null, Activator.CreateInstance(typeof(List<>).MakeGenericType(payload)));
+                Exception importError = null;
+                Thread importer = new Thread(delegate()
+                {
+                    try { register.Invoke(hub, new object[] { makeRow(session) }); }
+                    catch (Exception e) { importError = e is TargetInvocationException tie ? tie.InnerException : e; }
+                });
+                importer.Start();
+                importer.Join();
+                if (importError != null)
+                {
+                    Fail("import redelivery: registering the imported row threw " + importError.GetType().Name + ": " + importError.Message);
+                    return;
+                }
+                if (!object.Equals(approvedField.GetValue(hub), request)
+                    || !ReferenceEquals(mediaField.GetValue(hub), stale)
+                    || !object.Equals(mediaSessionField.GetValue(hub), session)
+                    || (DateTime)nextScanField.GetValue(hub) != future)
+                {
+                    Fail("import redelivery: RegisterImported mutated the state thread's delivery fields (_approved="
+                        + (approvedField.GetValue(hub) ?? "null") + ", _media="
+                        + (mediaField.GetValue(hub) == null ? "null" : "set") + ", _mediaSession="
+                        + (mediaSessionField.GetValue(hub) ?? "null") + ", _nextScan="
+                        + nextScanField.GetValue(hub) + ")");
+                    return;
+                }
+                tick.Invoke(hub, null);
+                string ready = Path.Combine(root, "hd2_music_ready.dat");
+                string data = Path.Combine(root, "hd2_music_data.dat");
+                byte[] delivered = File.Exists(data) ? File.ReadAllBytes(data) : null;
+                bool readyOk = File.Exists(ready)
+                    && Same(BitConverter.ToString(File.ReadAllBytes(ready)), BitConverter.ToString(Encoding.ASCII.GetBytes(request)));
+                if (delivered == null
+                    || !Same(BitConverter.ToString(delivered), BitConverter.ToString(unlocked))
+                    || !readyOk
+                    || !object.Equals(approvedField.GetValue(hub), request)
+                    || hubType.GetProperty("Note").GetValue(hub) != null)
+                {
+                    Fail("import redelivery: the same pending request must be delivered after import via the state thread reset");
+                    return;
+                }
+                byte[] keep = new byte[] { 1, 2, 3 };
+                DateTime keepScan = DateTime.UtcNow.AddHours(2);
+                approvedField.SetValue(hub, "keep-approved");
+                mediaField.SetValue(hub, keep);
+                mediaSessionField.SetValue(hub, "keep-session");
+                nextScanField.SetValue(hub, keepScan);
+                peek.Invoke(hub, null);
+                if (!object.Equals(approvedField.GetValue(hub), "keep-approved")
+                    || !ReferenceEquals(mediaField.GetValue(hub), keep)
+                    || !object.Equals(mediaSessionField.GetValue(hub), "keep-session")
+                    || (DateTime)nextScanField.GetValue(hub) != keepScan)
+                {
+                    Fail("import redelivery: Peek must consume the redelivery flag once, not reset delivery fields on every call");
+                    return;
+                }
+
+                // 2) Peek's no-request branch must consume the flag too: a bare echo while the
+                //    shell's start.dat is unreadable still resets for the next readable request.
+                string quietRoot = Path.Combine(temp, "quiet");
+                Directory.CreateDirectory(quietRoot);
+                object quiet = ctor.Invoke(new object[] { quietRoot, (Func<int>)(() => 0) });
+                const string quietSession = "b2c3d4e5f60718293a4b5c6d";
+                sessionField.SetValue(quiet, quietSession);
+                approvedField.SetValue(quiet, "quiet-approved");
+                mediaField.SetValue(quiet, keep);
+                mediaSessionField.SetValue(quiet, quietSession);
+                nextScanField.SetValue(quiet, future);
+                importedField.SetValue(null, Activator.CreateInstance(typeof(List<>).MakeGenericType(payload)));
+                register.Invoke(quiet, new object[] { makeRow(quietSession) });
+                if (!object.Equals(approvedField.GetValue(quiet), "quiet-approved")
+                    || !ReferenceEquals(mediaField.GetValue(quiet), keep)
+                    || !object.Equals(mediaSessionField.GetValue(quiet), quietSession)
+                    || (DateTime)nextScanField.GetValue(quiet) != future)
+                {
+                    Fail("import redelivery: RegisterImported must not clear delivery fields even without a pending request");
+                    return;
+                }
+                peek.Invoke(quiet, null);
+                if (approvedField.GetValue(quiet) != null
+                    || mediaField.GetValue(quiet) != null
+                    || mediaSessionField.GetValue(quiet) != null
+                    || (DateTime)nextScanField.GetValue(quiet) != DateTime.MinValue)
+                {
+                    Fail("import redelivery: Peek without a pending request must consume the redelivery flag and clear the delivery fields");
+                    return;
+                }
+            }
+            finally
+            {
+                importedField.SetValue(null, savedImported);
+                storeOverride.SetValue(null, savedStore);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            Pass("import redelivery: RegisterImported only flags, Peek consumes once on the state thread and the same request is delivered");
         }
 
         /// <summary>The painted attributes must come from the same key as the text, and the

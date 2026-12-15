@@ -504,11 +504,10 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			{
 				_modVersion = row.Version;
 				// The same request was acknowledged without a payload; re-answer it now that
-				// its unlock is known instead of waiting for the shell to change the text.
-				_approved = null;
-				_media = null;
-				_mediaSession = null;
-				_nextScan = DateTime.MinValue;
+				// its unlock is known instead of waiting for the shell to change the text. The
+				// reset of the delivery fields happens in Peek on the state thread, never here:
+				// this runs on the import Task thread and must not race Tick.
+				_redeliver = true;
 			}
 		}
 		return true;
