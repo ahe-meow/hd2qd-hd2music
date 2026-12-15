@@ -422,6 +422,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	// 本地音乐：索引与选择只存在于 Engine，UiState 只收快照；无游戏/无握手也能扫描与播放。
 	private readonly List<string> _localFolders = new List<string>();
+	// Directory.Exists can block for seconds on a sleeping drive or an unreachable share. The
+	// browser body is built while Publish holds _lock, which the UI thread's Snapshot()/LocalCmd
+	// wait on, so the local_root probe is cached for five seconds and refreshed outside _lock.
+	private readonly Dictionary<string, bool> _localRootExists = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+	private string _localRootExistsKey = "";
+	private DateTime _localRootExistsAt;
 	private readonly List<LocalTrack> _localTracks = new List<LocalTrack>();
 	private readonly Dictionary<string, LocalFavorite> _localFavorites = new Dictionary<string, LocalFavorite>(StringComparer.Ordinal);
 	private bool _localFavoritesReady = true;
@@ -627,6 +633,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		_shufflePlan = null;
 		_shuffleHistory.Clear();
+	}
+
+	/// <summary>An insert at <paramref name="at"/> moves every row from there on down one, so the
+	/// queue indices kept in _shuffleHistory have to move with them or Previous() pops the row
+	/// that used to be there and replays the wrong track. The caller holds _lock.</summary>
+	void ShiftShuffleHistoryLocked(int at)
+	{
+		for (int i = 0; i < _shuffleHistory.Count; i++)
+		{
+			if (_shuffleHistory[i] >= at)
+			{
+				_shuffleHistory[i]++;
+			}
+		}
 	}
 
 	void NoteTrackStartedLocked(int index)
@@ -1849,40 +1869,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return true;
 	}
 
-	/// <summary>Directory picker runs on the UI thread only; the worker never blocks on a dialog.</summary>
-	public bool PickLocalFolder()
-	{
-		if (_lockedOut)
-		{
-			return false;
-		}
-		var dialog = new Microsoft.Win32.OpenFileDialog
-		{
-			Title = "选择本地音乐文件",
-			Filter = "音乐文件|*.mp3;*.flac;*.wav;*.ogg;*.opus;*.m4a;*.aac"
-		};
-		if (dialog.ShowDialog() != true || string.IsNullOrEmpty(dialog.FileName))
-		{
-			return false;
-		}
-		lock (_localGate)
-		{
-			_localGeneration++;
-			_localRowsRevision++;
-			_localFolders.Clear();
-			_localTracks.Clear();
-			_localFolder = "";
-			_localQuery = "";
-			_localMode = "tracks";
-			_localGroup = "";
-			_localFirst = 1;
-			_localRescan = _localBusy;
-		}
-		ClearLocalCoverCache();
-		AddLocalFolder(dialog.FileName);
-		return true;
-	}
-
 	void AddLocalFolder(string path)
 	{
 		if (string.IsNullOrWhiteSpace(path) || (!Directory.Exists(path) && !File.Exists(path)))
@@ -2854,6 +2840,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						_localQuery = query;
 						_localFirst = 1;
+						_localUiFirst = 0;
 					}
 				}
 			}
@@ -3442,6 +3429,52 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
+	/// <summary>Probe each local folder's existence outside _lock: Directory.Exists can block for
+	/// seconds on a sleeping external drive or an unreachable share, and the browser body is built
+	/// while Publish holds _lock, which Snapshot()/LocalCmd on the UI thread wait on. The result is
+	/// reused for five seconds (like DeviceRows) and a changed folder list refreshes at once.</summary>
+	void RefreshLocalRootExists()
+	{
+		string[] folders;
+		string cachedKey;
+		DateTime cachedAt;
+		lock (_localGate)
+		{
+			folders = _localFolders.ToArray();
+			cachedKey = _localRootExistsKey;
+			cachedAt = _localRootExistsAt;
+		}
+		string key = string.Join("\n", folders);
+		if (key == cachedKey && DateTime.UtcNow < cachedAt)
+		{
+			return;
+		}
+		var exists = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+		foreach (string path in folders)
+		{
+			bool found;
+			try
+			{
+				found = Directory.Exists(path);
+			}
+			catch
+			{
+				found = false;
+			}
+			exists[path] = found;
+		}
+		lock (_localGate)
+		{
+			_localRootExists.Clear();
+			foreach (KeyValuePair<string, bool> pair in exists)
+			{
+				_localRootExists[pair.Key] = pair.Value;
+			}
+			_localRootExistsKey = key;
+			_localRootExistsAt = DateTime.UtcNow.AddSeconds(5.0);
+		}
+	}
+
 	void AppendLocalBrowseRows(List<string> rows)
 	{
 		LocalTrack[] all;
@@ -3492,7 +3525,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					leaf = path;
 				}
-				rows.Add("local_root=" + LocalKey(path) + "\t" + (Directory.Exists(path) ? 1 : 0)
+				// the cached probe, never a disk call: Publish builds these rows while holding _lock
+				bool exists;
+				_localRootExists.TryGetValue(path, out exists);
+				rows.Add("local_root=" + LocalKey(path) + "\t" + (exists ? 1 : 0)
 					+ "\t" + Util.Clean(leaf) + "\t" + Util.Clean(path));
 			}
 		}
@@ -3687,6 +3723,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		RefreshLocalRootExists();
 		List<string> rows = BrowserRows();
 		string body = string.Join("\n", rows);
 		if (body != _browserBodySignature)
@@ -6367,6 +6404,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			int at = Math.Min(_queueTracks.Count, Math.Max(0, _index + 1));
 			_queueTracks.Insert(at, track);
+			ShiftShuffleHistoryLocked(at);
 			_priorityNext = at;
 			_queueRevision++;
 			_notice = "已设为下一首：最近一次选择优先，随机模式也先播这首，播完恢复原播放模式";
@@ -6750,10 +6788,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (_order == "repeat" || _order == "loop")
 			{
 				_order = "order";
-				if (_index >= 0)
-				{
-					RecordPosition(_index);
-				}
 				changed = true;
 			}
 			// FM is a fresh stream: the previous queue's shuffle plan/history must never be
@@ -10074,6 +10108,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			return;
 		}
+		// Directory.Exists for the local roots stays outside _lock: a sleeping drive or an
+		// unreachable share would otherwise freeze Snapshot()/LocalCmd on the UI thread.
+		RefreshLocalRootExists();
 		RefreshLyricOffset();
 		UpdateCovers();
 		string value = "";

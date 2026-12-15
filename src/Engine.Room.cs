@@ -419,6 +419,7 @@ public sealed partial class Engine
 							_queueTracks.Clear();
 							_queueTracks.Add(track);
 							_index = 0;
+							ResetShuffleLocked();
 							_queueRevision++;
 						}
 						StartPlayAt(0, position);
@@ -496,7 +497,17 @@ public sealed partial class Engine
 			Dictionary<string, Track> found;
 			try
 			{
-				found = Api.TrackNames(new[] { song });
+				Func<string, object> lookup = RoomTrackLookup;
+				if (lookup != null)
+				{
+					Track stub = lookup(song) as Track;
+					found = stub == null ? new Dictionary<string, Track>()
+						: new Dictionary<string, Track> { { stub.Id, stub } };
+				}
+				else
+				{
+					found = Api.TrackNames(new[] { song });
+				}
 			}
 			catch (Exception)
 			{
@@ -527,6 +538,7 @@ public sealed partial class Engine
 				{
 					int at = Math.Min(_queueTracks.Count, Math.Max(0, _index + 1));
 					_queueTracks.Insert(at, track);
+					ShiftShuffleHistoryLocked(at);
 				}
 				else
 				{

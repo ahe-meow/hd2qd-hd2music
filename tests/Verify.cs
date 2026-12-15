@@ -427,6 +427,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("state local rows threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckLocalRootProbeOutsideLock(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local root probe threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckUpstreamProtocolGaps(asm); }
             catch (Exception e)
             {
@@ -745,6 +751,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckCoverLoadingState(asm);
             CheckFmResetsLoopOrder(asm);
             CheckShuffleHistoryResetOnQueueSwitch(asm);
+            try { CheckShuffleHistoryRemapOnInsert(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("shuffle insert check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckUiStateWriteLock(asm);
             CheckCoverFailureRetry(asm);
             Check156F7Contract(asm);
@@ -811,7 +823,9 @@ namespace Hd2Qd.HD2Music.Verify
             gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
             gate("shuffle history on queue switch", () => CheckShuffleHistoryResetOnQueueSwitch(asm));
+            gate("shuffle history on queue insert", () => CheckShuffleHistoryRemapOnInsert(asm));
             gate("UI state write lock", () => CheckUiStateWriteLock(asm));
+            gate("local root probe outside lock", () => CheckLocalRootProbeOutsideLock(asm));
             gate("cover failure retry", () => CheckCoverFailureRetry(asm));
             gate("1.5.6 F7 contract", () => Check156F7Contract(asm));
             gate("pinned digest", () => CheckPinnedDigestGuard(asm));
@@ -7175,6 +7189,185 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>_shuffleHistory holds queue indices of the queue they were played from.
+        /// Inserting a track before those rows (下一首播放, a room enqueue-next) shifts them, and a
+        /// room follow replaces the whole queue: both must move or drop the history or Previous()
+        /// replays the wrong row, or the room track ends in a "finished" state.</summary>
+        static void CheckShuffleHistoryRemapOnInsert(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type cueType = asm.GetType("Hd2Qd.HD2Music.RoomCue", true);
+            Type hostType = asm.GetType("Hd2Qd.HD2Music.IRoomHost", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo playNext = engineType.GetMethod("PlayNextTrack", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo previous = engineType.GetMethod("Previous", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo enqueue = hostType?.GetMethod("Enqueue");
+            MethodInfo follow = hostType?.GetMethod("Follow");
+            FieldInfo order = engineType.GetField("_order", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo state = engineType.GetField("_state", f);
+            FieldInfo plan = engineType.GetField("_shufflePlan", f);
+            FieldInfo history = engineType.GetField("_shuffleHistory", f);
+            FieldInfo queueItems = engineType.GetField("_queue", f);
+            FieldInfo lookup = engineType.GetField("RoomTrackLookup", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (playNext == null || previous == null || enqueue == null || follow == null
+                || order == null || queue == null || index == null || state == null || plan == null
+                || history == null || queueItems == null || lookup == null
+                || trackType == null || playerType == null || cueType == null || hostType == null)
+            {
+                Fail("shuffle insert: engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-shuffle-insert-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                var rows = (System.Collections.IList)queue.GetValue(engine);
+                for (int i = 0; i < 6; i++)
+                {
+                    rows.Add(CreateRow(trackType, "Id", "s" + i, "Title", "S" + i, "Artist", "歌手"));
+                }
+                order.SetValue(engine, "shuffle");
+                index.SetValue(engine, 1);
+                state.SetValue(engine, "playing");
+                var historyList = (System.Collections.IList)history.GetValue(engine);
+                var pending = (BlockingCollection<Action>)queueItems.GetValue(engine);
+                Action posted;
+                Func<int[]> historyNow = () => historyList.Cast<object>().Select(x => (int)x).ToArray();
+
+                // 下一首播放 inserts at index 2: the history row played at 4 now sits at 5.
+                historyList.Add(4);
+                historyList.Add(1);
+                playNext.Invoke(engine, new[] { CreateRow(trackType, "Id", "next", "Title", "下一首", "Artist", "歌手") });
+                int[] afterNext = historyNow();
+                if (afterNext.Length != 2 || afterNext[0] != 5 || afterNext[1] != 1)
+                {
+                    Fail("shuffle insert: PlayNextTrack left the shuffle history on the old rows (got ["
+                        + string.Join(",", afterNext) + "], expected [5,1])");
+                    return;
+                }
+                // Previous() pops 1 and must replay the track that was played at old index 4 (now 5).
+                while (pending.TryTake(out posted, 0)) { }
+                previous.Invoke(engine, null);
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("shuffle insert: Previous() posted no work to run");
+                    return;
+                }
+                posted();
+                int prevIndex = (int)index.GetValue(engine);
+                string prevState = (string)state.GetValue(engine);
+                string playedId = prevIndex >= 0 && prevIndex < rows.Count
+                    ? (string)trackType.GetField("Id").GetValue(rows[prevIndex]) : null;
+                if (prevState == "finished" || prevIndex != 5 || playedId != "s4")
+                {
+                    Fail("shuffle insert: Previous() after PlayNextTrack played row " + prevIndex
+                        + " (" + (playedId ?? "-") + ", state=" + prevState + "), not the track played at old index 4");
+                    return;
+                }
+
+                // A room enqueue-next inserts at the same point and must move the history too.
+                historyList.Clear();
+                historyList.Add(4);
+                historyList.Add(1);
+                index.SetValue(engine, 1);
+                state.SetValue(engine, "playing");
+                object roomNext = CreateRow(trackType, "Id", "roomNext", "Title", "房间点歌", "Artist", "歌手",
+                    "LocalPath", Path.Combine(root, "room.mp3"));
+                lookup.SetValue(null, new Func<string, object>(id => string.Equals(id, "roomNext", StringComparison.Ordinal) ? roomNext : null));
+                while (pending.TryTake(out posted, 0)) { }
+                enqueue.Invoke(engine, new object[] { "roomNext", "房间点歌", true });
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("shuffle insert: IRoomHost.Enqueue posted no work to run");
+                    return;
+                }
+                posted();
+                int[] afterRoom = historyNow();
+                if (afterRoom.Length != 2 || afterRoom[0] != 5 || afterRoom[1] != 1)
+                {
+                    Fail("shuffle insert: room enqueue-next left the shuffle history on the old rows (got ["
+                        + string.Join(",", afterRoom) + "], expected [5,1])");
+                    return;
+                }
+
+                // A room follow replaces the queue with one room track: shuffle plan/history must drop
+                // so Previous() replays the room track instead of popping an old index.
+                rows.Clear();
+                for (int i = 0; i < 4; i++)
+                {
+                    rows.Add(CreateRow(trackType, "Id", "f" + i, "Title", "F" + i, "Artist", "歌手"));
+                }
+                order.SetValue(engine, "shuffle");
+                index.SetValue(engine, 1);
+                state.SetValue(engine, "playing");
+                historyList.Clear();
+                historyList.Add(0);
+                historyList.Add(1);
+                var stalePlan = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(trackType));
+                stalePlan.Add(rows[0]);
+                plan.SetValue(engine, stalePlan);
+                object roomTrack = CreateRow(trackType, "Id", "roomSong", "Title", "房间歌", "Artist", "歌手",
+                    "LocalPath", Path.Combine(root, "room.mp3"));
+                lookup.SetValue(null, new Func<string, object>(id => string.Equals(id, "roomSong", StringComparison.Ordinal) ? roomTrack : null));
+                object cue = Activator.CreateInstance(cueType);
+                cueType.GetField("Song").SetValue(cue, "roomSong");
+                cueType.GetField("Title").SetValue(cue, "房间歌");
+                cueType.GetField("Playing").SetValue(cue, false);
+                cueType.GetField("PositionMs").SetValue(cue, 0L);
+                while (pending.TryTake(out posted, 0)) { }
+                follow.Invoke(engine, new object[] { cue });
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("shuffle insert: IRoomHost.Follow posted no work to run");
+                    return;
+                }
+                posted();
+                if (rows.Count != 1 || plan.GetValue(engine) != null)
+                {
+                    Fail("shuffle insert: room follow kept the old queue's shuffle plan or queue (rows="
+                        + rows.Count + ", plan=" + (plan.GetValue(engine) != null) + ")");
+                    return;
+                }
+                if (historyList.Count > 1 || (historyList.Count == 1 && (int)historyList[0] != 0))
+                {
+                    Fail("shuffle insert: room follow kept stale shuffle history ("
+                        + string.Join(",", historyNow()) + ")");
+                    return;
+                }
+                while (pending.TryTake(out posted, 0)) { }
+                previous.Invoke(engine, null);
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("shuffle insert: Previous() after room follow posted no work to run");
+                    return;
+                }
+                posted();
+                int afterFollow = (int)index.GetValue(engine);
+                string afterFollowState = (string)state.GetValue(engine);
+                if (afterFollowState == "finished" || afterFollow != 0)
+                {
+                    Fail("shuffle insert: Previous() after a room follow went to row " + afterFollow
+                        + " (state=" + afterFollowState + ") instead of replaying the room track");
+                    return;
+                }
+                Pass("shuffle history remaps on queue inserts and clears on room follow");
+            }
+            finally
+            {
+                lookup.SetValue(null, null);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         /// <summary>The state loop snapshots rows and reads ui_rev under _lock. A plugin-window
         /// local/queue command must take that same lock around its state write + bump, and Publish
         /// must snapshot the local/queue rows inside the _lock block before reading ui_rev, or a
@@ -7957,7 +8150,16 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("local browser commands: local_music page did not jump");
                     return;
                 }
-                Pass("local_music folder/next/page commands drive the engine");
+                // A PC-side search restarts the filtered list at row 0: the F7 local page offset
+                // must follow, or the browser file keeps sending rows from an old page offset.
+                command.Invoke(engine, new object[] { "local_music search 曲", 0.0 });
+                if ((int)engineType.GetField("_localUiFirst", f).GetValue(engine) != 0)
+                {
+                    Fail("local browser commands: local_music search left the F7 local page offset at "
+                        + (int)engineType.GetField("_localUiFirst", f).GetValue(engine));
+                    return;
+                }
+                Pass("local_music folder/next/page/search commands drive the engine");
             }
             finally
             {
@@ -8268,6 +8470,95 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("ncm_state.txt carries only the first 10 local rows of a 500-track index; ncm_browser.txt still pages ten");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Publish builds the browser body while holding _lock, and the UI thread's
+        /// Snapshot()/LocalCmd wait on that lock. Directory.Exists on a sleeping drive or an
+        /// unreachable share can block for seconds, so the local_root probe is cached and refreshed
+        /// outside _lock instead of being called from AppendLocalBrowseRows under the lock.</summary>
+        static void CheckLocalRootProbeOutsideLock(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string append = WithoutComments(MethodBody(engineSource, "void AppendLocalBrowseRows(List<string> rows)") ?? "");
+            string refresh = WithoutComments(MethodBody(engineSource, "void RefreshLocalRootExists()") ?? "");
+            string publish = WithoutComments(MethodBody(engineSource, "private void Publish()") ?? "");
+            string publishBrowser = WithoutComments(MethodBody(engineSource, "void PublishBrowser()") ?? "");
+            int refreshCall = publish.IndexOf("RefreshLocalRootExists();", StringComparison.Ordinal);
+            int publishLock = publish.IndexOf("lock (_lock)", StringComparison.Ordinal);
+            int browserRefresh = publishBrowser.IndexOf("RefreshLocalRootExists();", StringComparison.Ordinal);
+            int browserRows = publishBrowser.IndexOf("BrowserRows()", StringComparison.Ordinal);
+            if (append.Length == 0 || refresh.Length == 0 || publish.Length == 0 || publishBrowser.Length == 0
+                || append.Contains("Directory.Exists")
+                || !refresh.Contains("Directory.Exists")
+                || refreshCall < 0 || publishLock < 0 || refreshCall > publishLock
+                || browserRefresh < 0 || browserRows < 0 || browserRefresh > browserRows)
+            {
+                Fail("local root probe: the local_root Directory.Exists check must live in RefreshLocalRootExists, called before Publish takes _lock and before PublishBrowser builds rows");
+                return;
+            }
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo publishMethod = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowserMethod = engineType.GetMethod("PublishBrowser", f);
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            FieldInfo folders = engineType.GetField("_localFolders", f);
+            FieldInfo cacheAt = engineType.GetField("_localRootExistsAt", f);
+            if (command == null || publishMethod == null || publishBrowserMethod == null
+                || browserAt == null || folders == null || cacheAt == null || playerType == null)
+            {
+                Fail("local root probe: engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-rootprobe-" + Guid.NewGuid().ToString("N"));
+            string music = Path.Combine(root, "music");
+            Directory.CreateDirectory(music);
+            engineType.GetField("Root").SetValue(engine, root);
+            engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+            try
+            {
+                ((System.Collections.IList)folders.GetValue(engine)).Add(music);
+                string key = BitConverter.ToString(System.Security.Cryptography.SHA256.Create()
+                    .ComputeHash(Encoding.UTF8.GetBytes(music.ToLowerInvariant()))).Replace("-", "").ToLowerInvariant().Substring(0, 24);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                Func<string> browser = () =>
+                {
+                    browserAt.SetValue(engine, DateTime.MinValue);
+                    publishBrowserMethod.Invoke(engine, null);
+                    string path = Path.Combine(root, "ncm_browser.txt");
+                    return File.Exists(path) ? File.ReadAllText(path) : "";
+                };
+                if (!browser().Contains("local_root=" + key + "\t1\t"))
+                {
+                    Fail("local root probe: an existing folder must publish local_root=...\t1");
+                    return;
+                }
+                // Within the cache window the row comes from the cached probe: removing the folder
+                // and running the full Publish under _lock must not re-hit the disk.
+                Directory.Delete(music);
+                publishMethod.Invoke(engine, null);
+                if (!browser().Contains("local_root=" + key + "\t1\t"))
+                {
+                    Fail("local root probe: Publish re-probed Directory.Exists inside the cache window (the probe must stay out of _lock)");
+                    return;
+                }
+                cacheAt.SetValue(engine, DateTime.MinValue);
+                publishMethod.Invoke(engine, null);
+                if (!browser().Contains("local_root=" + key + "\t0\t"))
+                {
+                    Fail("local root probe: after the cache expires a missing folder must publish local_root=...\t0");
+                    return;
+                }
+                Pass("local_root existence is probed outside _lock, cached for five seconds and refreshed on expiry");
             }
             finally
             {
