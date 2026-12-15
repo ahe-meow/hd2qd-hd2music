@@ -745,6 +745,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckCoverLoadingState(asm);
             CheckFmResetsLoopOrder(asm);
             CheckCoverFailureRetry(asm);
+            Check156F7Contract(asm);
             CheckPinnedDigestGuard(asm);
             CheckPlayEpochGuard(asm);
             CheckPlayIntentFollowUp(asm);
@@ -808,6 +809,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
             gate("cover failure retry", () => CheckCoverFailureRetry(asm));
+            gate("1.5.6 F7 contract", () => Check156F7Contract(asm));
             gate("pinned digest", () => CheckPinnedDigestGuard(asm));
             gate("play epoch", () => CheckPlayEpochGuard(asm));
             gate("play intent follow-up", () => CheckPlayIntentFollowUp(asm));
@@ -7025,6 +7027,168 @@ namespace Hd2Qd.HD2Music.Verify
             finally
             {
                 source.SetValue(null, previous);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The 1.5.6 F7 pages read the same protocol vocabulary as 1.5.4 with new
+        /// paging/current-row/cover semantics. Pin the state the plugin must keep publishing:
+        /// search results/offset/more, radio/podcast/recommend paging rows, the 1-based current
+        /// row marker (list_id=search-&lt;serial&gt;, index, title), the 16-band spectrum file and
+        /// the preview palette pixels that module3 still consumes.</summary>
+        static void Check156F7Contract(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
+            Type radioType = asm.GetType("Hd2Qd.HD2Music.RadioChannel", true);
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", f);
+            MethodInfo publishSpectrum = engineType.GetMethod("PublishSpectrum", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            if (publish == null || publishBrowser == null || updateCovers == null || publishSpectrum == null
+                || command == null || browserAt == null || trackType == null || playlistType == null
+                || radioType == null || coverArtType == null || playerType == null)
+            {
+                Fail("1.5.6 F7 contract: engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-156-contract-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+
+                // Search rows, current-row marker fields and paging state.
+                var results = (System.Collections.IList)engineType.GetField("_searchResults", f).GetValue(engine);
+                results.Add(CreateRow(trackType, "Id", "101", "Title", "晴天", "Artist", "周杰伦"));
+                results.Add(CreateRow(trackType, "Id", "102", "Title", "七里香", "Artist", "周杰伦"));
+                var queue = (System.Collections.IList)engineType.GetField("_queueTracks", f).GetValue(engine);
+                queue.Add(results[0]);
+                engineType.GetField("_index", f).SetValue(engine, 0);
+                engineType.GetField("_currentListId", f).SetValue(engine, "search-7");
+                engineType.GetField("_searchSerial", f).SetValue(engine, 7);
+                engineType.GetField("_searchKeyword", f).SetValue(engine, "周杰伦");
+                engineType.GetField("_searchState", f).SetValue(engine, "ready");
+                engineType.GetField("_searchMore", f).SetValue(engine, "ready");
+                engineType.GetField("_searchOffset", f).SetValue(engine, 25);
+
+                // Radio / podcast / recommend paging rows.
+                ((System.Collections.IList)engineType.GetField("_radios", f).GetValue(engine))
+                    .Add(CreateRow(radioType, "Id", "501", "Name", "电台甲", "Description", "描述"));
+                engineType.GetField("_radioState", f).SetValue(engine, "ready");
+                engineType.GetField("_radioKeyword", f).SetValue(engine, "电台");
+                engineType.GetField("_radioMore", f).SetValue(engine, "ready");
+                engineType.GetField("_radioOffset", f).SetValue(engine, 20);
+                engineType.GetField("_radioSerial", f).SetValue(engine, 3);
+                ((System.Collections.IList)engineType.GetField("_podcastTracks", f).GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "601", "Title", "节目甲", "Artist", "主播", "Duration", 42.0));
+                engineType.GetField("_podcastChannel", f).SetValue(engine, "792544462");
+                engineType.GetField("_podcastFilter", f).SetValue(engine, "故事");
+                engineType.GetField("_podcastFilterSerial", f).SetValue(engine, 2);
+                engineType.GetField("_podcastState", f).SetValue(engine, "ready");
+                engineType.GetField("_podcastMore", f).SetValue(engine, "end");
+                engineType.GetField("_podcastOffset", f).SetValue(engine, 31);
+                ((System.Collections.IList)engineType.GetField("_recommended", f).GetValue(engine))
+                    .Add(CreateRow(playlistType, "Id", "701", "Name", "推荐歌单", "CoverUrl", ""));
+                engineType.GetField("_recommendState", f).SetValue(engine, "ready");
+                engineType.GetField("_recommendMore", f).SetValue(engine, "ready");
+
+                // Preview palette pixels still read by module3's cover_colors().
+                string palette = new string('a', 72 * 72 * 6);
+                string artUrl = "https://p1.music.126.net/contract.jpg";
+                string artKey = artUrl + "|160|f";
+                object art = Activator.CreateInstance(coverArtType);
+                coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(new string('p', 96)));
+                coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
+                coverArtType.GetField("Preview").SetValue(art, palette);
+                coverArtType.GetField("Tiles").SetValue(art, "0101");
+                FieldInfo artCache = engineType.GetField("_artCache", f);
+                artCache.FieldType.GetMethod("Set").Invoke(artCache.GetValue(engine), new object[] { artKey, art, false });
+                var track = (object)queue[0];
+                trackType.GetField("CoverUrl").SetValue(track, artUrl);
+
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publish.Invoke(engine, null);
+                publishBrowser.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                string browser = File.ReadAllText(Path.Combine(root, "ncm_browser.txt"));
+                foreach (string row in new[]
+                {
+                    "search_state=ready", "search_serial=7", "search_keyword=周杰伦", "search_more=ready",
+                    "search_offset=25", "search_result=1\t晴天\t周杰伦", "search_result=2\t七里香\t周杰伦",
+                    "list_id=search-7",
+                    "radio_state=ready", "radio_serial=3", "radio_more=ready", "radio_offset=20",
+                    "radio=501\t电台甲\t描述",
+                    "podcast_id=792544462", "podcast_filter=故事", "podcast_filter_serial=2",
+                    "podcast_state=ready", "podcast_more=end", "podcast_offset=31",
+                    "podcast_episode=601\t节目甲\t42",
+                    "recommend_state=ready", "recommend_more=ready", "recommend=701\t推荐歌单\t"
+                })
+                {
+                    if (!browser.Contains(row))
+                    {
+                        Fail("1.5.6 F7 contract: ncm_browser.txt is missing \"" + row + "\"");
+                        return;
+                    }
+                }
+                foreach (string row in new[]
+                {
+                    "search_state=ready", "search_serial=7", "search_more=ready", "search_offset=25",
+                    "search_result=1\t晴天\t周杰伦", "list_id=search-7", "index=1", "title=晴天"
+                })
+                {
+                    if (!state.Contains(row))
+                    {
+                        Fail("1.5.6 F7 contract: ncm_state.txt is missing \"" + row + "\"");
+                        return;
+                    }
+                }
+                updateCovers.Invoke(engine, null);
+                string preview = File.ReadAllText(Path.Combine(root, "ncm_cover_preview.dat"));
+                if (!preview.Contains("key=" + new string('p', 64) + "\ncover=" + palette + "\n"))
+                {
+                    Fail("1.5.6 F7 contract: ncm_cover_preview.dat lost the 72x72 palette pixels for cover_colors()");
+                    return;
+                }
+                // Spectrum: 16 bands as 32 hex chars, cleared when not playing, serial = seek_serial.
+                engineType.GetField("_seekSerial", f).SetValue(engine, 9);
+                publishSpectrum.Invoke(engine, null);
+                string spectrum = File.ReadAllText(Path.Combine(root, "ncm_spectrum.txt"));
+                if (!spectrum.Contains("\nserial=9\n") || !spectrum.Contains("\nbands=00000000000000000000000000000000\n"))
+                {
+                    Fail("1.5.6 F7 contract: ncm_spectrum.txt must carry serial=seek_serial and 32-hex bands:\n" + spectrum);
+                    return;
+                }
+                object player = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).GetValue(engine);
+                string bands = (string)playerType.GetMethod("Spectrum").Invoke(player, null);
+                if (bands.Length != 32 || bands != new string('0', 32))
+                {
+                    Fail("1.5.6 F7 contract: an idle/paused player must publish the 16-band silence (32 hex zeros), got " + bands);
+                    return;
+                }
+                Array freqs = (Array)playerType.GetField("SpectrumFrequencies", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                if (freqs == null || freqs.Length != 16 || Convert.ToInt32(freqs.GetValue(0)) > 80
+                    || Convert.ToInt32(freqs.GetValue(freqs.Length - 1)) < 6400)
+                {
+                    Fail("1.5.6 F7 contract: the 16 spectrum bands must span bass through treble");
+                    return;
+                }
+                Pass("1.5.6 F7 contract: search/radio/podcast/recommend rows, current-row marker, palette preview and 16-band spectrum stay aligned");
+            }
+            finally
+            {
                 try { Directory.Delete(root, true); } catch { }
             }
         }
@@ -25377,6 +25541,12 @@ namespace Hd2Qd.HD2Music.Verify
                     {
                         Fail("lyric preview: 1.5.4 must emit the At\\tText\\tTranslation form: "
                             + preview.Replace("\n", "\\n"));
+                        return;
+                    }
+                    modVersion.SetValue(fakeHub, "1.5.6");
+                    if (!(bool)previewTranslation.Invoke(engine, null))
+                    {
+                        Fail("lyric preview: PreviewIncludesTranslation must be true for mod version 1.5.6");
                         return;
                     }
                     modVersion.SetValue(fakeHub, "1.5.3");
