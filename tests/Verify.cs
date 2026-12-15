@@ -744,6 +744,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckF7BrowserRevisionSync(asm);
             CheckCoverLoadingState(asm);
             CheckFmResetsLoopOrder(asm);
+            CheckShuffleHistoryResetOnQueueSwitch(asm);
+            CheckUiStateWriteLock(asm);
             CheckCoverFailureRetry(asm);
             Check156F7Contract(asm);
             CheckPinnedDigestGuard(asm);
@@ -808,6 +810,8 @@ namespace Hd2Qd.HD2Music.Verify
             gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
             gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
+            gate("shuffle history on queue switch", () => CheckShuffleHistoryResetOnQueueSwitch(asm));
+            gate("UI state write lock", () => CheckUiStateWriteLock(asm));
             gate("cover failure retry", () => CheckCoverFailureRetry(asm));
             gate("1.5.6 F7 contract", () => Check156F7Contract(asm));
             gate("pinned digest", () => CheckPinnedDigestGuard(asm));
@@ -7027,6 +7031,335 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("FM resets repeat/loop to order on entry and manual Next walks to the refill boundary");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Shuffle history/plan hold indices of the queue they were recorded for.
+        /// Switching to any other list in shuffle mode must drop both (leaving _order alone),
+        /// or Previous() pops a stale index: out of range flips the state to finished, in range
+        /// plays the wrong track.</summary>
+        static void CheckShuffleHistoryResetOnQueueSwitch(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type snapshotType = asm.GetType("Hd2Qd.HD2Music.QueueSnapshot", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo playPreview = engineType.GetMethod("PlayPreview", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo previous = engineType.GetMethod("Previous", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo restore = engineType.GetMethod("RestoreQueueFrom", f);
+            MethodInfo clear = engineType.GetMethod("ClearQueue", f);
+            FieldInfo order = engineType.GetField("_order", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo state = engineType.GetField("_state", f);
+            FieldInfo plan = engineType.GetField("_shufflePlan", f);
+            FieldInfo history = engineType.GetField("_shuffleHistory", f);
+            FieldInfo preview = engineType.GetField("_previewTracks", f);
+            FieldInfo previewId = engineType.GetField("_previewId", f);
+            FieldInfo previewName = engineType.GetField("_previewName", f);
+            FieldInfo queueItems = engineType.GetField("_queue", f);
+            if (playPreview == null || previous == null || restore == null || clear == null
+                || order == null || queue == null || index == null || state == null || plan == null
+                || history == null || preview == null || previewId == null || previewName == null
+                || queueItems == null || trackType == null || playerType == null || snapshotType == null)
+            {
+                Fail("shuffle switch: engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-shuffle-switch-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                var oldQueue = (System.Collections.IList)queue.GetValue(engine);
+                for (int i = 0; i < 4; i++)
+                {
+                    oldQueue.Add(CreateRow(trackType, "Id", "a" + i, "Title", "A" + i, "Artist", "歌手"));
+                }
+                order.SetValue(engine, "shuffle");
+                index.SetValue(engine, 3);
+                var staleHistory = (System.Collections.IList)history.GetValue(engine);
+                staleHistory.Add(0);
+                staleHistory.Add(2);
+                staleHistory.Add(3);
+                var stalePlan = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(trackType));
+                stalePlan.Add(oldQueue[1]);
+                plan.SetValue(engine, stalePlan);
+
+                // Switch to a 3-track preview list while in shuffle mode.
+                var previewList = (System.Collections.IList)preview.GetValue(engine);
+                for (int i = 0; i < 3; i++)
+                {
+                    previewList.Add(CreateRow(trackType, "Id", "b" + i, "Title", "B" + i, "Artist", "歌手"));
+                }
+                previewId.SetValue(engine, "list-b");
+                previewName.SetValue(engine, "每日推荐");
+                playPreview.Invoke(engine, null);
+                if ((string)order.GetValue(engine) != "shuffle")
+                {
+                    Fail("shuffle switch: switching lists must leave the shuffle order alone");
+                    return;
+                }
+                var fresh = (System.Collections.IList)history.GetValue(engine);
+                if (fresh.Count > 1 || plan.GetValue(engine) != null)
+                {
+                    Fail("shuffle switch: the new list kept the old queue's shuffle history/plan ("
+                        + fresh.Count + " history entries)");
+                    return;
+                }
+                // Previous() must walk back inside the new list, never pop a stale old index.
+                index.SetValue(engine, 2);
+                previous.Invoke(engine, null);
+                Action posted = null;
+                var pending = (BlockingCollection<Action>)queueItems.GetValue(engine);
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("shuffle switch: Previous() posted no work to run");
+                    return;
+                }
+                posted();
+                int after = (int)index.GetValue(engine);
+                string afterState = (string)state.GetValue(engine);
+                if (afterState == "finished" || after != 1)
+                {
+                    Fail("shuffle switch: Previous() after the list switch went to index " + after
+                        + " (state=" + afterState + "), not back within the new list");
+                    return;
+                }
+                // Restoring a history checkpoint replaces the queue the same way.
+                order.SetValue(engine, "shuffle");
+                var savedTracks = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(trackType));
+                savedTracks.Add(CreateRow(trackType, "Id", "c0", "Title", "C0", "Artist", "歌手"));
+                savedTracks.Add(CreateRow(trackType, "Id", "c1", "Title", "C1", "Artist", "歌手"));
+                object snapshot = CreateRow(snapshotType, "Version", 1, "AccountUid", "",
+                    "ListId", "list-c", "ListName", "歌单C", "Index", 0, "TrackFirst", 1,
+                    "Pos", 0.0, "Volume", 65, "Tracks", savedTracks);
+                staleHistory.Add(0);
+                staleHistory.Add(1);
+                plan.SetValue(engine, stalePlan);
+                restore.Invoke(engine, new object[] { snapshot });
+                if ((string)order.GetValue(engine) != "shuffle"
+                    || ((System.Collections.IList)history.GetValue(engine)).Count != 0
+                    || plan.GetValue(engine) != null)
+                {
+                    Fail("shuffle switch: RestoreQueueFrom kept the previous queue's shuffle history/plan or rewrote the order");
+                    return;
+                }
+                // Clearing the queue drops the history too, so Stop/ClearQueue cannot leave
+                // Previous() popping an out-of-range index.
+                staleHistory.Add(0);
+                staleHistory.Add(2);
+                plan.SetValue(engine, stalePlan);
+                clear.Invoke(engine, new object[] { true });
+                if ((string)order.GetValue(engine) != "shuffle"
+                    || ((System.Collections.IList)history.GetValue(engine)).Count != 0
+                    || plan.GetValue(engine) != null)
+                {
+                    Fail("shuffle switch: ClearQueue kept the shuffle history/plan or rewrote the order");
+                    return;
+                }
+                Pass("switching or clearing the queue drops stale shuffle history/plan and Previous() stays in the new list");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The state loop snapshots rows and reads ui_rev under _lock. A plugin-window
+        /// local/queue command must take that same lock around its state write + bump, and Publish
+        /// must snapshot the local/queue rows inside the _lock block before reading ui_rev, or a
+        /// frame pairs new local rows with the old ui_rev.</summary>
+        static void CheckUiStateWriteLock(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type localTrackType = engineType.GetNestedType("LocalTrack", BindingFlags.NonPublic);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            FieldInfo gate = engineType.GetField("_lock", f);
+            FieldInfo localGate = engineType.GetField("_localGate", f);
+            FieldInfo localQuery = engineType.GetField("_localQuery", f);
+            FieldInfo queueQuery = engineType.GetField("_queueQuery", f);
+            FieldInfo localTracks = engineType.GetField("_localTracks", f);
+            FieldInfo stopped = engineType.GetField("_stopped", f);
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            FieldInfo playerLock = playerType == null ? null : playerType.GetField("_lock", f);
+            if (publish == null || publishBrowser == null || command == null || gate == null
+                || localGate == null || localQuery == null || queueQuery == null || localTracks == null
+                || stopped == null || browserAt == null || playerLock == null
+                || playerType == null || localTrackType == null)
+            {
+                Fail("UI state lock: engine seams are missing");
+                return;
+            }
+            Func<string, string> hex = s => string.Concat(Encoding.UTF8.GetBytes(s).Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-ui-state-lock-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine, player);
+                stopped.SetValue(engine, true);
+                string localId = new string('c', 24);
+                object localTrack = Activator.CreateInstance(localTrackType);
+                localTrackType.GetField("Id").SetValue(localTrack, localId);
+                localTrackType.GetField("Path").SetValue(localTrack, Path.Combine(root, "song.mp3"));
+                localTrackType.GetField("Title").SetValue(localTrack, "本地歌");
+                localTrackType.GetField("Artist").SetValue(localTrack, "歌手");
+                localTrackType.GetField("Album").SetValue(localTrack, "");
+                localTrackType.GetField("Duration").SetValue(localTrack, 120.0);
+                localTrackType.GetField("CoverStamp").SetValue(localTrack, "");
+                lock (localGate.GetValue(engine))
+                {
+                    ((System.Collections.IList)localTracks.GetValue(engine)).Add(localTrack);
+                }
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publish.Invoke(engine, null);
+                publishBrowser.Invoke(engine, null);
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                string browserFile = Path.Combine(root, "ncm_browser.txt");
+                Func<string, string> revOf = path =>
+                    File.ReadAllLines(path).FirstOrDefault(l => l.StartsWith("ui_rev=", StringComparison.Ordinal)) ?? "";
+                string baselineState = File.ReadAllText(stateFile);
+                string baselineRev = revOf(stateFile);
+                if (string.IsNullOrEmpty(baselineRev) || baselineRev != revOf(browserFile)
+                    || !baselineState.Contains("local_query=\n")
+                    || !baselineState.Contains("local_row=" + localId + "\t本地歌"))
+                {
+                    Fail("UI state lock: baseline state/browser rows are missing or out of sync");
+                    return;
+                }
+
+                // Park Publish inside its _lock block at Player.StatusSnapshot by holding the
+                // player's status lock, then fire a local command while it is parked there.
+                Exception publishError = null;
+                Exception commandError = null;
+                var publisher = new Thread((ThreadStart)delegate
+                {
+                    try { publish.Invoke(engine, null); }
+                    catch (Exception e) { publishError = e; }
+                });
+                var commander = new Thread((ThreadStart)delegate
+                {
+                    try { command.Invoke(engine, new object[] { "local_music search " + hex("zzz"), 0.0 }); }
+                    catch (Exception e) { commandError = e; }
+                });
+                publisher.IsBackground = true;
+                commander.IsBackground = true;
+                lock (playerLock.GetValue(player))
+                {
+                    publisher.Start();
+                    for (int i = 0; i < 200 && (publisher.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0; i++)
+                    {
+                        Thread.Sleep(10);
+                    }
+                    commander.Start();
+                    Thread.Sleep(200);
+                }
+                if (!publisher.Join(3000) || !commander.Join(3000))
+                {
+                    Fail("UI state lock: Publish or the local command did not finish after the player lock was released");
+                    return;
+                }
+                if (publishError != null || commandError != null)
+                {
+                    Exception cause = publishError ?? commandError;
+                    if (cause is TargetInvocationException tie && tie.InnerException != null)
+                    {
+                        cause = tie.InnerException;
+                    }
+                    Fail("UI state lock: Publish/local command threw " + cause.GetType().Name + ": " + cause.Message);
+                    return;
+                }
+                string racedState = File.ReadAllText(stateFile);
+                string racedBrowser = File.ReadAllText(browserFile);
+                string racedRev = revOf(stateFile);
+                if (racedState.Contains("local_query=zzz") && racedRev == revOf(browserFile)
+                    && !racedBrowser.Contains("local_query=zzz"))
+                {
+                    Fail("UI state lock: ncm_state.txt carried the new local rows under ui_rev " + racedRev
+                        + " while the browser file at that revision still had the old rows");
+                    return;
+                }
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publish.Invoke(engine, null);
+                publishBrowser.Invoke(engine, null);
+                string finalState = File.ReadAllText(stateFile);
+                string finalBrowser = File.ReadAllText(browserFile);
+                if (revOf(stateFile) != revOf(browserFile)
+                    || !finalState.Contains("local_query=zzz") || !finalBrowser.Contains("local_query=zzz"))
+                {
+                    Fail("UI state lock: state and browser did not converge on the new local rows: state="
+                        + revOf(stateFile) + " browser=" + revOf(browserFile));
+                    return;
+                }
+
+                // A plugin-window local/queue command must block while the state loop holds
+                // _lock, then apply its write and bump once the lock is released.
+                object engineLock = gate.GetValue(engine);
+                foreach (string[] probe in new[]
+                {
+                    new[] { "local_music search ", "yyy", "_localQuery" },
+                    new[] { "queue_filter local ", "qq", "_queueQuery" }
+                })
+                {
+                    FieldInfo target = engineType.GetField(probe[2], f);
+                    object before = target.GetValue(engine);
+                    Exception threadError = null;
+                    var thread = new Thread((ThreadStart)delegate
+                    {
+                        try { command.Invoke(engine, new object[] { probe[0] + hex(probe[1]), 0.0 }); }
+                        catch (Exception e) { threadError = e; }
+                    });
+                    thread.IsBackground = true;
+                    lock (engineLock)
+                    {
+                        thread.Start();
+                        Thread.Sleep(150);
+                        if (Equals(target.GetValue(engine), before))
+                        {
+                            // still waiting on _lock: expected
+                        }
+                        else
+                        {
+                            Fail("UI state lock: " + probe[0].Trim() + " wrote " + probe[2]
+                                + " while the state loop held _lock");
+                            return;
+                        }
+                    }
+                    if (!thread.Join(3000))
+                    {
+                        Fail("UI state lock: " + probe[0].Trim() + " did not finish after _lock was released");
+                        return;
+                    }
+                    if (threadError != null)
+                    {
+                        Fail("UI state lock: " + probe[0].Trim() + " threw " + threadError.GetType().Name + ": " + threadError.Message);
+                        return;
+                    }
+                    if (!Equals(target.GetValue(engine), probe[1]))
+                    {
+                        Fail("UI state lock: " + probe[0].Trim() + " did not apply its state after _lock was released");
+                        return;
+                    }
+                }
+                Pass("local/queue UI commands serialize with Publish under _lock and never pair new rows with the old ui_rev");
             }
             finally
             {

@@ -619,6 +619,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return _shufflePlan;
 	}
 
+	/// <summary>The shuffle plan and history name rows of the list they were recorded for:
+	/// replacing or clearing the queue for another list must drop both, or Previous() pops an
+	/// index that belongs to the old queue (wrong track, or out of range -> finished). The caller
+	/// holds _lock; _order is left alone.</summary>
+	void ResetShuffleLocked()
+	{
+		_shufflePlan = null;
+		_shuffleHistory.Clear();
+	}
+
 	void NoteTrackStartedLocked(int index)
 	{
 		if (_order == "shuffle" && _shufflePlan != null
@@ -2604,6 +2614,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_index = index;
 			_currentListId = "local";
 			_currentList = I18n.Text("本地音乐");
+			ResetShuffleLocked();
 			_queueRevision++;
 			_localPlaying = true;
 		}
@@ -2658,7 +2669,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		switch (action)
 		{
 		case "scan":
-			ScanLocal();
+			lock (_lock)
+			{
+				ScanLocal();
+			}
 			break;
 		case "load":
 			LoadLocalFolders();
@@ -2679,21 +2693,27 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				if (int.TryParse(arg, out int page) && page >= 1)
 				{
-					lock (_localGate)
+					lock (_lock)
 					{
-						_localUiFirst = Math.Max(0, (page - 1) * LocalUiPageSize);
+						lock (_localGate)
+						{
+							_localUiFirst = Math.Max(0, (page - 1) * LocalUiPageSize);
+						}
+						NotebookBump();
 					}
-					NotebookBump();
 				}
 			}
 			break;
 		case "next":
 		case "prev":
-			lock (_localGate)
+			lock (_lock)
 			{
-				_localUiFirst = Math.Max(0, _localUiFirst + (action == "next" ? LocalUiPageSize : -LocalUiPageSize));
+				lock (_localGate)
+				{
+					_localUiFirst = Math.Max(0, _localUiFirst + (action == "next" ? LocalUiPageSize : -LocalUiPageSize));
+				}
+				NotebookBump();
 			}
-			NotebookBump();
 			break;
 		case "locate":
 			{
@@ -2715,12 +2735,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					int found = all.ToList().FindIndex(x => x.Id == id);
 					if (found >= 0)
 					{
-						lock (_localGate)
+						lock (_lock)
 						{
-							_localQuery = ""; _localGroup = "";
-							_localUiFirst = found / LocalUiPageSize * LocalUiPageSize;
+							lock (_localGate)
+							{
+								_localQuery = ""; _localGroup = "";
+								_localUiFirst = found / LocalUiPageSize * LocalUiPageSize;
+							}
+							NotebookBump();
 						}
-						NotebookBump();
 					}
 				}
 			}
@@ -2751,41 +2774,47 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		case "folder":
 			{
 				string path = LocalPathFromArg(arg);
-				lock (_localGate)
+				lock (_lock)
 				{
-					_localFolder = path;
-					_localFirst = 1;
-					_localUiFirst = 0;
+					lock (_localGate)
+					{
+						_localFolder = path;
+						_localFirst = 1;
+						_localUiFirst = 0;
+					}
 				}
 			}
 			break;
 		case "remove_folder":
 			{
 				string path = LocalPathFromArg(arg);
-				lock (_localGate)
+				lock (_lock)
 				{
-					_localGeneration++;
-					_localFolders.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
-					if (string.Equals(_localFolder, path, StringComparison.OrdinalIgnoreCase))
+					lock (_localGate)
 					{
-						_localFolder = "";
-					}
-					_localFirst = 1;
-					_localUiFirst = 0;
-					// Prune this folder's rows instead of clearing the index; a removed folder's
-					// tracks must not reappear after restart, but other folders stay indexed.
-					string prefix = (path ?? "").Replace('/', '\\').TrimEnd('\\');
-					if (prefix.Length > 0)
-					{
-						_localTracks.RemoveAll(x =>
+						_localGeneration++;
+						_localFolders.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
+						if (string.Equals(_localFolder, path, StringComparison.OrdinalIgnoreCase))
 						{
-							string candidate = (x.Path ?? "").Replace('/', '\\');
-							return string.Equals(candidate, prefix, StringComparison.OrdinalIgnoreCase)
-								|| candidate.StartsWith(prefix + "\\", StringComparison.OrdinalIgnoreCase);
-						});
-						_localRowsRevision++;
+							_localFolder = "";
+						}
+						_localFirst = 1;
+						_localUiFirst = 0;
+						// Prune this folder's rows instead of clearing the index; a removed folder's
+						// tracks must not reappear after restart, but other folders stay indexed.
+						string prefix = (path ?? "").Replace('/', '\\').TrimEnd('\\');
+						if (prefix.Length > 0)
+						{
+							_localTracks.RemoveAll(x =>
+							{
+								string candidate = (x.Path ?? "").Replace('/', '\\');
+								return string.Equals(candidate, prefix, StringComparison.OrdinalIgnoreCase)
+									|| candidate.StartsWith(prefix + "\\", StringComparison.OrdinalIgnoreCase);
+							});
+							_localRowsRevision++;
+						}
+						_localReady = _localTracks.Count > 0;
 					}
-					_localReady = _localTracks.Count > 0;
 				}
 				ClearLocalCoverCache();
 				SaveLocalFolders();
@@ -2793,30 +2822,39 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			break;
 		case "browse":
-			lock (_localGate)
+			lock (_lock)
 			{
-				_localMode = arg == "favorites" ? "favorites"
-					: arg == "artist" || arg == "album" ? arg : "tracks";
-				_localGroup = "";
-				_localFirst = 1;
-				_localUiFirst = 0;
+				lock (_localGate)
+				{
+					_localMode = arg == "favorites" ? "favorites"
+						: arg == "artist" || arg == "album" ? arg : "tracks";
+					_localGroup = "";
+					_localFirst = 1;
+					_localUiFirst = 0;
+				}
 			}
 			break;
 		case "group":
-			lock (_localGate)
+			lock (_lock)
 			{
-				_localGroup = arg;
-				_localFirst = 1;
+				lock (_localGate)
+				{
+					_localGroup = arg;
+					_localFirst = 1;
+				}
 			}
 			break;
 		case "search":
 			try
 			{
 				string query = arg.Length % 2 == 0 ? Encoding.UTF8.GetString(Hex(arg)) : arg;
-				lock (_localGate)
+				lock (_lock)
 				{
-					_localQuery = query;
-					_localFirst = 1;
+					lock (_localGate)
+					{
+						_localQuery = query;
+						_localFirst = 1;
+					}
 				}
 			}
 			catch
@@ -2831,11 +2869,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					System.Windows.Application.Current.Dispatcher.Invoke(() => Clipboard.GetText()));
 				if (!string.IsNullOrWhiteSpace(text))
 				{
-					lock (_localGate)
+					lock (_lock)
 					{
-						_localQuery = text.Trim();
-						_localFirst = 1;
-						_localUiFirst = 0;
+						lock (_localGate)
+						{
+							_localQuery = text.Trim();
+							_localFirst = 1;
+							_localUiFirst = 0;
+						}
 					}
 				}
 			}
@@ -2880,10 +2921,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			break;
 		case "favorite":
-			SetLocalFavorite(arg, true);
+			lock (_lock)
+			{
+				SetLocalFavorite(arg, true);
+			}
 			break;
 		case "unfavorite":
-			SetLocalFavorite(arg, false);
+			lock (_lock)
+			{
+				SetLocalFavorite(arg, false);
+			}
 			break;
 		}
 	}
@@ -3136,6 +3183,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_queueTracks.AddRange(tracks);
 				_currentListId = Util.Str(_historyCheckpoint, "list_id");
 				_currentList = Util.Str(_historyCheckpoint, "name");
+				ResetShuffleLocked();
 				_queueRevision++;
 			}
 			WithScheduledPlayEpoch(epoch, delegate
@@ -3291,8 +3339,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string arg = at < 0 ? "" : text.Substring(at + 1);
 		if (action == "view")
 		{
-			_uiOpen = arg == "1";
-			NotebookBump();
+			// The state loop snapshots the rows and reads ui_rev under _lock: a write and its
+			// bump must share that critical section or a frame pairs new rows with the old rev.
+			lock (_lock)
+			{
+				_uiOpen = arg == "1";
+				NotebookBump();
+			}
 		}
 		else if (action == "retry")
 		{
@@ -3305,34 +3358,48 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			string tail = parts.Length > 1 ? parts[1] : "";
 			if (action == "filter")
 			{
+				string query;
 				try
 				{
-					_queueQuery = Encoding.UTF8.GetString(Hex(tail));
+					query = Encoding.UTF8.GetString(Hex(tail));
 				}
 				catch
 				{
 					return;
 				}
-				_queueMatchFirst = 1;
-				// The UI reads the snapshot on its next tick, so refresh the count here instead
-				// of waiting for the throttled browser publish to recompute it.
 				lock (_lock)
 				{
-					_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t => QueueMatch(t, _queueQuery));
+					_queueQuery = query;
+					_queueMatchFirst = 1;
+					// The UI reads the snapshot on its next tick, so refresh the count here instead
+					// of waiting for the throttled browser publish to recompute it.
+					_queueMatchCount = query.Length == 0 ? 0 : _queueTracks.Count(t => QueueMatch(t, query));
+					NotebookBump();
 				}
 			}
 			else if (action == "filter_page" && int.TryParse(tail, out int first))
 			{
-				_queueMatchFirst = Math.Max(1, first);
+				lock (_lock)
+				{
+					_queueMatchFirst = Math.Max(1, first);
+					NotebookBump();
+				}
 			}
 			else if (action == "locate")
 			{
 				lock (_lock)
 				{
 					_trackFirst = Math.Max(1, _index + 1);
+					NotebookBump();
 				}
 			}
-			NotebookBump();
+			else
+			{
+				lock (_lock)
+				{
+					NotebookBump();
+				}
+			}
 		}
 	}
 
@@ -5066,6 +5133,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			AttachLocalCovers(_queueTracks, local);
 			_queueRevision++;
 			_priorityNext = null;
+			ResetShuffleLocked();
 			_index = Math.Max(-1, Math.Min(saved.Index, _queueTracks.Count - 1));
 			_currentListId = saved.ListId ?? "";
 			_currentList = saved.ListName ?? "";
@@ -5180,6 +5248,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			_queueTracks.Clear();
+			ResetShuffleLocked();
 			_index = -1;
 			_currentList = "";
 			_currentListId = "";
@@ -6236,6 +6305,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.Clear();
 			_queueTracks.AddRange(copy);
 			_queueRevision++;
+			ResetShuffleLocked();
 			_currentList = _previewName;
 			_currentListId = _previewId;
 			_index = -1;
@@ -6350,6 +6420,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_state = "loading";
 			_notice = "正在读取歌单…";
 			_queueTracks.Clear();
+			ResetShuffleLocked();
 			_index = -1;
 			_lyricsRows.Clear();
 		}
@@ -6381,6 +6452,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_queueTracks.AddRange(list);
 						_queueRevision++;
 						_priorityNext = null;
+						ResetShuffleLocked();
 						_index = -1;
 						_state = "idle";
 						_notice = list.Count == 0 ? "歌单中没有歌曲"
@@ -6686,8 +6758,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			// FM is a fresh stream: the previous queue's shuffle plan/history must never be
 			// popped by Previous(), whatever order the station ends up in.
-			_shufflePlan = null;
-			_shuffleHistory.Clear();
+			ResetShuffleLocked();
 		}
 		if (changed)
 		{
@@ -6755,6 +6826,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_queueTracks.AddRange(list);
 						_queueRevision++;
 						_priorityNext = null;
+						ResetShuffleLocked();
 						_index = -1;
 						_currentListId = kind;
 						_currentList = ((kind == "daily") ? "每日推荐" : "私人 FM");
@@ -7178,6 +7250,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_queueTracks.AddRange(list);
 						_queueRevision++;
 						_priorityNext = null;
+						ResetShuffleLocked();
 						_index = -1;
 						_currentListId = "radio_" + channel.Id;
 						_currentList = channel.Name;
@@ -7216,6 +7289,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.AddRange(_podcastTracks);
 			_queueRevision++;
 			_priorityNext = null;
+			ResetShuffleLocked();
 			_currentListId = "radio_" + channelId;
 			_currentList = "网易云播客";
 			_trackFirst = 1;
@@ -7250,6 +7324,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.AddRange(_podcastTracks);
 			_queueRevision++;
 			_priorityNext = null;
+			ResetShuffleLocked();
 			_currentListId = "radio_" + _podcastChannel;
 			_currentList = "网易云播客";
 			_trackFirst = 1;
@@ -7696,6 +7771,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_currentList = "私人 FM";
 					_trackFirst = 1;
 					_priorityNext = null;
+					ResetShuffleLocked();
 				}
 			}
 			Util.Log("fm refill got " + (fresh == null ? 0 : fresh.Count) + " tracks");
@@ -8091,7 +8167,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_currentListId = "search-" + _searchSerial.ToString(CultureInfo.InvariantCulture);
 				_currentList = "搜索结果";
 				_trackFirst = 1;
-				_shuffleHistory.Clear();
+				ResetShuffleLocked();
 				_priorityNext = 0;
 				_queueRevision++;
 				return;
@@ -9636,6 +9712,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.AddRange(_searchResults);
 			_queueRevision++;
 			_priorityNext = null;
+			ResetShuffleLocked();
 			_currentList = "搜索结果";
 			_currentListId = "search-" + _searchSerial.ToString(CultureInfo.InvariantCulture);
 			_trackFirst = 1;
@@ -10076,133 +10153,181 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		List<RecentEntry> recentRows;
 		List<string> missingIds;
 		string uiRev;
+		List<string> localStateRows;
+		List<string> localRowLines;
+		List<string> localFavoriteLines;
+		int queueMatchCount;
 		lock (_lock)
 		{
 			// 1.5.6 only consumes new browser rows when status.ui_rev equals the file's ui_rev.
 			// Compute the browser body and bump ui_rev under the same lock that snapshots the
 			// state rows, after UpdateCovers may have flipped cover_loading: an async browse
 			// writeback cannot land between the sync and the snapshot, so the state never
-			// carries new rows/offset under the old revision.
-			SyncBrowserRevision();
-			uiRev = UiRev;
-			state = _state;
-			account = _account;
-			notice = _notice;
-			currentList = _currentList;
-			currentListId = _currentListId;
-			// 1.5.3 compares source to the helper's own vocabulary before it confirms a play and
-			// opens the Now page; publishing the list id here made that confirm never fire.
-			source = string.Equals(currentListId, "local", StringComparison.Ordinal) ? "local" : "online";
-			index2 = _index;
-			trackFirst = _trackFirst;
-			count = _queueTracks.Count;
-			lyricsEnabled = _lyricsEnabled;
-			stopOnGameExit = _stopOnGameExit;
-			automix = _automix;
-			quality = _quality;
-			order = _order;
-			_ = _key;
-			matrix = _matrix;
-			list = new List<Playlist>(_lists);
-			list2 = new List<Playlist>(_recommended);
-			list3 = new List<Track>(_queueTracks);
-			list4 = new List<Track>(_searchResults);
-			list5 = new List<RadioChannel>(_radios);
-			list6 = new List<Track>(_podcastTracks);
-			list7 = new List<LyricLine>(_lyricsRows);
-			previewRevision = _lyricPreviewRevision;
-			searchSerial = _searchSerial;
-			searchKeyword = _searchKeyword;
-			searchState = _searchState;
-			searchMore = _searchMore;
-			searchOffset = _searchOffset;
-			radioState = _radioState;
-			radioKeyword = _radioKeyword;
-			radioMore = _radioMore;
-			radioOffset = _radioOffset;
-			radioSerial = _radioSerial;
-			podcastState = _podcastState;
-			podcastMore = _podcastMore;
-			podcastOffset = _podcastOffset;
-			recommendState = _recommendState;
-			text2 = _coverPreviewKey;
-			text3 = _coverTextureKey;
-			text4 = _miniKey;
-			coverLoading = _coverLoading;
-			podcastChannel = _podcastChannel;
-			podcastFilter = _podcastFilter;
-			podcastFilterSerial = _podcastFilterSerial;
-			recommendMore = _recommendMore;
-			accountLoading = _accountLoading;
-			blocked = _blocked;
-			offset = _lyricOffset;
-			recovery = _recovery;
-			lyricWindow = _lyricWindow;
-			dictionary = new Dictionary<string, string>(_recommendTiles, StringComparer.Ordinal);
-			dictionary2 = new Dictionary<string, string>(_recommendKeys, StringComparer.Ordinal);
-			dictionary3 = new Dictionary<string, string>(_listTiles, StringComparer.Ordinal);
-			dictionary4 = new Dictionary<string, string>(_listKeys, StringComparer.Ordinal);
-			hashSet = new HashSet<string>(_visibleLists, StringComparer.Ordinal);
-			queueQuery = _queueQuery;
-			queueFirst = _queueMatchFirst;
-			recentRows = new List<RecentEntry>(_recent);
-			missingIds = new List<string>(_recentMissing);
-			if (index2 >= 0 && index2 < list3.Count)
+			// carries new rows/offset under the old revision. _localGate is held across the whole
+			// snapshot too: the local rows are written from the UI thread and the scan worker
+			// (which only takes _localGate), so the browser body, the local rows and ui_rev must
+			// all describe the same local state.
+			lock (_localGate)
 			{
-				value = list3[index2].Title;
-				value2 = list3[index2].Artist;
-				num2 = list3[index2].Duration;
-			}
-			if (Player != null)
-			{
-				PlaybackStatus playerStatus = Player.StatusSnapshot();
-				num3 = Player.Volume;
-				num = playerStatus.Pos;
-				if (num2 <= 0.0)
+				SyncBrowserRevision();
+				state = _state;
+				account = _account;
+				notice = _notice;
+				currentList = _currentList;
+				currentListId = _currentListId;
+				// 1.5.3 compares source to the helper's own vocabulary before it confirms a play and
+				// opens the Now page; publishing the list id here made that confirm never fire.
+				source = string.Equals(currentListId, "local", StringComparison.Ordinal) ? "local" : "online";
+				index2 = _index;
+				trackFirst = _trackFirst;
+				count = _queueTracks.Count;
+				lyricsEnabled = _lyricsEnabled;
+				stopOnGameExit = _stopOnGameExit;
+				automix = _automix;
+				quality = _quality;
+				order = _order;
+				_ = _key;
+				matrix = _matrix;
+				list = new List<Playlist>(_lists);
+				list2 = new List<Playlist>(_recommended);
+				list3 = new List<Track>(_queueTracks);
+				list4 = new List<Track>(_searchResults);
+				list5 = new List<RadioChannel>(_radios);
+				list6 = new List<Track>(_podcastTracks);
+				list7 = new List<LyricLine>(_lyricsRows);
+				previewRevision = _lyricPreviewRevision;
+				searchSerial = _searchSerial;
+				searchKeyword = _searchKeyword;
+				searchState = _searchState;
+				searchMore = _searchMore;
+				searchOffset = _searchOffset;
+				radioState = _radioState;
+				radioKeyword = _radioKeyword;
+				radioMore = _radioMore;
+				radioOffset = _radioOffset;
+				radioSerial = _radioSerial;
+				podcastState = _podcastState;
+				podcastMore = _podcastMore;
+				podcastOffset = _podcastOffset;
+				recommendState = _recommendState;
+				text2 = _coverPreviewKey;
+				text3 = _coverTextureKey;
+				text4 = _miniKey;
+				coverLoading = _coverLoading;
+				podcastChannel = _podcastChannel;
+				podcastFilter = _podcastFilter;
+				podcastFilterSerial = _podcastFilterSerial;
+				recommendMore = _recommendMore;
+				accountLoading = _accountLoading;
+				blocked = _blocked;
+				offset = _lyricOffset;
+				recovery = _recovery;
+				lyricWindow = _lyricWindow;
+				dictionary = new Dictionary<string, string>(_recommendTiles, StringComparer.Ordinal);
+				dictionary2 = new Dictionary<string, string>(_recommendKeys, StringComparer.Ordinal);
+				dictionary3 = new Dictionary<string, string>(_listTiles, StringComparer.Ordinal);
+				dictionary4 = new Dictionary<string, string>(_listKeys, StringComparer.Ordinal);
+				hashSet = new HashSet<string>(_visibleLists, StringComparer.Ordinal);
+				queueQuery = _queueQuery;
+				queueFirst = _queueMatchFirst;
+				recentRows = new List<RecentEntry>(_recent);
+				missingIds = new List<string>(_recentMissing);
+				if (index2 >= 0 && index2 < list3.Count)
 				{
-					num2 = playerStatus.Dur;
+					value = list3[index2].Title;
+					value2 = list3[index2].Artist;
+					num2 = list3[index2].Duration;
 				}
-				flag = Player.Active && !Player.AwaitingPlay && !_seeking && TrackDuration() > 0.0;
-			}
-			else
-			{
-				flag = false;
-			}
-			if (lyricsEnabled)
-			{
-				switch (state)
+				if (Player != null)
 				{
-				case "playing":
-				case "paused":
-				case "buffering":
+					PlaybackStatus playerStatus = Player.StatusSnapshot();
+					num3 = Player.Volume;
+					num = playerStatus.Pos;
+					if (num2 <= 0.0)
+					{
+						num2 = playerStatus.Dur;
+					}
+					flag = Player.Active && !Player.AwaitingPlay && !_seeking && TrackDuration() > 0.0;
+				}
+				else
 				{
-					double num4 = num + offset / 1000.0;
-					int num5 = -1;
-					for (int i = 0; i < list7.Count && list7[i].At <= num4; i++)
+					flag = false;
+				}
+				if (lyricsEnabled)
+				{
+					switch (state)
 					{
-						num5 = i;
-					}
-					index = num5;
-					if (num5 < 0)
+					case "playing":
+					case "paused":
+					case "buffering":
 					{
-						break;
-					}
-					LyricLine lyricLine = list7[num5];
-					value3 = lyricLine.Text;
-					value6 = lyricLine.Translation;
-					value4 = ((num5 > 0) ? list7[num5 - 1].Text : "");
-					for (int j = num5 + 1; j < list7.Count; j++)
-					{
-						if (!string.IsNullOrEmpty(list7[j].Text))
+						double num4 = num + offset / 1000.0;
+						int num5 = -1;
+						for (int i = 0; i < list7.Count && list7[i].At <= num4; i++)
 						{
-							value5 = list7[j].Text;
+							num5 = i;
+						}
+						index = num5;
+						if (num5 < 0)
+						{
 							break;
 						}
+						LyricLine lyricLine = list7[num5];
+						value3 = lyricLine.Text;
+						value6 = lyricLine.Translation;
+						value4 = ((num5 > 0) ? list7[num5 - 1].Text : "");
+						for (int j = num5 + 1; j < list7.Count; j++)
+						{
+							if (!string.IsNullOrEmpty(list7[j].Text))
+							{
+								value5 = list7[j].Text;
+								break;
+							}
+						}
+						text = Marks(lyricLine, num4);
+						break;
 					}
-					text = Marks(lyricLine, num4);
-					break;
+					}
 				}
+				// The local rows and the queue-filter rows must be fixed before ui_rev is read:
+				// a command landing between SyncBrowserRevision and these snapshots would otherwise
+				// pair its new rows with the old revision in ncm_state.txt.
+				localMode = _localMode;
+				localQuery = _localQuery;
+				localStateRows = new List<string>
+				{
+					"source=" + source,
+					"local_notice=" + Util.Clean(_localNotice),
+					"local_busy=" + (_localBusy ? 1 : 0),
+					"local_ready=" + (_localReady ? 1 : 0),
+					"local_folder=" + Util.Clean(_localFolder),
+					"local_root=" + Util.Clean(_localFolders.FirstOrDefault() ?? LocalDefaultFolder),
+					"local_serial=" + _localFirst.ToString(CultureInfo.InvariantCulture),
+					"local_first=" + _localFirst.ToString(CultureInfo.InvariantCulture),
+					"local_total=" + _localTracks.Count.ToString(CultureInfo.InvariantCulture),
+					"local_query=" + Util.Clean(_localQuery),
+					"local_mode=" + Util.Clean(_localMode),
+					"local_group=" + Util.Clean(_localGroup),
+					"local_indexing=" + (_localIndexing ? 1 : 0),
+					"local_playing=" + (_localPlaying ? 1 : 0)
+				};
+				List<LocalTrack> visibleLocal = localMode == "favorites" ? FavoriteBrowseRows(localQuery) : LocalVisible();
+				// The mod's reader stops at ten local_row rows and re-parses this file five times a
+				// second, so only the first page goes out: the whole library (up to 5000 rows) bought
+				// nothing but a 0.1-0.4 MB write on every tick. A mod without ui_rev still finds its
+				// first ten rows here; ncm_browser.txt keeps paging the F7 view.
+				localRowLines = new List<string>();
+				foreach (LocalTrack local in visibleLocal.Take(LocalUiPageSize))
+				{
+					localRowLines.Add("local_row=" + local.Id + "\t" + Util.Clean(local.Title) + "\t" + Util.Clean(local.Artist) + "\t" + Util.Clean(local.Album));
 				}
+				localFavoriteLines = new List<string>();
+				AppendLocalFavoriteRows(localFavoriteLines, visibleLocal.Take(LocalUiPageSize));
+				queueMatchCount = queueQuery.Length == 0 ? 0 : list3.Count(t => QueueMatch(t, queueQuery));
+				_queueMatchCount = queueMatchCount;
+				// Read ui_rev last: SyncBrowserRevision above may have bumped it for the browser body
+				// built from these same rows, and every row this frame carries is already snapshotted.
+				uiRev = UiRev;
 			}
 		}
 		if (!string.IsNullOrEmpty(blocked))
@@ -10272,34 +10397,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			"mini_texture_key=" + text4,
 			"cover_loading=" + (coverLoading ? "1" : "0")
 		};
-		lock (_localGate)
-		{
-			localMode = _localMode;
-			localQuery = _localQuery;
-			list8.Add("source=" + source);
-			list8.Add("local_notice=" + Util.Clean(_localNotice));
-			list8.Add("local_busy=" + (_localBusy ? 1 : 0));
-			list8.Add("local_ready=" + (_localReady ? 1 : 0));
-			list8.Add("local_folder=" + Util.Clean(_localFolder));
-			list8.Add("local_root=" + Util.Clean(_localFolders.FirstOrDefault() ?? LocalDefaultFolder));
-			list8.Add("local_serial=" + _localFirst.ToString(CultureInfo.InvariantCulture));
-			list8.Add("local_first=" + _localFirst.ToString(CultureInfo.InvariantCulture));
-			list8.Add("local_total=" + _localTracks.Count.ToString(CultureInfo.InvariantCulture));
-			list8.Add("local_query=" + Util.Clean(_localQuery));
-			list8.Add("local_mode=" + Util.Clean(_localMode));
-			list8.Add("local_group=" + Util.Clean(_localGroup));
-			list8.Add("local_indexing=" + (_localIndexing ? 1 : 0));
-			list8.Add("local_playing=" + (_localPlaying ? 1 : 0));
-		}
+		list8.AddRange(localStateRows);
 		list8.Add("resume_title=" + Util.Clean(_resumeTitle));
 		list8.Add("resume_pos=" + Math.Max(0.0, _resumePos).ToString("0.000", CultureInfo.InvariantCulture));
 		list8.Add("playback_fault=" + Util.Clean(_playbackFault));
 		list8.Add("ui_protocol=2");
 		list8.Add("ui_open=" + (_uiOpen ? 1 : 0));
 		list8.Add("ui_rev=" + uiRev);
-		_queueMatchCount = queueQuery.Length == 0 ? 0 : list3.Count(t => QueueMatch(t, queueQuery));
 		list8.Add("queue_query=" + Util.Clean(queueQuery));
-		list8.Add("queue_match_count=" + _queueMatchCount.ToString(CultureInfo.InvariantCulture));
+		list8.Add("queue_match_count=" + queueMatchCount.ToString(CultureInfo.InvariantCulture));
 		list8.Add("queue_match_first=" + queueFirst.ToString(CultureInfo.InvariantCulture));
 		foreach (Track hit in list3.Where(t => queueQuery.Length > 0 && QueueMatch(t, queueQuery)).Take(15))
 		{
@@ -10313,16 +10419,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			list8.Add("recent_missing=" + Util.Clean(id));
 		}
-		List<LocalTrack> visibleLocal = localMode == "favorites" ? FavoriteBrowseRows(localQuery) : LocalVisible();
-		// The mod's reader stops at ten local_row rows and re-parses this file five times a
-		// second, so only the first page goes out: the whole library (up to 5000 rows) bought
-		// nothing but a 0.1-0.4 MB write on every tick. A mod without ui_rev still finds its
-		// first ten rows here; ncm_browser.txt keeps paging the F7 view.
-		foreach (LocalTrack local in visibleLocal.Take(LocalUiPageSize))
-		{
-			list8.Add("local_row=" + local.Id + "\t" + Util.Clean(local.Title) + "\t" + Util.Clean(local.Artist) + "\t" + Util.Clean(local.Album));
-		}
-		AppendLocalFavoriteRows(list8, visibleLocal.Take(LocalUiPageSize));
+		list8.AddRange(localRowLines);
+		list8.AddRange(localFavoriteLines);
 		list8.Add("audio_preference=" + (string.IsNullOrEmpty(_audioDeviceKey) ? "default" : Util.Clean(_audioDeviceKey)));
 		list8.Add("audio_output=" + Util.Clean(_audioOutput));
 		list8.Add("audio_fallback=" + (_audioFallback ? 1 : 0));
