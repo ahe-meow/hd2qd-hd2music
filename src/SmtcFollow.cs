@@ -219,6 +219,10 @@ internal sealed class SmtcSnapshot
 	public double NextAt;
 	public bool HasPrevious;
 	public bool HasNext;
+	/// <summary>Start/end of the active line in playback seconds (-1 when unknown): the mod's
+	/// SMTC timeline and hover preview read lyric_at / lyric_until like the online rows.</summary>
+	public double LyricAt = -1;
+	public double LyricUntil = -1;
 	/// <summary>True when the player's own media properties carried lyric text (current or
 	/// next line). Missing lyrics is the normal case for most external players; only then may
 	/// the opt-in online lookup fill the timeline.</summary>
@@ -557,6 +561,14 @@ internal static class SmtcStateLines
 			rows.Add("cover_key=" + Util.Clean(snapshot.CoverKey));
 			rows.Add("cover_texture_key=" + Util.Clean(snapshot.CoverTextureKey));
 			rows.Add("mini_texture_key=" + Util.Clean(snapshot.MiniKey));
+		}
+		if (live && snapshot.LyricAt >= 0)
+		{
+			rows.Add("lyric_at=" + snapshot.LyricAt.ToString("0.000", CultureInfo.InvariantCulture));
+			if (snapshot.LyricUntil >= 0)
+			{
+				rows.Add("lyric_until=" + snapshot.LyricUntil.ToString("0.000", CultureInfo.InvariantCulture));
+			}
 		}
 		if (live && snapshot.HasPrevious)
 		{

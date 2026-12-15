@@ -45,72 +45,118 @@ internal static class OnlineLyricFallback
             return empty;
         }
         Func<bool> current = () => stillCurrent == null || stillCurrent();
-        string query = Join(title, artist, album);
-        if (string.IsNullOrEmpty(query) || !current())
+        List<string> titles = TitleCandidates(title);
+        if (titles.Count == 0 || !current())
         {
             return empty;
         }
 
-        string songmid = "";
-        try
+        // QQ 音乐 search: the desktop client envelope (ct=19, cv=1859, uin=0) and the req_1
+        // node are required or the service answers an empty songlist; the song list arrives as
+        // {"songlist":{"list":[...]}} (or {"song":{"list":[...]}}), not a bare array.
+        foreach (string candidate in titles)
         {
-            var entry = new Dictionary<string, object>
+            string query = Join(candidate, artist, album);
+            if (string.IsNullOrEmpty(query))
             {
-                { "module", SearchModule },
-                { "method", SearchMethod },
-                { "param", new Dictionary<string, object>
-                    {
-                        { "query", query }, { "page_num", 1 }, { "num_per_page", 10 }
-                    }
-                }
-            };
-            var payload = new Dictionary<string, object>
-            {
-                { "comm", new Dictionary<string, object> { { "ct", 24 }, { "cv", 0 } } },
-                { SearchModule, entry }
-            };
-            string searchUrl = QqSearchUrl + HttpJson.Query(new Dictionary<string, string>
-            {
-                { "g_tk", "5381" }, { "format", "json" }, { "data", Util.Serialize(payload) }
-            });
+                continue;
+            }
             if (!current())
             {
                 return empty;
             }
-            Dictionary<string, object> root = Util.Obj(Util.Parse(send(searchUrl)));
-            Dictionary<string, object> body = Walk(Walk(Walk(root, "req"), "data"), "body");
-            foreach (object item in Util.List(body != null && body.TryGetValue("songlist", out object list) ? list : null))
-            {
-                songmid = Util.Str(Util.Obj(item), "songmid");
-                if (!string.IsNullOrEmpty(songmid))
-                {
-                    break;
-                }
-            }
-        }
-        catch
-        {
-            // A malformed or unreachable search is a miss, not a reason to fail playback.
-        }
-
-        if (!string.IsNullOrEmpty(songmid) && current())
-        {
+            string songmid = "";
             try
             {
-                string lyricUrl = QqLyricUrl + HttpJson.Query(new Dictionary<string, string>
+                var entry = new Dictionary<string, object>
                 {
-                    { "songmid", songmid }, { "g_tk", "5381" }, { "format", "json" }, { "nobase64", "1" }
+                    { "module", SearchModule },
+                    { "method", SearchMethod },
+                    { "param", new Dictionary<string, object>
+                        {
+                            { "query", query }, { "page_num", 1 }, { "num_per_page", 10 }, { "search_type", 0 }
+                        }
+                    }
+                };
+                var payload = new Dictionary<string, object>
+                {
+                    { "comm", new Dictionary<string, object> { { "ct", 19 }, { "cv", 1859 }, { "uin", "0" } } },
+                    { "req_1", entry }
+                };
+                string searchUrl = QqSearchUrl + HttpJson.Query(new Dictionary<string, string>
+                {
+                    { "g_tk", "5381" }, { "format", "json" }, { "data", Util.Serialize(payload) }
                 });
                 if (!current())
                 {
                     return empty;
                 }
-                Dictionary<string, object> lyricRoot = Util.Obj(Util.Parse(send(lyricUrl)));
-                string lyric = Plain(Util.Str(lyricRoot, "lyric"));
-                string translation = Plain(Util.Str(lyricRoot, "translyric"));
-                if (!string.IsNullOrEmpty(lyric) && current())
+                Dictionary<string, object> root = Util.Obj(Util.Parse(send(searchUrl)));
+                Dictionary<string, object> node = ResponseNode(root);
+                Dictionary<string, object> body = node == null ? null : Walk(Walk(node, "data"), "body");
+                songmid = ExtractSongMid(body);
+            }
+            catch
+            {
+                // A malformed or unreachable search is a miss, not a reason to fail playback.
+            }
+
+            if (!string.IsNullOrEmpty(songmid) && current())
+            {
+                try
                 {
-                    List<LyricLine> rows = Lyrics.Build("", lyric, translation);
+                    string lyricUrl = QqLyricUrl + HttpJson.Query(new Dictionary<string, string>
+                    {
+                        { "songmid", songmid }, { "g_tk", "5381" }, { "format", "json" }, { "nobase64", "1" }
+                    });
+                    if (!current())
+                    {
+                        return empty;
+                    }
+                    Dictionary<string, object> lyricRoot = Util.Obj(Util.Parse(send(lyricUrl)));
+                    string lyric = Plain(Util.Str(lyricRoot, "lyric"));
+                    string translation = Plain(Util.Str(lyricRoot, "translyric"));
+                    if (!string.IsNullOrEmpty(lyric) && current())
+                    {
+                        List<LyricLine> rows = Lyrics.Build("", lyric, translation);
+                        if (rows.Count > 0)
+                        {
+                            return rows;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fall through to the next candidate / LRCLIB with the same metadata.
+                }
+            }
+        }
+
+        // LRCLIB exact lookup: decorated SMTC titles ("… (单曲)") 404 on the raw title, so the
+        // bracket-stripped candidate is tried after the raw one.
+        foreach (string candidate in titles)
+        {
+            if (!current())
+            {
+                return empty;
+            }
+            try
+            {
+                string lrclibUrl = LrclibUrl + HttpJson.Query(new Dictionary<string, string>
+                {
+                    { "track_name", candidate },
+                    { "artist_name", artist ?? "" },
+                    { "duration", durationSec.ToString(CultureInfo.InvariantCulture) }
+                });
+                if (!current())
+                {
+                    return empty;
+                }
+                Dictionary<string, object> lrclibRoot = Util.Obj(Util.Parse(send(lrclibUrl)));
+                string synced = Util.Str(lrclibRoot, "syncedLyrics");
+                if (!string.IsNullOrEmpty(synced) && current())
+                {
+                    List<LyricLine> rows = Lyrics.Build("", synced, "");
                     if (rows.Count > 0)
                     {
                         return rows;
@@ -119,41 +165,130 @@ internal static class OnlineLyricFallback
             }
             catch
             {
-                // Fall through to LRCLIB with the same metadata.
             }
         }
+        return empty;
+    }
 
-        if (!current())
+    /// <summary>Title variants for the online lookup: the raw SMTC title first, then the same
+    /// title with trailing bracket qualifiers ("(单曲)", "(Live)", "【…】", …) stripped. NetEase
+    /// desktop publishes such suffixes in SMTC and neither QQ search nor LRCLIB accepts them.</summary>
+    internal static List<string> TitleCandidates(string title)
+    {
+        var list = new List<string>();
+        string raw = (title ?? "").Trim();
+        if (raw.Length == 0)
         {
-            return empty;
+            return list;
         }
-        try
+        list.Add(raw);
+        string cleaned = StripBracketSuffixes(raw);
+        if (cleaned.Length > 0 && !string.Equals(cleaned, raw, StringComparison.Ordinal))
         {
-            string lrclibUrl = LrclibUrl + HttpJson.Query(new Dictionary<string, string>
+            list.Add(cleaned);
+        }
+        return list;
+    }
+
+    static string StripBracketSuffixes(string title)
+    {
+        string text = title;
+        while (true)
+        {
+            string trimmed = text.TrimEnd();
+            if (trimmed.Length < 3)
             {
-                { "track_name", title ?? "" },
-                { "artist_name", artist ?? "" },
-                { "duration", durationSec.ToString(CultureInfo.InvariantCulture) }
-            });
-            if (!current())
-            {
-                return empty;
+                break;
             }
-            Dictionary<string, object> lrclibRoot = Util.Obj(Util.Parse(send(lrclibUrl)));
-            string synced = Util.Str(lrclibRoot, "syncedLyrics");
-            if (!string.IsNullOrEmpty(synced) && current())
+            char close = trimmed[trimmed.Length - 1];
+            char open = close == ')' ? '(' : close == '）' ? '（' : close == ']' ? '[' : close == '】' ? '【' : '\0';
+            if (open == '\0')
             {
-                List<LyricLine> rows = Lyrics.Build("", synced, "");
-                if (rows.Count > 0)
+                break;
+            }
+            int depth = 0;
+            int start = -1;
+            for (int i = trimmed.Length - 1; i >= 0; i--)
+            {
+                char c = trimmed[i];
+                if (c == close)
                 {
-                    return rows;
+                    depth++;
+                }
+                else if (c == open)
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        start = i;
+                        break;
+                    }
+                }
+            }
+            if (start <= 0)
+            {
+                break;
+            }
+            string inner = trimmed.Substring(start + 1, trimmed.Length - start - 2).Trim();
+            if (inner.Length == 0 || inner.Length > 60 || inner.IndexOf('\n') >= 0)
+            {
+                break;
+            }
+            text = trimmed.Substring(0, start).TrimEnd();
+        }
+        return text;
+    }
+
+    static Dictionary<string, object> ResponseNode(Dictionary<string, object> root)
+    {
+        if (root == null)
+        {
+            return null;
+        }
+        Dictionary<string, object> node = Walk(root, "req_1");
+        if (node == null)
+        {
+            node = Walk(root, SearchModule);
+        }
+        if (node == null)
+        {
+            node = Walk(root, "req");
+        }
+        return node;
+    }
+
+    static string ExtractSongMid(Dictionary<string, object> body)
+    {
+        if (body == null)
+        {
+            return "";
+        }
+        object value;
+        foreach (string key in new[] { "songlist", "song" })
+        {
+            if (!body.TryGetValue(key, out value))
+            {
+                continue;
+            }
+            Dictionary<string, object> holder = Util.Obj(value);
+            IEnumerable<object> items = holder != null
+                ? Util.List(holder.TryGetValue("list", out object inner) ? inner : null)
+                : Util.List(value);
+            foreach (object item in items)
+            {
+                Dictionary<string, object> row = Util.Obj(item);
+                string songmid = Util.Str(row, "songmid");
+                if (string.IsNullOrEmpty(songmid))
+                {
+                    songmid = Util.Str(row, "mid");
+                }
+                if (!string.IsNullOrEmpty(songmid))
+                {
+                    return songmid;
                 }
             }
         }
-        catch
-        {
-        }
-        return empty;
+        return "";
     }
 
     static Dictionary<string, object> Walk(Dictionary<string, object> obj, string key)

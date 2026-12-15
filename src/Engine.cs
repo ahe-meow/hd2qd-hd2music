@@ -8236,6 +8236,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		snapshot.LyricIndex = index;
 		snapshot.Lyric = index >= 0 ? (rows[index].Text ?? "") : "";
 		snapshot.LyricTranslation = index >= 0 ? (rows[index].Translation ?? "") : "";
+		snapshot.LyricAt = index >= 0 ? rows[index].At : -1;
+		snapshot.LyricUntil = -1;
 		snapshot.HasPrevious = false;
 		snapshot.PreviousLyric = "";
 		snapshot.PreviousTranslation = "";
@@ -8258,6 +8260,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			snapshot.NextLyric = rows[next].Text ?? "";
 			snapshot.NextTranslation = rows[next].Translation ?? "";
 			snapshot.NextAt = rows[next].At;
+		}
+		if (index >= 0)
+		{
+			snapshot.LyricUntil = snapshot.HasNext
+				? snapshot.NextAt
+				: (snapshot.Duration > snapshot.LyricAt ? snapshot.Duration : snapshot.LyricAt + 1.0);
 		}
 	}
 

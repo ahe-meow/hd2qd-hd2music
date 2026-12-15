@@ -3234,7 +3234,7 @@ namespace Hd2Qd.HD2Music.Verify
             Type linesType = asm.GetType("Hd2Qd.HD2Music.SmtcStateLines", true);
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
             Type uiType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
-            foreach (string name in new[] { "HasPlayerLyric", "LyricTranslation", "NextTranslation", "PreviousTranslation" })
+            foreach (string name in new[] { "HasPlayerLyric", "LyricTranslation", "NextTranslation", "PreviousTranslation", "LyricAt", "LyricUntil" })
             {
                 if (snapshotType.GetField(name) == null)
                 {
@@ -3300,7 +3300,8 @@ namespace Hd2Qd.HD2Music.Verify
             snapshotType.GetField("Position").SetValue(tail, 12.0);
             apply.Invoke(null, new object[] { tail, rows });
             if (fieldText(tail, "Lyric") != "第三句" || fieldBool(tail, "HasNext")
-                || fieldText(tail, "NextLyric") != "")
+                || fieldText(tail, "NextLyric") != "" || Math.Abs(fieldNum(tail, "LyricAt") - 9.0) > 0.001
+                || Math.Abs(fieldNum(tail, "LyricUntil") - 10.0) > 0.001)
             {
                 Fail("SMTC online lyric: the last line must have no next cue (lyric=" + fieldText(tail, "Lyric")
                     + ", hasNext=" + fieldBool(tail, "HasNext") + ")");
@@ -3312,6 +3313,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string want in new[]
             {
                 "lyric=第二句", "lyric_translation=T2", "next_lyric=第三句", "next_lyric_translation=T3",
+                "lyric_at=4.000", "lyric_until=9.000",
                 "world_timed=previous\t0\t0.000\t第一句\tT1", "world_timed=next\t2\t9.000\t第三句\tT3"
             })
             {
@@ -21003,18 +21005,18 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.8.2"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.2</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.2"))
+            if (version == null || version.ToString(3) != "2.8.3"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.3</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.3"))
             {
-                Fail("upstream gap final gate: release version is not 2.8.2 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.8.3 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.2 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.3 are in place");
         }
 
         /// <summary>Final gate for the mania 1.5.0 coupling-fix branch. Pins the six production
-        /// seams delivered by Tasks 1-7, the 2.8.2 release bump and the research-doc verdicts
+        /// seams delivered by Tasks 1-7, the 2.8.3 release bump and the research-doc verdicts
         /// (fixed gaps closed, intentional divergences and unverified items untouched). Reads
         /// sources and the loaded assembly; writes nothing.</summary>
         static void CheckManiaCouplingFinalGate(Assembly asm)
@@ -21040,11 +21042,11 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.8.2"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.2</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.2"))
+            if (version == null || version.ToString(3) != "2.8.3"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.3</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.3"))
             {
-                Fail("mania coupling final gate: release version is not 2.8.2 in the assembly, project file and status bar");
+                Fail("mania coupling final gate: release version is not 2.8.3 in the assembly, project file and status bar");
                 return;
             }
 
@@ -21098,7 +21100,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
 
-            Pass("mania coupling final gate: six seams, version 2.8.2 and research verdicts are in place");
+            Pass("mania coupling final gate: six seams, version 2.8.3 and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
@@ -22415,7 +22417,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("pending play: SearchPlay/PodcastPlay/list-id/Root/_lockedOut/Player seams are missing");
                 return;
             }
-            // The online helper (2.8.2 holder and the 1.5.3 helper) publishes search-<serial>;
+            // The online helper (2.8.3 holder and the 1.5.3 helper) publishes search-<serial>;
             // the delegate must accept both that id and the bare "search" one, and echo it back.
             string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
             string delegateBody = MethodBody(engineSource, "void DelegateSearchPlay(int index)");
@@ -23024,7 +23026,10 @@ namespace Hd2Qd.HD2Music.Verify
                     if (!decoded.Contains("g_tk=5381") || !decoded.Contains("format=json")
                         || !decoded.Contains("music.search.SearchCgiService") || !decoded.Contains("DoSearchForQQMusicDesktop"))
                         throw new InvalidOperationException("QQ search lost a pinned field: " + decoded);
-                    return "{\"req\":{\"data\":{\"body\":{\"songlist\":[{\"songmid\":\"MOCKMID\"}]}}}}";
+                    if (!decoded.Contains("\"ct\":19") || !decoded.Contains("\"cv\":1859")
+                        || !decoded.Contains("\"req_1\"") || !decoded.Contains("\"search_type\":0"))
+                        throw new InvalidOperationException("QQ search body lost the desktop client envelope: " + decoded);
+                    return "{\"req_1\":{\"data\":{\"body\":{\"songlist\":{\"list\":[{\"songmid\":\"MOCKMID\"}]}}}}}";
                 }
                 if (decoded.Contains("c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"))
                 {
@@ -23049,7 +23054,7 @@ namespace Hd2Qd.HD2Music.Verify
                 fbSeen.Add(url);
                 string decoded = Uri.UnescapeDataString(url);
                 if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
-                    return "{\"req\":{\"data\":{\"body\":{\"songlist\":[]}}}}";
+                    return "{\"req_1\":{\"data\":{\"body\":{\"songlist\":{\"list\":[]}}}}}";
                 if (decoded.Contains("c.y.qq.com")) throw new InvalidOperationException("QQ miss must not request a lyric");
                 if (decoded.Contains("lrclib.net/api/get"))
                 {
@@ -23065,6 +23070,44 @@ namespace Hd2Qd.HD2Music.Verify
             if (fbList.Count != 1 || textOf(fbList[0]) != "LRCLIB line" || fbSeen.Count != 2)
             {
                 Fail("online lyric: QQ-miss/LRCLIB-hit fixture returned " + fbList.Count + " rows over " + fbSeen.Count + " requests");
+                return;
+            }
+
+            // A decorated SMTC title ("(单曲)") misses raw QQ/LRCLIB but must match once the
+            // trailing bracket suffix is stripped for the fallback query.
+            var decSeen = new List<string>();
+            Func<string, string> decorated = url =>
+            {
+                decSeen.Add(url);
+                string decoded = Uri.UnescapeDataString(url);
+                if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                {
+                    if (!decoded.Contains("\"req_1\"")) throw new InvalidOperationException("QQ search lost req_1: " + decoded);
+                    return "{\"req_1\":{\"data\":{\"body\":{\"songlist\":{\"list\":[]}}}}}";
+                }
+                if (decoded.Contains("lrclib.net/api/get"))
+                {
+                    if (decoded.Contains("单曲"))
+                        throw new InvalidOperationException("LRCLIB must not be tried with the decorated title: " + decoded);
+                    if (!decoded.Contains("Ain't+No+Love+In+The+Heart+Of+The+City") && !decoded.Contains("Ain't No Love In The Heart Of The City"))
+                        throw new InvalidOperationException("LRCLIB lost the cleaned title: " + decoded);
+                    return "{\"syncedLyrics\":\"[00:03.00]Clean line\"}";
+                }
+                throw new InvalidOperationException("unexpected decorated request: " + url);
+            };
+            object decRows = resolve.Invoke(null, new object[] { "Ain't No Love In The Heart Of The City (单曲)", "Bobby \"Blue\" Bland", "", 231, decorated });
+            var decList = new List<object>();
+            foreach (object row in (System.Collections.IEnumerable)decRows) decList.Add(row);
+            bool cleanedLrclib = false;
+            foreach (string seen in decSeen)
+            {
+                if (seen.Contains("lrclib.net/api/get") && !seen.Contains("单曲"))
+                    cleanedLrclib = true;
+            }
+            if (decList.Count != 1 || textOf(decList[0]) != "Clean line" || !cleanedLrclib)
+            {
+                Fail("online lyric: a decorated (单曲) title must fall back to a cleaned query (rows="
+                    + decList.Count + ", requests=" + decSeen.Count + ")");
                 return;
             }
 
