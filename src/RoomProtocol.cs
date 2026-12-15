@@ -42,11 +42,14 @@ internal sealed class RoomIdentity : IDisposable
 		}
 		else
 		{
-			if (invitation == null || !RoomHex.Hex(invitation, 96, 96))
+			// RoomHex.Hex is lowercase-only: normalize first so an invitation copied through a
+			// chat client in upper case still resolves to the same room credentials.
+			string lower = invitation == null ? null : invitation.ToLowerInvariant();
+			if (!RoomHex.Hex(lower, 96, 96))
 			{
 				throw new ArgumentException("invalid invitation");
 			}
-			Invitation = invitation.ToLowerInvariant();
+			Invitation = lower;
 		}
 		HostFingerprint = Invitation.Substring(32);
 		Shared = RoomHex.Bytes(Invitation.Substring(0, 32));

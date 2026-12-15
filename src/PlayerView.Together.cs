@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -468,8 +469,8 @@ namespace Hd2Qd.HD2Music
             DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 8.0), LastChildFill = false };
             head.Children.Add(SectionLabel("ROOM QUEUE"));
             StackPanel pager = new StackPanel { Orientation = Orientation.Horizontal };
-            pager.Children.Add(RoomBarButton("上一页", delegate { _engine.RoomAct("queue_page", "-24"); }));
-            pager.Children.Add(RoomBarButton("下一页", delegate { _engine.RoomAct("queue_page", "24"); }));
+            pager.Children.Add(RoomBarButton("上一页", delegate { _engine.RoomAct("queue_page", (-RoomPacket.QueueLimit).ToString()); }));
+            pager.Children.Add(RoomBarButton("下一页", delegate { _engine.RoomAct("queue_page", RoomPacket.QueueLimit.ToString()); }));
             _roomQueueCurrent = RoomBarButton("回当前", ScrollRoomQueueToCurrent);
             _roomQueueCurrent.Margin = new Thickness(8.0, 0.0, 0.0, 0.0);
             pager.Children.Add(_roomQueueCurrent);
@@ -562,7 +563,9 @@ namespace Hd2Qd.HD2Music
             {
                 return;
             }
-            _engine.RoomAct("chat", _roomChatInput.Text.Trim());
+            // RoomAct's chat/title arguments are hex-encoded on the game side; encode UI text
+            // the same way, or a raw value like "123456" would be decoded as UTF-8 bytes.
+            _engine.RoomAct("chat", RoomHex.Lower(Encoding.UTF8.GetBytes(_roomChatInput.Text.Trim())));
             _roomChatInput.Clear();
         }
 
@@ -671,7 +674,8 @@ namespace Hd2Qd.HD2Music
             {
                 if (e.Key == Key.Return)
                 {
-                    _engine.RoomAct("title", string.IsNullOrEmpty(_roomTitleInput.Text) ? "-" : _roomTitleInput.Text);
+                    _engine.RoomAct("title", RoomHex.Lower(Encoding.UTF8.GetBytes(
+                        string.IsNullOrEmpty(_roomTitleInput.Text) ? "-" : _roomTitleInput.Text)));
                 }
             };
             settings.Children.Add(_roomTitleInput);
@@ -729,13 +733,23 @@ namespace Hd2Qd.HD2Music
             }
             _roomNickHint.Text = I18n.Text("显示为：") + _engine.RoomName;
             // the row text ("N 人", "加入") is composed from I18n.Text, so a language switch
-            // must rebuild the list; the signature alone would keep the old language
-            string signature = room.LobbyState + "|" + room.LobbyRooms.Count + "|" + I18n.CurrentLang;
+            // must rebuild the list; the signature alone would keep the old language.
+            // Invitation ids (and their visible labels) are part of the signature: a refresh that
+            // swaps one room for another keeps the count, but every row's tag must change.
+            List<LobbyRoom> rooms = room.LobbyRooms ?? new List<LobbyRoom>();
+            var rows = new StringBuilder();
+            foreach (LobbyRoom entry in rooms)
+            {
+                rows.Append(entry.Invitation).Append('|').Append(entry.Host)
+                    .Append('|').Append(entry.Title).Append('|').Append(entry.Members)
+                    .Append('|').Append(entry.Track).Append(';');
+            }
+            string signature = room.LobbyState + "|" + rooms.Count + "|" + I18n.CurrentLang + "|" + rows.ToString();
             if (signature != _roomSignature)
             {
                 _roomSignature = signature;
                 _roomLobbyList.Items.Clear();
-                foreach (LobbyRoom entry in room.LobbyRooms ?? new List<LobbyRoom>())
+                foreach (LobbyRoom entry in rooms)
                 {
                     _roomLobbyList.Items.Add(ReadyRow(new ListBoxItem
                     {

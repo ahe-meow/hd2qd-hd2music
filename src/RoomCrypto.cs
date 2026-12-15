@@ -157,7 +157,11 @@ internal static class RoomHex
 				return false;
 			}
 		}
-		return pattern == null || System.Text.RegularExpressions.Regex.IsMatch(text, pattern);
+		// Anchor inside the group: every call site supplies a bare field pattern (e.g. the
+		// song-id pattern), and IsMatch would otherwise accept a valid id as a substring of
+		// a leading-zero or otherwise invalid one.
+		return pattern == null || System.Text.RegularExpressions.Regex.IsMatch(
+			text, @"\A(?:" + pattern + @")\z");
 	}
 
 	/// <summary>The same printable-character filter the helper applies before it signs a text
@@ -323,8 +327,16 @@ internal static class RoomJson
 	/// checks reject 1700000000000.0, and a silent conversion here would let a forged packet in.</summary>
 	public static Dictionary<string, object> Parse(string payload)
 	{
-		object parsed = Util.Parse(payload);
-		return parsed as Dictionary<string, object>;
+		try
+		{
+			object parsed = Util.Parse(payload);
+			return parsed as Dictionary<string, object>;
+		}
+		catch (Exception)
+		{
+			// A public-topic message can be arbitrary text; a malformed row is not a listing.
+			return null;
+		}
 	}
 
 	public static bool IsInt(object value)

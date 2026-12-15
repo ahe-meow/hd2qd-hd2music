@@ -219,6 +219,10 @@ internal sealed class RoomSession : IDisposable
 	const int WithdrawLimit = 8;
 	const int WithdrawMaxAttempts = 5;
 	const long WithdrawTtlMs = 125000L;
+	// A ready successor is only eligible while it is this fresh (see HandoffPayload). The tick
+	// must prune/cap the set or a guest that drops without a leave grows it without bound.
+	const long SuccessorWindowMs = 145000L;
+	const int SuccessorLimit = 32;
 
 	readonly IRoomHost _host;
 	readonly object _gate = new object();
@@ -837,9 +841,12 @@ internal sealed class RoomSession : IDisposable
 
 	static string decodeHex(string argument)
 	{
-		if (RoomHex.Hex(argument, 96, 96))
+		// Invitations are compared case-sensitively downstream; normalize before validating,
+		// because RoomHex.Hex only accepts lowercase hex and would reject an uppercased code.
+		string lower = argument == null ? null : argument.ToLowerInvariant();
+		if (RoomHex.Hex(lower, 96, 96))
 		{
-			return argument.ToLowerInvariant();
+			return lower;
 		}
 		return "";
 	}
@@ -1100,7 +1107,7 @@ internal sealed class RoomSession : IDisposable
 		KeyValuePair<string, RoomCue>? best = null;
 		foreach (var pair in _successors)
 		{
-			long window = _members.ContainsKey(pair.Key) ? 145000L : 15000L;
+			long window = _members.ContainsKey(pair.Key) ? SuccessorWindowMs : 15000L;
 			if (now - pair.Value.TimeMs > window)
 			{
 				continue;
@@ -1666,6 +1673,22 @@ internal sealed class RoomSession : IDisposable
 					_suggestions.Remove(request);
 				}
 			}
+			// handoff_ready is recorded by the host and keyed by sender; a guest that vanishes
+			// never sends leave, and fresh keys mint new senders. Drop stale successors first,
+			// then bound the set so a long-lived host cannot accumulate them forever. A packet
+			// arriving this tick is fresh (TimeMs ~= wall), so it survives this prune.
+			foreach (string sender in _successors.Keys.ToArray())
+			{
+				if (wall - _successors[sender].TimeMs > SuccessorWindowMs)
+				{
+					_successors.Remove(sender);
+				}
+			}
+			while (_successors.Count > SuccessorLimit)
+			{
+				string oldest = _successors.OrderBy(x => x.Value.TimeMs).First().Key;
+				_successors.Remove(oldest);
+			}
 			if (!string.IsNullOrEmpty(_hostSender) && !_members.ContainsKey(_hostSender) && !_reconnecting)
 			{
 				_reconnecting = true;
@@ -2060,6 +2083,19 @@ internal sealed class RoomSession : IDisposable
 				CurrentBallot(out string ballot, out long serial);
 				UpdateVote(sender, packet.Text("song"), packet.Num("epoch"), false, ballot, serial);
 			}
+			else if (kind == "handoff_ready")
+			{
+				// Only the host records ready successors. This must stay inside this branch,
+				// ahead of the return: a guest's control never reaches the guest-side branch.
+				if (!_successors.TryGetValue(sender, out RoomCue known) || known.TimeMs < packet.Time)
+				{
+					_successors[sender] = new RoomCue
+					{
+						Sender = sender, Identity = packet.Identity ?? "", TimeMs = packet.Time,
+						Name = packet.Text("name")
+					};
+				}
+			}
 			return;
 		}
 		if (!id.Host && sender == _hostSender)
@@ -2091,17 +2127,6 @@ internal sealed class RoomSession : IDisposable
 				_title = packet.Text("title");
 			}
 		}
-		else if (kind == "handoff_ready" && id.Host && packet.Role == "guest")
-		{
-			if (!_successors.TryGetValue(sender, out RoomCue known) || known.TimeMs < packet.Time)
-			{
-				_successors[sender] = new RoomCue
-				{
-					Sender = sender, Identity = packet.Identity ?? "", TimeMs = packet.Time,
-					Name = packet.Text("name")
-				};
-			}
-		}
 	}
 	string _titleSent;
 
@@ -2114,29 +2139,48 @@ internal sealed class RoomSession : IDisposable
 		{
 			return;
 		}
+		// The invitation's fingerprint is the successor's own signing identity. Reuse that key
+		// (a clone, so JoinHandoff disposing the old identity cannot pull it out from under us)
+		// instead of minting a fresh one, and normalize case before comparing hex material.
+		invite = invite.ToLowerInvariant();
 		RoomKey successorKey;
 		byte[] shared;
 		try
 		{
-			successorKey = RoomKey.Create();
+			successorKey = RoomKey.FromPrivate(old.Key.PrivateBlob());
 			shared = RoomHex.Bytes(invite.Substring(0, 32));
 		}
-		catch (Exception)
+		catch (Exception e)
 		{
+			// Only the invited guest's own signing key is cloned here. If the clone fails, the
+			// chosen successor would otherwise sit in a dead topic until presence expiry and
+			// then be stuck on a permanent "房间正在重连…". The invite's fingerprint names it;
+			// non-chosen guests (whose identity differs) still fall through silently.
+			if (old.Key.Identity == invite.Substring(32))
+			{
+				Util.Log("handoff key clone failed for invited successor: " + e.Message);
+				LeaveRoom("", false);
+				// The host-closed room notice already exists in both Lang files: reuse it
+				// rather than introducing new user-visible text here.
+				Notice("主持人已关闭房间");
+			}
 			return;
 		}
-		if (successorKey.Identity != invite.Substring(32))
+		if (shared == null || successorKey.Identity != invite.Substring(32))
 		{
 			successorKey.Dispose();
 			return;
 		}
 		bool wasHost = old.Host;
+		// TakeHandoff only runs on a guest receiving the host's handoff: the successor becomes
+		// the new host, so the promoted identity and membership must both carry Host = true.
+		bool promoted = !wasHost;
 		bool auto = _auto;
 		bool following = _followed != null;
 		string current = _current == null ? "" : _current.Song;
 		string song = packet.Text("song");
-		var next = new RoomIdentity(wasHost, null, successorKey, shared);
-		JoinHandoff(invite, wasHost, next);
+		var next = new RoomIdentity(promoted, invite, successorKey, shared);
+		JoinHandoff(invite, promoted, next);
 		bool followNow;
 		RoomCue cue;
 		var tracks = (packet.Get("tracks") as object[] ?? new object[0]).Cast<string>().ToList();
@@ -2155,7 +2199,7 @@ internal sealed class RoomSession : IDisposable
 			_review = packet.Flag("review");
 			_voting = packet.Flag("voting");
 			_auto = auto;
-			_notice = wasHost ? "上一位主持人已退出，你已接任" : "已切换到新主持人";
+			_notice = promoted ? "上一位主持人已退出，你已接任" : "已切换到新主持人";
 			followNow = !wasHost && song.Length > 0 && current != song;
 			if (!wasHost)
 			{
@@ -2516,7 +2560,17 @@ internal sealed class RoomSession : IDisposable
 					var found = new Dictionary<string, RoomListing>(StringComparer.Ordinal);
 					foreach (string row in rows)
 					{
-						RoomListing listing = RoomListing.Accept(row, Wall());
+						RoomListing listing;
+						try
+						{
+							listing = RoomListing.Accept(row, Wall());
+						}
+						catch (Exception e)
+						{
+							// One junk message on the public topic must not discard the batch.
+							Util.Log("lobby row rejected: " + e.Message);
+							continue;
+						}
 						if (listing != null)
 						{
 							found[listing.Invitation] = listing;
