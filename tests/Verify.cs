@@ -740,6 +740,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckManiaCouplingFinalGate(asm);
             Check153Handshake(asm);
             Check154Handshake(asm);
+            Check156Handshake(asm);
             CheckPinnedDigestGuard(asm);
             CheckPlayEpochGuard(asm);
             CheckPlayIntentFollowUp(asm);
@@ -798,6 +799,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
             gate("1.5.3 handshake", () => Check153Handshake(asm));
             gate("1.5.4 handshake", () => Check154Handshake(asm));
+            gate("1.5.6 handshake", () => Check156Handshake(asm));
             gate("pinned digest", () => CheckPinnedDigestGuard(asm));
             gate("play epoch", () => CheckPlayEpochGuard(asm));
             gate("play intent follow-up", () => CheckPlayIntentFollowUp(asm));
@@ -22931,6 +22933,213 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(temp, true); } catch { }
             }
             Pass("1.5.4 handshake row, import persistence, built-in unlock and channel-key receipt are pinned");
+        }
+
+        /// <summary>1.5.6 rotates the session, stream pin, unlock and receipt channel key while
+        /// keeping the 1.5.3/1.5.4 extended shell. Pin every constant from the release manifest,
+        /// prove the imported/persisted row keeps Extended and its key, and drive Tick() end to
+        /// end with the 1.5.6 channel key.</summary>
+        static void Check156Handshake(Assembly asm)
+        {
+            const string session = "bf30acc9dd7e061f17d65e45";
+            const string streamDigest = "c3b039548ac9783bc97177a1ddbcf232a1f0dd0e0447e770cdbd7431b425e96c";
+            const string unlockDigest = "ec8530c55a2da0a0622c71d44c42c91bc153022f7f81307fb61be31a808bbbc4";
+            const string unlockHex = "87bf4fd857aca3c0c4edc153ad1233653c214a345445094d3802560bf52d7135";
+            const string key156 = "6dee12288fa18601b638c5e67871084f02d3d949ca41d15f68fd3f1f94d9cef5";
+            const string key154 = "1bc005f83a868e1a1e325a88b7de087b69db4fb121d6d7b510834ae83907407e";
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Array rows = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array;
+            object row = null;
+            if (rows != null)
+            {
+                foreach (object candidate in rows)
+                {
+                    if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), session))
+                    {
+                        row = candidate;
+                        break;
+                    }
+                }
+            }
+            if (row == null)
+            {
+                Fail("DataHub does not pin the 1.5.6 handshake payload");
+                return;
+            }
+            Type payload = row.GetType();
+            string version = (string)payload.GetField("Version").GetValue(row);
+            long size = (long)payload.GetField("Size").GetValue(row);
+            string digest = (string)payload.GetField("Digest").GetValue(row);
+            string unlockDigestRow = (string)payload.GetField("UnlockDigest").GetValue(row);
+            byte[] unlock = payload.GetField("Unlock").GetValue(row) as byte[];
+            FieldInfo channelField = payload.GetField("ChannelKeyHex");
+            string channelKey = channelField == null ? null : channelField.GetValue(row) as string;
+            Func<byte[], string> hexOf = bytes => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+            Func<byte[], string> shaOf = bytes => hexOf(
+                System.Security.Cryptography.SHA256.Create().ComputeHash(bytes));
+            if (version != "1.5.6" || size != 382363L
+                || !Same(digest, streamDigest)
+                || !Same(unlockDigestRow, unlockDigest)
+                || !(bool)payload.GetField("Rust2").GetValue(row)
+                || !(bool)payload.GetField("Extended").GetValue(row)
+                || unlock == null || unlock.Length != 32
+                || !Same(hexOf(unlock), unlockHex)
+                || !Same(shaOf(unlock), unlockDigest)
+                || !Same(channelKey, key156))
+            {
+                Fail("DataHub's 1.5.6 row must pin its exact session, size, digest, unlock, unlock_digest and channel key");
+                return;
+            }
+            Type receiptType = asm.GetType("Hd2Qd.HD2Music.Rust2Receipt", true);
+            MethodInfo isKnown = receiptType.GetMethod("IsKnownChannelKey", BindingFlags.Public | BindingFlags.Static);
+            if (isKnown == null || !(bool)isKnown.Invoke(null, new object[] { key156 })
+                || !(bool)isKnown.Invoke(null, new object[] { key154 }))
+            {
+                Fail("Rust2Receipt must accept the 1.5.6 channel key beside the older keys");
+                return;
+            }
+            string receiptSource = File.ReadAllText(SourceOf("src", "Rust2Receipt.cs"));
+            if (!receiptSource.Contains(key156) || !receiptSource.Contains(key154))
+            {
+                Fail("Rust2Receipt.cs must keep both the 1.5.4 and 1.5.6 channel-key literals");
+                return;
+            }
+
+            MethodInfo create = hubType.GetMethod("CreateRustRow", BindingFlags.NonPublic | BindingFlags.Static);
+            Type manifestType = asm.GetType("Hd2Qd.HD2Music.RustManifest", true);
+            MethodInfo fromStored = hubType.GetMethod("FromStored", BindingFlags.NonPublic | BindingFlags.Static);
+            if (create == null || manifestType == null || fromStored == null)
+            {
+                Fail("1.5.6 handshake: CreateRustRow, RustManifest or FromStored is missing");
+                return;
+            }
+            object manifest = Activator.CreateInstance(manifestType, true);
+            manifestType.GetField("Session").SetValue(manifest, session);
+            manifestType.GetField("Size").SetValue(manifest, 382363L);
+            manifestType.GetField("Digest").SetValue(manifest, streamDigest);
+            manifestType.GetField("UnlockDigest").SetValue(manifest, unlockDigest);
+            manifestType.GetField("Unlock").SetValue(manifest, unlock);
+            object imported = create.Invoke(null, new object[] { manifest, "1.5.6" });
+            if (imported == null
+                || !(bool)payload.GetField("Extended").GetValue(imported)
+                || !Same((string)payload.GetField("ChannelKeyHex")?.GetValue(imported), key156))
+            {
+                Fail("an imported 1.5.6 release row must keep Extended = true and its channel key");
+                return;
+            }
+            Type storedType = hubType.GetNestedType("StoredRow", BindingFlags.NonPublic);
+            PropertyInfo storedKey = storedType?.GetProperty("ChannelKeyHex");
+            if (storedType == null || storedKey == null)
+            {
+                Fail("DataHub.StoredRow is missing the ChannelKeyHex persistence field");
+                return;
+            }
+            object stored = Activator.CreateInstance(storedType, true);
+            storedType.GetProperty("Session").SetValue(stored, session);
+            storedType.GetProperty("Version").SetValue(stored, "1.5.6");
+            storedType.GetProperty("Size").SetValue(stored, 382363L);
+            storedType.GetProperty("Digest").SetValue(stored, streamDigest);
+            storedType.GetProperty("Unlock").SetValue(stored, unlockHex);
+            storedType.GetProperty("UnlockDigest").SetValue(stored, unlockDigest);
+            storedType.GetProperty("Rust2").SetValue(stored, true);
+            storedType.GetProperty("Extended").SetValue(stored, true);
+            storedKey.SetValue(stored, key156);
+            object restored = fromStored.Invoke(null, new object[] { stored });
+            if (restored == null || !Same((string)payload.GetField("ChannelKeyHex")?.GetValue(restored), key156))
+            {
+                Fail("a persisted 1.5.6 row must restore its receipt channel key");
+                return;
+            }
+
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo seal = receiptType.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]), typeof(string) }, null);
+            if (ctor == null || tick == null || seal == null)
+            {
+                Fail("1.5.6 handshake: DataHub constructor/Tick or Rust2Receipt.Seal is missing");
+                return;
+            }
+            FieldInfo digestField = payload.GetField("Digest");
+            string savedDigest = (string)digestField.GetValue(row);
+            FieldInfo importedField = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            object savedImported = importedField?.GetValue(null);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-verify-156-" + Guid.NewGuid().ToString("N"));
+            string legacy = Path.Combine(temp, "legacy");
+            string rust = Path.Combine(temp, "rust");
+            string mod = Path.Combine(temp, "mod");
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rust);
+            Directory.CreateDirectory(mod);
+            try
+            {
+                if (importedField != null)
+                {
+                    importedField.SetValue(null, Activator.CreateInstance(typeof(List<>).MakeGenericType(payload)));
+                }
+                byte[] stream = new byte[382363];
+                for (int i = 0; i < stream.Length; i++)
+                {
+                    stream[i] = (byte)(i * 29 + 7);
+                }
+                digestField.SetValue(row, shaOf(stream));
+                File.WriteAllBytes(Path.Combine(legacy, "hd2_music_stream.bin"), stream);
+                string request = session + ":1765800000:0x55aa\n";
+                File.WriteAllText(Path.Combine(rust, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object hub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                hubType.GetField("_nextScan", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .SetValue(hub, DateTime.MinValue);
+                tick.Invoke(hub, null);
+                string note = (string)hubType.GetProperty("Note").GetValue(hub);
+                string visible = (string)hubType.GetProperty("ModVersion").GetValue(hub);
+                string data = Path.Combine(rust, "hd2_music_data.dat");
+                string ready = Path.Combine(rust, "hd2_music_ready.dat");
+                if (note == "未知版本，需要导入发布 ZIP" || visible != "1.5.6"
+                    || !(bool)hubType.GetProperty("Handshaked").GetValue(hub)
+                    || !File.Exists(ready) || !File.Exists(data))
+                {
+                    Fail("1.5.6 handshake must deliver without an import: note=" + note + " version=" + visible);
+                    return;
+                }
+                byte[] delivered = File.ReadAllBytes(data);
+                bool zeroed = true;
+                for (int i = 8; i < 40; i++)
+                {
+                    zeroed &= delivered[i] == 0;
+                }
+                bool sameOutside = delivered.Length == stream.Length;
+                if (sameOutside)
+                {
+                    for (int i = 0; i < stream.Length; i++)
+                    {
+                        if (i >= 8 && i < 40) continue;
+                        if (delivered[i] != stream[i]) { sameOutside = false; break; }
+                    }
+                }
+                byte[] receipt = File.ReadAllBytes(ready);
+                byte[] nonce = new byte[12];
+                if (receipt.Length >= 65)
+                {
+                    Buffer.BlockCopy(receipt, 5, nonce, 0, 12);
+                }
+                byte[] expected = (byte[])seal.Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce, key156 });
+                byte[] wrong = (byte[])seal.Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce, key154 });
+                if (!zeroed || !sameOutside || receipt.Length != 65
+                    || !Same(Encoding.ASCII.GetString(receipt, 0, 5), "HD2R2")
+                    || !Same(BitConverter.ToString(receipt), BitConverter.ToString(expected))
+                    || Same(BitConverter.ToString(receipt), BitConverter.ToString(wrong)))
+                {
+                    Fail("1.5.6 data.dat must zero the unlock slot and ready.dat must be sealed with the 1.5.6 channel key");
+                    return;
+                }
+            }
+            finally
+            {
+                digestField.SetValue(row, savedDigest);
+                if (importedField != null) importedField.SetValue(null, savedImported);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            Pass("1.5.6 handshake row, import persistence, built-in unlock and channel-key receipt are pinned");
         }
 
         /// <summary>A persisted unlock row for a pinned 1.5.3/1.5.4 session must not replace the

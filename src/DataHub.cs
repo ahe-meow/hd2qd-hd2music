@@ -207,6 +207,23 @@ sealed partial class DataHub
 			Rust2 = true,
 			Extended = true,
 			ChannelKeyHex = Rust2Receipt.Extended154ChannelKeyHex
+		},
+		new Payload
+		{
+			Session = "bf30acc9dd7e061f17d65e45",
+			Version = "1.5.6",
+			Size = 382363L,
+			Digest = "c3b039548ac9783bc97177a1ddbcf232a1f0dd0e0447e770cdbd7431b425e96c",
+			Unlock = new byte[]
+			{
+				0x87, 0xbf, 0x4f, 0xd8, 0x57, 0xac, 0xa3, 0xc0, 0xc4, 0xed, 0xc1, 0x53,
+				0xad, 0x12, 0x33, 0x65, 0x3c, 0x21, 0x4a, 0x34, 0x54, 0x45, 0x09, 0x4d,
+				0x38, 0x02, 0x56, 0x0b, 0xf5, 0x2d, 0x71, 0x35
+			},
+			UnlockDigest = "ec8530c55a2da0a0622c71d44c42c91bc153022f7f81307fb61be31a808bbbc4",
+			Rust2 = true,
+			Extended = true,
+			ChannelKeyHex = Rust2Receipt.Extended156ChannelKeyHex
 		}
 	};
 

@@ -17,11 +17,15 @@ namespace Hd2Qd.HD2Music
 
 		public const string Extended154ChannelKeyHex = "1bc005f83a868e1a1e325a88b7de087b69db4fb121d6d7b510834ae83907407e";
 
+		public const string Extended156ChannelKeyHex = "6dee12288fa18601b638c5e67871084f02d3d949ca41d15f68fd3f1f94d9cef5";
+
 		static readonly byte[] ChannelKey = Hex(ChannelKeyHex);
 
 		static readonly byte[] ExtendedChannelKey = Hex(ExtendedChannelKeyHex);
 
 		static readonly byte[] Extended154ChannelKey = Hex(Extended154ChannelKeyHex);
+
+		static readonly byte[] Extended156ChannelKey = Hex(Extended156ChannelKeyHex);
 
 		static readonly BigInteger Prime = (BigInteger.One << 130) - 5;
 
@@ -71,7 +75,8 @@ namespace Hd2Qd.HD2Music
 		{
 			return string.Equals(channelKeyHex, ChannelKeyHex, StringComparison.OrdinalIgnoreCase)
 				|| string.Equals(channelKeyHex, ExtendedChannelKeyHex, StringComparison.OrdinalIgnoreCase)
-				|| string.Equals(channelKeyHex, Extended154ChannelKeyHex, StringComparison.OrdinalIgnoreCase);
+				|| string.Equals(channelKeyHex, Extended154ChannelKeyHex, StringComparison.OrdinalIgnoreCase)
+				|| string.Equals(channelKeyHex, Extended156ChannelKeyHex, StringComparison.OrdinalIgnoreCase);
 		}
 
 		static byte[] KeyFor(string channelKeyHex)
@@ -87,6 +92,10 @@ namespace Hd2Qd.HD2Music
 			if (string.Equals(channelKeyHex, Extended154ChannelKeyHex, StringComparison.OrdinalIgnoreCase))
 			{
 				return Extended154ChannelKey;
+			}
+			if (string.Equals(channelKeyHex, Extended156ChannelKeyHex, StringComparison.OrdinalIgnoreCase))
+			{
+				return Extended156ChannelKey;
 			}
 			throw new ArgumentException("unknown Rust2 channel key");
 		}
