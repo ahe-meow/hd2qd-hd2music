@@ -6610,6 +6610,7 @@ namespace Hd2Qd.HD2Music.Verify
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
             Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
             const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
             MethodInfo publish = engineType.GetMethod("Publish", f);
             MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
@@ -6622,9 +6623,14 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo searchState = engineType.GetField("_searchState", f);
             FieldInfo searchMore = engineType.GetField("_searchMore", f);
             FieldInfo searchOffset = engineType.GetField("_searchOffset", f);
+            FieldInfo queueField = engineType.GetField("_queueTracks", f);
+            FieldInfo indexField = engineType.GetField("_index", f);
+            FieldInfo artTasks = engineType.GetField("_artTasks", f);
+            FieldInfo artCache = engineType.GetField("_artCache", f);
             if (publish == null || publishBrowser == null || command == null || browserAt == null || stopped == null
                 || resultsField == null || searchSerial == null || searchKeyword == null || searchState == null
-                || searchMore == null || searchOffset == null || trackType == null)
+                || searchMore == null || searchOffset == null || queueField == null || indexField == null
+                || artTasks == null || artCache == null || trackType == null || coverArtType == null)
             {
                 Fail("F7 browser revision sync: engine seams are missing");
                 return;
@@ -6710,6 +6716,60 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!File.ReadAllText(browserFile).Contains("search_result=2\t七里香\t周杰伦"))
                 {
                     Fail("F7 browser revision sync: second search page row missing");
+                    return;
+                }
+                // A body change produced inside Publish (UpdateCovers flips cover_loading after the
+                // old pre-UpdateCovers sync point) must bump ui_rev before the state that carries
+                // the new cover_loading is written, or the mod pairs the old revision with the new
+                // row and drops the pending page.
+                string coverUrl = "https://p1.music.126.net/f7-race.jpg";
+                string coverKey = coverUrl + "|160|f";
+                object raceTrack = CreateRow(trackType, "Id", "789", "Title", "封面", "Artist", "歌手", "CoverUrl", coverUrl);
+                ((System.Collections.IList)queueField.GetValue(engine)).Add(raceTrack);
+                indexField.SetValue(engine, 0);
+                Type tcsType = typeof(System.Threading.Tasks.TaskCompletionSource<>).MakeGenericType(coverArtType);
+                object tcs = Activator.CreateInstance(tcsType);
+                ((System.Collections.IDictionary)artTasks.GetValue(engine))[coverKey] = tcsType.GetProperty("Task").GetValue(tcs);
+                // First tick publishes the new track with cover_loading=1 and syncs both files.
+                publish.Invoke(engine, null);
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                string loadingRev = revOf(stateFile);
+                if (!File.ReadAllText(stateFile).Contains("cover_loading=1")
+                    || !File.ReadAllText(browserFile).Contains("cover_loading=1")
+                    || revOf(browserFile) != loadingRev)
+                {
+                    Fail("F7 browser revision sync: in-flight cover tick did not sync state/browser with cover_loading=1");
+                    return;
+                }
+                // Finish the cover in the cache without calling UpdateCovers: the next Publish's
+                // UpdateCovers is the only place cover_loading flips 1 -> 0, so the browser body
+                // seen before UpdateCovers still equals the signature.
+                ((System.Collections.IDictionary)artTasks.GetValue(engine)).Remove(coverKey);
+                object art = Activator.CreateInstance(coverArtType);
+                coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(new string('t', 96)));
+                coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
+                coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
+                coverArtType.GetField("Tiles").SetValue(art, "0101");
+                artCache.FieldType.GetMethod("Set").Invoke(artCache.GetValue(engine), new object[] { coverKey, art, false });
+                publish.Invoke(engine, null);
+                string raceState = revOf(stateFile);
+                string raceStateText = File.ReadAllText(stateFile);
+                if (raceState == loadingRev || !raceStateText.Contains("cover_loading=0"))
+                {
+                    Fail("F7 browser revision sync: a cover_loading change inside Publish was written under the old ui_rev (state=" + raceState + ", previous=" + loadingRev + ")");
+                    return;
+                }
+                if (revOf(browserFile) != loadingRev)
+                {
+                    Fail("F7 browser revision sync: Publish must not write the browser file before the state carrying the new revision");
+                    return;
+                }
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                if (revOf(browserFile) != raceState || !File.ReadAllText(browserFile).Contains("cover_loading=0"))
+                {
+                    Fail("F7 browser revision sync: the cover_loading change did not land on the state revision in the browser file");
                     return;
                 }
                 Pass("F7 browser rows advance ui_rev before the state that carries them and land on the same revision");
@@ -6834,7 +6894,16 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo listId = engineType.GetField("_currentListId", f);
             FieldInfo index = engineType.GetField("_index", f);
             FieldInfo queue = engineType.GetField("_queueTracks", f);
-            if (reset == null || next == null || order == null || listId == null || index == null || queue == null || trackType == null)
+            FieldInfo locked = engineType.GetField("_lockedOut", f);
+            FieldInfo shufflePlan = engineType.GetField("_shufflePlan", f);
+            FieldInfo shuffleHistory = engineType.GetField("_shuffleHistory", f);
+            MethodInfo fm = engineType.GetMethod("Fm", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo apiField = engineType.GetField("Api", BindingFlags.Instance | BindingFlags.Public);
+            Type clientType = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.Session", true);
+            if (reset == null || next == null || order == null || listId == null || index == null || queue == null
+                || locked == null || shufflePlan == null || shuffleHistory == null
+                || fm == null || apiField == null || clientType == null || sessionType == null || trackType == null)
             {
                 Fail("FM resets loop order: ResetStationOrder/NextPosition seams are missing");
                 return;
@@ -6873,10 +6942,21 @@ namespace Hd2Qd.HD2Music.Verify
                     }
                 }
                 order.SetValue(engine, "shuffle");
+                var stalePlan = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(trackType));
+                stalePlan.Add(tracks[0]);
+                shufflePlan.SetValue(engine, stalePlan);
+                var staleHistory = (System.Collections.IList)shuffleHistory.GetValue(engine);
+                staleHistory.Add(0);
+                staleHistory.Add(1);
                 reset.Invoke(engine, new object[] { "fm" });
                 if ((string)order.GetValue(engine) != "shuffle")
                 {
                     Fail("FM resets loop order: shuffle must not be rewritten by FM");
+                    return;
+                }
+                if (shufflePlan.GetValue(engine) != null || staleHistory.Count != 0)
+                {
+                    Fail("FM shuffle history: entering FM under shuffle kept the previous queue's shuffle plan/history");
                     return;
                 }
                 // Manual Next on FM walks forward (index + 1) so StartPlayAt can refill.
@@ -6890,6 +6970,61 @@ namespace Hd2Qd.HD2Music.Verify
                         Fail("FM resets loop order: manual Next under " + mode + " returned " + result + " instead of the refill index 2");
                         return;
                     }
+                }
+                // While the official helper holds the lock the plugin is read-only: FM must be
+                // handed to the helper through a command file, never reset _order or write
+                // ncm_order.txt behind the helper's back.
+                order.SetValue(engine, "loop");
+                index.SetValue(engine, 1);
+                locked.SetValue(engine, true);
+                object session = Activator.CreateInstance(sessionType, new object[] { Path.Combine(root, "session.json"), "MUSIC_U=test" });
+                apiField.SetValue(engine, Activator.CreateInstance(clientType, new object[] { session }));
+                string orderFile = Path.Combine(root, "ncm_order.txt");
+                if (File.Exists(orderFile))
+                {
+                    File.Delete(orderFile);
+                }
+                fm.Invoke(engine, null);
+                if ((string)order.GetValue(engine) != "loop")
+                {
+                    Fail("FM locked out: clicking FM while the helper holds the lock rewrote the order to " + order.GetValue(engine));
+                    return;
+                }
+                if (File.Exists(orderFile))
+                {
+                    Fail("FM locked out: clicking FM while the helper holds the lock wrote ncm_order.txt");
+                    return;
+                }
+                string[] commands = Directory.GetFiles(root, "ncm_cmd_hd2qd_*.txt");
+                if (commands.Length != 1 || File.ReadAllText(commands[0]).Trim() != "fm")
+                {
+                    Fail("FM locked out: clicking FM while the helper holds the lock must hand the fm command to the helper");
+                    return;
+                }
+                // A fetch that never succeeds (here the posted worker is stopped, standing in for
+                // an offline/empty/error result) must leave the listener's loop order untouched.
+                locked.SetValue(engine, false);
+                order.SetValue(engine, "loop");
+                index.SetValue(engine, 1);
+                if (File.Exists(orderFile))
+                {
+                    File.Delete(orderFile);
+                }
+                fm.Invoke(engine, null);
+                if ((string)order.GetValue(engine) != "loop" || File.Exists(orderFile))
+                {
+                    Fail("FM fetch failure: clicking FM before the station fetch succeeds discarded the loop order or wrote ncm_order.txt");
+                    return;
+                }
+                string stationBody = WithoutComments(MethodBody(engineSource, "private void StartStation(string kind)") ?? "");
+                int fetchAt = stationBody.IndexOf("Api.PersonalizedTracks(kind, cookies)", StringComparison.Ordinal);
+                int emptyAt = stationBody.IndexOf("list.Count == 0", StringComparison.Ordinal);
+                int resetAt = stationBody.IndexOf("ResetStationOrder(kind)", StringComparison.Ordinal);
+                int startAt = stationBody.IndexOf("StartPlay(0);", StringComparison.Ordinal);
+                if (fetchAt < 0 || emptyAt < fetchAt || resetAt < emptyAt || startAt < resetAt)
+                {
+                    Fail("FM fetch failure: StartStation must reset the station order only after the fetch succeeds and right before StartPlay(0)");
+                    return;
                 }
                 Pass("FM resets repeat/loop to order on entry and manual Next walks to the refill boundary");
             }

@@ -956,33 +956,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				_artRetryAt.Remove(key);
 			}
-			if (_artTasks.TryGetValue(key, out var value2))
+			// The task removes itself from _artTasks under _lock before completing, so an entry
+			// visible while we hold _lock is always still in flight. Completed results arrive
+			// through _artCache or ScheduleArtRetryLocked from the task body itself.
+			if (_artTasks.ContainsKey(key))
 			{
-				if (!value2.IsCompleted)
-				{
-					return null;
-				}
-				try
-				{
-					value = value2.Result;
-				}
-				catch
-				{
-					value = CoverArt.Empty;
-				}
-				_artTasks.Remove(key);
-				if (retryable && IsEmptyArt(value))
-				{
-					ScheduleArtRetryLocked(key);
-					return CoverArt.Empty;
-				}
-				_artCache.Set(key, value, thumbnail);
-				if (retryable)
-				{
-					_artRetryAt.Remove(key);
-					_artRetryDelay.Remove(key);
-				}
-				return value;
+				return null;
 			}
 			if (_artRunning >= maxParallel)
 			{
@@ -3618,7 +3597,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>1.5.6 only consumes new browser rows when status.ui_rev equals the file's
 	/// ui_rev. Advance the revision as soon as the browser body changes, before the state that
 	/// carries the new rows or offset is written, so the game waits for the matching browser
-	/// file instead of pairing a new offset with the old rows.</summary>
+	/// file instead of pairing a new offset with the old rows. Publish calls this while holding
+	/// _lock, in the same critical section that snapshots the state rows.</summary>
 	void SyncBrowserRevision()
 	{
 		if (!_uiOpen)
@@ -6688,7 +6668,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	void ResetStationOrder(string kind)
 	{
-		if (kind != "fm")
+		if (kind != "fm" || _lockedOut)
 		{
 			return;
 		}
@@ -6698,14 +6678,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (_order == "repeat" || _order == "loop")
 			{
 				_order = "order";
-				_shufflePlan = null;
-				_shuffleHistory.Clear();
 				if (_index >= 0)
 				{
 					RecordPosition(_index);
 				}
 				changed = true;
 			}
+			// FM is a fresh stream: the previous queue's shuffle plan/history must never be
+			// popped by Previous(), whatever order the station ends up in.
+			_shufflePlan = null;
+			_shuffleHistory.Clear();
 		}
 		if (changed)
 		{
@@ -6716,6 +6698,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void StartStation(string kind)
 	{
+		if (_lockedOut)
+		{
+			SendCommand(kind);
+			return;
+		}
 		if (!Api.Session.LoggedIn)
 		{
 			lock (_lock)
@@ -6724,7 +6711,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return;
 			}
 		}
-		ResetStationOrder(kind);
 		lock (_lock)
 		{
 			_notice = ((kind == "daily") ? "正在获取每日推荐…" : "正在获取私人 FM…");
@@ -6776,6 +6762,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_state = "idle";
 						_notice = "";
 					}
+					// Only a successful station fetch may touch the order; an offline, empty or
+					// failed fetch returns above and keeps the listener's loop/repeat setting.
+					ResetStationOrder(kind);
 					StartPlay(0);
 				}
 				catch (Exception ex)
@@ -10008,7 +9997,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			return;
 		}
-		SyncBrowserRevision();
 		RefreshLyricOffset();
 		UpdateCovers();
 		string value = "";
@@ -10087,8 +10075,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		int queueFirst;
 		List<RecentEntry> recentRows;
 		List<string> missingIds;
+		string uiRev;
 		lock (_lock)
 		{
+			// 1.5.6 only consumes new browser rows when status.ui_rev equals the file's ui_rev.
+			// Compute the browser body and bump ui_rev under the same lock that snapshots the
+			// state rows, after UpdateCovers may have flipped cover_loading: an async browse
+			// writeback cannot land between the sync and the snapshot, so the state never
+			// carries new rows/offset under the old revision.
+			SyncBrowserRevision();
+			uiRev = UiRev;
 			state = _state;
 			account = _account;
 			notice = _notice;
@@ -10300,7 +10296,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		list8.Add("playback_fault=" + Util.Clean(_playbackFault));
 		list8.Add("ui_protocol=2");
 		list8.Add("ui_open=" + (_uiOpen ? 1 : 0));
-		list8.Add("ui_rev=" + UiRev);
+		list8.Add("ui_rev=" + uiRev);
 		_queueMatchCount = queueQuery.Length == 0 ? 0 : list3.Count(t => QueueMatch(t, queueQuery));
 		list8.Add("queue_query=" + Util.Clean(queueQuery));
 		list8.Add("queue_match_count=" + _queueMatchCount.ToString(CultureInfo.InvariantCulture));
