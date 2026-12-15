@@ -742,6 +742,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check154Handshake(asm);
             Check156Handshake(asm);
             CheckF7BrowserRevisionSync(asm);
+            CheckCoverLoadingState(asm);
             CheckPinnedDigestGuard(asm);
             CheckPlayEpochGuard(asm);
             CheckPlayIntentFollowUp(asm);
@@ -802,6 +803,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.4 handshake", () => Check154Handshake(asm));
             gate("1.5.6 handshake", () => Check156Handshake(asm));
             gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
+            gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("pinned digest", () => CheckPinnedDigestGuard(asm));
             gate("play epoch", () => CheckPlayEpochGuard(asm));
             gate("play intent follow-up", () => CheckPlayIntentFollowUp(asm));
@@ -6705,6 +6707,106 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("F7 browser rows advance ui_rev before the state that carries them and land on the same revision");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.6 starts its vinyl spinner when status.cover_loading is 1 while the
+        /// current track's cover is still being fetched. Publish it in both snapshots, clear it
+        /// once the texture is ready or the track has no cover, and never report it for an idle
+        /// engine with no track.</summary>
+        static void CheckCoverLoadingState(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", f);
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            FieldInfo artTasks = engineType.GetField("_artTasks", f);
+            FieldInfo artCache = engineType.GetField("_artCache", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            if (updateCovers == null || publish == null || publishBrowser == null || command == null || browserAt == null
+                || artTasks == null || artCache == null || queue == null || index == null || trackType == null || coverArtType == null)
+            {
+                Fail("cover loading state: engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-cover-loading-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                string url = "https://p1.music.126.net/cover-loading.jpg";
+                object track = CreateRow(trackType, "Id", "7001", "Title", "封面歌", "Artist", "歌手", "CoverUrl", url);
+                ((System.Collections.IList)queue.GetValue(engine)).Add(track);
+                index.SetValue(engine, 0);
+                // Seed an in-flight fetch for the current track: GetArt returns null until it ends.
+                Type tcsType = typeof(System.Threading.Tasks.TaskCompletionSource<>).MakeGenericType(coverArtType);
+                object tcs = Activator.CreateInstance(tcsType);
+                object pendingTask = tcsType.GetProperty("Task").GetValue(tcs);
+                var tasks = (System.Collections.IDictionary)artTasks.GetValue(engine);
+                string key = url + "|160|f";
+                tasks[key] = pendingTask;
+                updateCovers.Invoke(engine, null);
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publish.Invoke(engine, null);
+                publishBrowser.Invoke(engine, null);
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                string browserFile = Path.Combine(root, "ncm_browser.txt");
+                string state = File.ReadAllText(stateFile);
+                string browser = File.ReadAllText(browserFile);
+                if (!state.Contains("cover_loading=1") || !browser.Contains("cover_loading=1")
+                    || !System.Text.RegularExpressions.Regex.IsMatch(state, @"(?m)^cover_texture_key=$"))
+                {
+                    Fail("cover loading state: an in-flight cover must publish cover_loading=1 and no texture key:\n" + state);
+                    return;
+                }
+                // Finish the fetch through the cache and clear the in-flight task.
+                tasks.Remove(key);
+                object art = Activator.CreateInstance(coverArtType);
+                coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(new string('t', 96)));
+                coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
+                coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
+                artCache.FieldType.GetMethod("Set").Invoke(artCache.GetValue(engine), new object[] { key, art, false });
+                updateCovers.Invoke(engine, null);
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publish.Invoke(engine, null);
+                publishBrowser.Invoke(engine, null);
+                state = File.ReadAllText(stateFile);
+                browser = File.ReadAllText(browserFile);
+                if (!state.Contains("cover_loading=0") || !browser.Contains("cover_loading=0")
+                    || !System.Text.RegularExpressions.Regex.IsMatch(state, @"(?m)^cover_texture_key=" + new string('t', 64) + "$")
+                    || !File.Exists(Path.Combine(root, "ncm_cover_texture.dat"))
+                    || !File.Exists(Path.Combine(root, "ncm_mini_cover.dat")))
+                {
+                    Fail("cover loading state: a finished cover must clear cover_loading and publish its keys:\n" + state);
+                    return;
+                }
+                // A track with no cover source is not loading.
+                index.SetValue(engine, -1);
+                updateCovers.Invoke(engine, null);
+                publish.Invoke(engine, null);
+                if (!File.ReadAllText(stateFile).Contains("cover_loading=0"))
+                {
+                    Fail("cover loading state: an idle queue must publish cover_loading=0");
+                    return;
+                }
+                Pass("cover_loading publishes 1 while the current cover is in flight and 0 once ready or idle");
             }
             finally
             {

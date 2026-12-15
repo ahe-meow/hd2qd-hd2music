@@ -109,6 +109,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _miniKey = "";
 
+	private bool _coverLoading;
+
 	public static readonly string[] Qualities = new string[5] { "standard", "higher", "exhigh", "lossless", "hires" };
 
 	public static readonly string[] Orders = new string[4] { "order", "shuffle", "loop", "repeat" };
@@ -1026,6 +1028,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			art = GetArt(text, 160, thumbnail: false);
 		}
+		bool coverLoading = false;
+		if (art == null)
+		{
+			if (!string.IsNullOrEmpty(text))
+			{
+				coverLoading = true;
+			}
+			else if (current != null && !string.IsNullOrEmpty(current.LocalPath))
+			{
+				byte[] localBytes = LocalCoverBytes(current);
+				coverLoading = localBytes == null || localBytes.Length > 0;
+			}
+		}
 		if ((art != null && !string.IsNullOrEmpty(art.Tiles)) || (art != null && art.Texture.Length != 0))
 		{
 			string text2 = TextureKey(art.Texture);
@@ -1181,6 +1196,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			catch
 			{
 			}
+		}
+		lock (_lock)
+		{
+			_coverLoading = coverLoading;
 		}
 	}
 
@@ -3491,6 +3510,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			rows.Add("list_id=" + Util.Clean(_currentListId));
 			rows.Add("track_first=" + _trackFirst.ToString(CultureInfo.InvariantCulture));
+			rows.Add("cover_loading=" + (_coverLoading ? "1" : "0"));
 			// 1.5.4's helper writes this row in both ncm_state.txt and ncm_browser.txt
 			rows.Add("stop_on_game_exit=" + (_stopOnGameExit ? "1" : "0"));
 			rows.Add("queue_revision=" + _queueRevision.ToString(CultureInfo.InvariantCulture));
@@ -9002,6 +9022,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverPreviewKey = "";
 				_coverTextureKey = "";
 				_miniKey = "";
+				_coverLoading = false;
 			}
 			_nextSmtcTry = DateTime.MinValue;
 		}
@@ -9909,6 +9930,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string text2 = "";
 		string text3 = "";
 		string text4 = "";
+		bool coverLoading = false;
 		string previewRevision = "";
 		string state;
 		string account;
@@ -10015,6 +10037,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			text2 = _coverPreviewKey;
 			text3 = _coverTextureKey;
 			text4 = _miniKey;
+			coverLoading = _coverLoading;
 			podcastChannel = _podcastChannel;
 			podcastFilter = _podcastFilter;
 			podcastFilterSerial = _podcastFilterSerial;
@@ -10155,7 +10178,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			"diagnostic_audio=" + Util.Clean(_playbackError),
 			"cover_key=" + text2,
 			"cover_texture_key=" + text3,
-			"mini_texture_key=" + text4
+			"mini_texture_key=" + text4,
+			"cover_loading=" + (coverLoading ? "1" : "0")
 		};
 		lock (_localGate)
 		{
