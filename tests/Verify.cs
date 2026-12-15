@@ -741,6 +741,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check153Handshake(asm);
             Check154Handshake(asm);
             Check156Handshake(asm);
+            CheckF7BrowserRevisionSync(asm);
             CheckPinnedDigestGuard(asm);
             CheckPlayEpochGuard(asm);
             CheckPlayIntentFollowUp(asm);
@@ -800,6 +801,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.3 handshake", () => Check153Handshake(asm));
             gate("1.5.4 handshake", () => Check154Handshake(asm));
             gate("1.5.6 handshake", () => Check156Handshake(asm));
+            gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
             gate("pinned digest", () => CheckPinnedDigestGuard(asm));
             gate("play epoch", () => CheckPlayEpochGuard(asm));
             gate("play intent follow-up", () => CheckPlayIntentFollowUp(asm));
@@ -6584,6 +6586,125 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 Fail("history_continue did not restore the saved queue without a game: tracks="
                     + (tracks == null ? "null" : ((System.Collections.ICollection)tracks).Count.ToString()));
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.6's paging waits for online.browser_rev == status.ui_rev before consuming
+        /// rows. Every F7-visible browser row change must advance ui_rev before the state that
+        /// carries it, and the state must not pair a new offset with the old browser revision:
+        /// state first carries the new revision while the old browser file waits, then the
+        /// browser file is written with the same revision.</summary>
+        static void CheckF7BrowserRevisionSync(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            FieldInfo stopped = engineType.GetField("_stopped", f);
+            FieldInfo resultsField = engineType.GetField("_searchResults", f);
+            FieldInfo searchSerial = engineType.GetField("_searchSerial", f);
+            FieldInfo searchKeyword = engineType.GetField("_searchKeyword", f);
+            FieldInfo searchState = engineType.GetField("_searchState", f);
+            FieldInfo searchMore = engineType.GetField("_searchMore", f);
+            FieldInfo searchOffset = engineType.GetField("_searchOffset", f);
+            if (publish == null || publishBrowser == null || command == null || browserAt == null || stopped == null
+                || resultsField == null || searchSerial == null || searchKeyword == null || searchState == null
+                || searchMore == null || searchOffset == null || trackType == null)
+            {
+                Fail("F7 browser revision sync: engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-browser-rev-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                stopped.SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publish.Invoke(engine, null);
+                publishBrowser.Invoke(engine, null);
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                string browserFile = Path.Combine(root, "ncm_browser.txt");
+                if (!File.Exists(stateFile) || !File.Exists(browserFile))
+                {
+                    Fail("F7 browser revision sync: Publish/PublishBrowser did not write both snapshots");
+                    return;
+                }
+                Func<string, string> revOf = path => File.ReadAllLines(path).FirstOrDefault(l => l.StartsWith("ui_rev=", StringComparison.Ordinal)) ?? "";
+                string before = revOf(stateFile);
+                if (string.IsNullOrEmpty(before) || before != revOf(browserFile))
+                {
+                    Fail("F7 browser revision sync: initial state and browser ui_rev differ: " + before + " vs " + revOf(browserFile));
+                    return;
+                }
+                var results = (System.Collections.IList)resultsField.GetValue(engine);
+                results.Add(CreateRow(trackType, "Id", "123", "Title", "晴天", "Artist", "周杰伦"));
+                searchSerial.SetValue(engine, 7);
+                searchKeyword.SetValue(engine, "晴");
+                searchState.SetValue(engine, "ready");
+                searchMore.SetValue(engine, "ready");
+                searchOffset.SetValue(engine, 1);
+                // Async result landed without any NotebookBump: Publish must advance ui_rev itself.
+                publish.Invoke(engine, null);
+                string midState = revOf(stateFile);
+                string midBrowser = revOf(browserFile);
+                if (midState == before)
+                {
+                    Fail("F7 browser revision sync: a new search result did not advance ui_rev");
+                    return;
+                }
+                if (midBrowser == midState)
+                {
+                    Fail("F7 browser revision sync: state carried the new ui_rev before the browser rows were written");
+                    return;
+                }
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                string afterBrowser = revOf(browserFile);
+                if (afterBrowser != midState || revOf(stateFile) != midState)
+                {
+                    Fail("F7 browser revision sync: browser rows did not land on the state revision: state=" + revOf(stateFile) + " browser=" + afterBrowser + " expected=" + midState);
+                    return;
+                }
+                string browserText = File.ReadAllText(browserFile);
+                if (!browserText.Contains("search_result=1\t晴天\t周杰伦") || !browserText.Contains("search_more=ready")
+                    || !File.ReadAllText(stateFile).Contains("search_offset=1"))
+                {
+                    Fail("F7 browser revision sync: new search rows or offset missing from the refreshed snapshots:\n" + browserText);
+                    return;
+                }
+                // A second page changes the same browser rows again without a manual bump.
+                results.Add(CreateRow(trackType, "Id", "456", "Title", "七里香", "Artist", "周杰伦"));
+                searchOffset.SetValue(engine, 2);
+                searchMore.SetValue(engine, "end");
+                publish.Invoke(engine, null);
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                string finalRev = revOf(stateFile);
+                if (finalRev == midState || revOf(browserFile) != finalRev)
+                {
+                    Fail("F7 browser revision sync: a second page did not advance both snapshots to the same revision");
+                    return;
+                }
+                if (!File.ReadAllText(browserFile).Contains("search_result=2\t七里香\t周杰伦"))
+                {
+                    Fail("F7 browser revision sync: second search page row missing");
+                    return;
+                }
+                Pass("F7 browser rows advance ui_rev before the state that carries them and land on the same revision");
             }
             finally
             {

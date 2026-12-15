@@ -461,6 +461,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	string _uiSession = Guid.NewGuid().ToString("N").Substring(0, 16);
 	int _uiRevision;
 	string _browserSignature = "";
+	string _browserBodySignature = "";
+	string _browserWrittenRev;
 	DateTime _browserAt = DateTime.MinValue;
 	string _playbackFault = "";
 	string _queueQuery = "";
@@ -3414,7 +3416,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// render has to appear here too; only the queue rows are different.</summary>
 	List<string> BrowserRows()
 	{
-		var rows = new List<string> { "ui_rev=" + UiRev };
+		var rows = new List<string>();
 		AppendLocalBrowseRows(rows);
 		lock (_lock)
 		{
@@ -3527,6 +3529,25 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return rows;
 	}
 
+	/// <summary>1.5.6 only consumes new browser rows when status.ui_rev equals the file's
+	/// ui_rev. Advance the revision as soon as the browser body changes, before the state that
+	/// carries the new rows or offset is written, so the game waits for the matching browser
+	/// file instead of pairing a new offset with the old rows.</summary>
+	void SyncBrowserRevision()
+	{
+		if (!_uiOpen)
+		{
+			return;
+		}
+		string body = string.Join("\n", BrowserRows());
+		if (body == _browserBodySignature)
+		{
+			return;
+		}
+		_browserBodySignature = body;
+		NotebookBump();
+	}
+
 	void PublishBrowser()
 	{
 		if (_lockedOut || SmtcFollowEnabled || DateTime.UtcNow - _browserAt < TimeSpan.FromMilliseconds(250.0))
@@ -3534,16 +3555,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return;
 		}
 		List<string> rows = BrowserRows();
-		string signature = string.Join("\n", rows);
+		string body = string.Join("\n", rows);
+		if (body != _browserBodySignature)
+		{
+			_browserBodySignature = body;
+			// A direct caller (an async worker that already bumped, or a test) may have advanced
+			// ui_rev since the last write; only add a bump when the revision is still the old one.
+			if (_browserWrittenRev != null && UiRev == _browserWrittenRev)
+			{
+				NotebookBump();
+			}
+		}
+		string signature = "ui_rev=" + UiRev + (body.Length > 0 ? "\n" + body : "");
 		if (signature == _browserSignature)
 		{
 			return;
 		}
-		_browserSignature = signature;
 		_browserAt = DateTime.UtcNow;
 		try
 		{
 			Util.AtomicWrite(BrowserFile, signature + "\n");
+			_browserSignature = signature;
+			_browserWrittenRev = UiRev;
 		}
 		catch
 		{
@@ -9859,6 +9892,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			return;
 		}
+		SyncBrowserRevision();
 		RefreshLyricOffset();
 		UpdateCovers();
 		string value = "";
