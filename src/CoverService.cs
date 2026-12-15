@@ -337,8 +337,9 @@ internal static class CoverService
 		Process process = null;
 		try
 		{
-			// One budget covers spawn, read and reap. Waiting for exit only after the read
-			// loop is useless when a corrupt image makes the decoder never return a byte.
+			// One budget covers spawn, write, read and reap. A corrupt image can make the
+			// decoder stall before it drains stdin; a large cover then fills the Windows pipe
+			// buffer and a synchronous Write blocks forever with no deadline in effect.
 			DateTime deadline = DateTime.UtcNow.AddMilliseconds(ArtReadTimeoutMs);
 			process = ArtProcessFactory != null ? ArtProcessFactory(processStartInfo)
 				: new Process { StartInfo = processStartInfo };
@@ -347,8 +348,16 @@ internal static class CoverService
 			};
 			process.Start();
 			process.BeginErrorReadLine();
-			process.StandardInput.BaseStream.Write(image, 0, image.Length);
-			process.StandardInput.Close();
+			Task write = Task.Run(delegate
+			{
+				process.StandardInput.BaseStream.Write(image, 0, image.Length);
+				process.StandardInput.Close();
+			});
+			write.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+			if (!write.Wait(DeadlineLeft(deadline)))
+			{
+				return null;
+			}
 			int num = side * side * 3;
 			byte[] array = new byte[num];
 			Stream baseStream = process.StandardOutput.BaseStream;
@@ -368,6 +377,7 @@ internal static class CoverService
 				}
 				return total;
 			});
+			read.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
 			if (!read.Wait(DeadlineLeft(deadline)) || !process.WaitForExit(DeadlineLeft(deadline)))
 			{
 				KillAndReap(process);

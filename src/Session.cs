@@ -24,23 +24,6 @@ public sealed class Session
 		}
 	}
 
-	public string Header
-	{
-		get
-		{
-			StringBuilder stringBuilder = new StringBuilder();
-			foreach (KeyValuePair<string, string> cookie in Cookies)
-			{
-				if (stringBuilder.Length > 0)
-				{
-					stringBuilder.Append("; ");
-				}
-				stringBuilder.Append(cookie.Key).Append('=').Append(cookie.Value);
-			}
-			return stringBuilder.ToString();
-		}
-	}
-
 	public bool LoggedIn
 	{
 		get
@@ -111,17 +94,6 @@ public sealed class Session
 		}
 	}
 
-	public Session Clone(string path)
-	{
-		Session session = new Session(path);
-		session.Cookies.Clear();
-		foreach (KeyValuePair<string, string> cookie in Cookies)
-		{
-			session.Cookies[cookie.Key] = cookie.Value;
-		}
-		return session;
-	}
-
 	public void Save()
 	{
 		try
@@ -134,8 +106,12 @@ public sealed class Session
 			Dictionary<string, object> value = new Dictionary<string, object> { { "cookies", dictionary } };
 			Util.AtomicWrite(FilePath, Util.Serialize(value));
 		}
-		catch
+		catch (Exception error)
 		{
+			// Keep the void signature: callers in Engine.AcceptSession and
+			// NeteaseClient.SaveSession do not handle exceptions. Log so a locked or full
+			// cookie file is visible instead of silently reporting a successful login.
+			Util.Log("session save: " + error.Message);
 		}
 	}
 

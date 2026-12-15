@@ -65,6 +65,24 @@ public sealed class NeteaseClient
 		return new Session(Path.Combine(Root, name));
 	}
 
+	/// <summary>The one place a side session is seeded with the caller's auth cookies. Clear the
+	/// cookies read from disk first, then copy the supplied set so an endpoint never runs with a
+	/// stale or anonymous identity.</summary>
+	private Session SideSession(string name, Dictionary<string, string> cookies)
+	{
+		Session session = SideSession(name);
+		if (cookies == null)
+		{
+			return session;
+		}
+		session.Cookies.Clear();
+		foreach (KeyValuePair<string, string> cookie in cookies)
+		{
+			session.Cookies[cookie.Key] = cookie.Value;
+		}
+		return session;
+	}
+
 	private KeyValuePair<int?, Dictionary<string, object>> QrRequest(string path, Dictionary<string, object> extra = null)
 	{
 		if (QrRequestSource != null)
@@ -194,7 +212,17 @@ public sealed class NeteaseClient
 				}
 				text2 = HttpJson.Send("https://music.163.com" + path, session, dictionary3, "POST");
 			}
-			Dictionary<string, object> dictionary4 = Util.Obj(Util.Parse(text2));
+			Dictionary<string, object> dictionary4;
+			try
+			{
+				dictionary4 = Util.Obj(Util.Parse(text2));
+			}
+			catch (ArgumentException)
+			{
+				// JavaScriptSerializer rejects an anti-bot HTML page. Treat that like a
+				// non-200 code so the weapi fallback below still gets a chance to answer.
+				throw new ApiException("plain endpoint returned non-JSON for " + path, null, text2);
+			}
 			if (dictionary4 == null)
 			{
 				throw new ApiException("invalid JSON from " + path);
@@ -212,7 +240,16 @@ public sealed class NeteaseClient
 		}
 		Dictionary<string, string> form = Weapi.Params(dictionary, session.Csrf);
 		string text3 = HttpJson.Send("https://music.163.com" + Weapi.Path(path), session, form, "POST");
-		return Util.Obj(Util.Parse(text3)) ?? throw new ApiException(text + "\nweapi fallback returned invalid JSON", null, text3);
+		Dictionary<string, object> weapi;
+		try
+		{
+			weapi = Util.Obj(Util.Parse(text3));
+		}
+		catch (ArgumentException)
+		{
+			throw new ApiException(text + "\nweapi fallback returned non-JSON", null, text3);
+		}
+		return weapi ?? throw new ApiException(text + "\nweapi fallback returned invalid JSON", null, text3);
 	}
 
 	private List<Track> TrackRows(object rows)
@@ -346,6 +383,7 @@ public sealed class NeteaseClient
 		Session session = SideSession("ncm_public_recommendations.json");
 		List<Playlist> rows = new List<Playlist>();
 		HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+		string lastCause = null;
 		Collect("/api/personalized/playlist", new Dictionary<string, object>
 		{
 			{ "limit", 48 },
@@ -369,7 +407,9 @@ public sealed class NeteaseClient
 		}
 		if (rows.Count == 0)
 		{
-			throw new ApiException("recommendation request returned no playlists");
+			throw new ApiException(string.IsNullOrEmpty(lastCause)
+				? "recommendation request returned no playlists"
+				: "recommendation request returned no playlists: " + lastCause);
 		}
 		return rows;
 		void Collect(string endpoint, Dictionary<string, object> parameters, string field)
@@ -405,20 +445,18 @@ public sealed class NeteaseClient
 					}
 				}
 			}
-			catch
+			catch (Exception ex)
 			{
+				// Keep the concrete cause (405, weapi code 400, ...) so the status bar can
+				// say why there were no playlists instead of only reporting an empty result.
+				lastCause = ex.Message;
 			}
 		}
 	}
 
 	public List<Track> PersonalizedTracks(string kind, Dictionary<string, string> cookies)
 	{
-		Session session = SideSession("ncm_personalized_tracks.json");
-		session.Cookies.Clear();
-		foreach (KeyValuePair<string, string> cookie in cookies)
-		{
-			session.Cookies[cookie.Key] = cookie.Value;
-		}
+		Session session = SideSession("ncm_personalized_tracks.json", cookies);
 		string path = ((kind == "daily") ? "/api/v3/discovery/recommend/songs" : "/api/v1/radio/get");
 		Dictionary<string, object> dictionary = ApiCallOn(session, path, null, "POST");
 		if ((int)Util.Long(dictionary, "code", 0L) != 200)
@@ -436,12 +474,7 @@ public sealed class NeteaseClient
 
 	public BrowsePage<Track> SearchTracksPage(string keyword, Dictionary<string, string> cookies, int offset)
 	{
-		Session session = SideSession("ncm_song_search.json");
-		session.Cookies.Clear();
-		foreach (KeyValuePair<string, string> cookie in cookies)
-		{
-			session.Cookies[cookie.Key] = cookie.Value;
-		}
+		Session session = SideSession("ncm_song_search.json", cookies);
 		Dictionary<string, object> dictionary = ApiCallOn(session, "/api/cloudsearch/pc", new Dictionary<string, object>
 		{
 			{ "s", keyword },
@@ -520,12 +553,7 @@ public sealed class NeteaseClient
 		{
 			return new BrowsePage<RadioChannel> { Offset = offset };
 		}
-		Session session = SideSession("ncm_radio_directory.json");
-		session.Cookies.Clear();
-		foreach (KeyValuePair<string, string> cookie in cookies)
-		{
-			session.Cookies[cookie.Key] = cookie.Value;
-		}
+		Session session = SideSession("ncm_radio_directory.json", cookies);
 		Dictionary<string, object> dictionary = ApiCallOn(session, "/api/search/get/web", new Dictionary<string, object>
 		{
 			{ "s", keyword },
@@ -578,12 +606,7 @@ public sealed class NeteaseClient
 
 	public List<Track> SearchTracks(string keyword, Dictionary<string, string> cookies)
 	{
-		Session session = SideSession("ncm_song_search.json");
-		session.Cookies.Clear();
-		foreach (KeyValuePair<string, string> cookie in cookies)
-		{
-			session.Cookies[cookie.Key] = cookie.Value;
-		}
+		Session session = SideSession("ncm_song_search.json", cookies);
 		Dictionary<string, object> dictionary = ApiCallOn(session, "/api/cloudsearch/pc", new Dictionary<string, object>
 		{
 			{ "s", keyword },
@@ -602,12 +625,7 @@ public sealed class NeteaseClient
 
 	public BrowsePage<RadioChannel> RadioDirectory(Dictionary<string, string> cookies, int offset)
 	{
-		Session session = SideSession("ncm_radio_directory.json");
-		session.Cookies.Clear();
-		foreach (KeyValuePair<string, string> cookie in cookies)
-		{
-			session.Cookies[cookie.Key] = cookie.Value;
-		}
+		Session session = SideSession("ncm_radio_directory.json", cookies);
 		Dictionary<string, object> dictionary = ApiCallOn(session, "/api/djradio/hot/v1", new Dictionary<string, object>
 		{
 			{ "limit", 20 },
@@ -627,12 +645,7 @@ public sealed class NeteaseClient
 
 	public BrowsePage<Track> RadioPrograms(string identifier, Dictionary<string, string> cookies, int offset)
 	{
-		Session session = SideSession("ncm_radio_programs.json");
-		session.Cookies.Clear();
-		foreach (KeyValuePair<string, string> cookie in cookies)
-		{
-			session.Cookies[cookie.Key] = cookie.Value;
-		}
+		Session session = SideSession("ncm_radio_programs.json", cookies);
 		Dictionary<string, object> dictionary = ApiCallOn(session, "/api/dj/program/byradio", new Dictionary<string, object>
 		{
 			{ "radioId", identifier },
@@ -744,12 +757,7 @@ public sealed class NeteaseClient
 		Session session = null;
 		if (cookies != null)
 		{
-			session = SideSession("ncm_prefetch_session.json");
-			session.Cookies.Clear();
-			foreach (KeyValuePair<string, string> cookie in cookies)
-			{
-				session.Cookies[cookie.Key] = cookie.Value;
-			}
+			session = SideSession("ncm_prefetch_session.json", cookies);
 		}
 		string text = Stream(song, level, session);
 		if (text == null && level != "standard")
@@ -972,7 +980,22 @@ public sealed class NeteaseClient
 			}
 			throw new SmsLoginError(failure + (code.HasValue ? ("（" + code.Value + "）") : ""));
 		}
-		int num = (int)Util.Long(Util.Obj(Util.Parse(text)), "code", 0L);
+		Dictionary<string, object> result;
+		try
+		{
+			result = Util.Obj(Util.Parse(text));
+		}
+		catch (ArgumentException)
+		{
+			// A maintenance page is not JSON; JavaScriptSerializer would otherwise leak
+			// "Invalid JSON primitive" up to the status bar instead of a login error.
+			throw new SmsLoginError(failure);
+		}
+		if (result == null)
+		{
+			throw new SmsLoginError(failure);
+		}
+		int num = (int)Util.Long(result, "code", 0L);
 		switch (num)
 		{
 		case 200:

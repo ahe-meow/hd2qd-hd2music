@@ -19,18 +19,11 @@ internal static class Weapi
 
 	private static readonly BigInteger Modulus = BigInteger.Parse(ModulusHex, NumberStyles.HexNumber);
 
-	private const string Base62 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-
 	public static string AesCbcB64(string text)
 	{
-		return AesCbcB64(text, firstPass: true);
-	}
-
-	private static string AesCbcB64(string text, bool firstPass)
-	{
 		using AesCryptoServiceProvider aesCryptoServiceProvider = new AesCryptoServiceProvider();
-		aesCryptoServiceProvider.Key = Encoding.UTF8.GetBytes("0CoJUm6Qyw8W8jud");
-		aesCryptoServiceProvider.IV = Encoding.UTF8.GetBytes("0102030405060708");
+		aesCryptoServiceProvider.Key = Encoding.UTF8.GetBytes(Key);
+		aesCryptoServiceProvider.IV = Encoding.UTF8.GetBytes(Iv);
 		aesCryptoServiceProvider.Mode = CipherMode.CBC;
 		aesCryptoServiceProvider.Padding = PaddingMode.PKCS7;
 		using ICryptoTransform cryptoTransform = aesCryptoServiceProvider.CreateEncryptor();
@@ -42,7 +35,7 @@ internal static class Weapi
 	{
 		using AesCryptoServiceProvider aesCryptoServiceProvider = new AesCryptoServiceProvider();
 		aesCryptoServiceProvider.Key = Encoding.UTF8.GetBytes(secret);
-		aesCryptoServiceProvider.IV = Encoding.UTF8.GetBytes("0102030405060708");
+		aesCryptoServiceProvider.IV = Encoding.UTF8.GetBytes(Iv);
 		aesCryptoServiceProvider.Mode = CipherMode.CBC;
 		aesCryptoServiceProvider.Padding = PaddingMode.PKCS7;
 		using ICryptoTransform cryptoTransform = aesCryptoServiceProvider.CreateEncryptor();
@@ -52,6 +45,7 @@ internal static class Weapi
 
 	public static string Secret()
 	{
+		const string alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 		byte[] array = new byte[16];
 		using (RNGCryptoServiceProvider rNGCryptoServiceProvider = new RNGCryptoServiceProvider())
 		{
@@ -60,7 +54,7 @@ internal static class Weapi
 		StringBuilder stringBuilder = new StringBuilder(16);
 		for (int i = 0; i < 16; i++)
 		{
-			stringBuilder.Append("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[array[i] % "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".Length]);
+			stringBuilder.Append(alphabet[array[i] % alphabet.Length]);
 		}
 		return stringBuilder.ToString();
 	}
@@ -75,24 +69,26 @@ internal static class Weapi
 		// BigInteger(byte[]) is little-endian. The upstream helper reads the reversed
 		// secret as a big-endian integer, which is exactly the original byte order here.
 		BigInteger message = new BigInteger(bytes);
-		string hex = BigInteger.ModPow(message, 65537, Modulus).ToString("x").TrimStart('0');
+		string hex = BigInteger.ModPow(message, Exponent, Modulus).ToString("x").TrimStart('0');
 		if (hex.Length == 0) hex = "0";
 		return hex.PadLeft(256, '0');
 	}
 
-	public static Dictionary<string, string> Params(Dictionary<string, object> payload, string csrf)
+	// The optional secret is a deterministic seam for Verify: normal callers omit it and
+	// still get a fresh random secret, so no production encryption byte changes.
+	public static Dictionary<string, string> Params(Dictionary<string, object> payload, string csrf, string secret = null)
 	{
 		Dictionary<string, object> obj = ((payload == null) ? new Dictionary<string, object>() : new Dictionary<string, object>(payload));
 		obj["csrf_token"] = csrf ?? "";
 		string text = AesCbcB64(Util.Serialize(obj));
-		string secret = Secret();
-		string value = EncryptWithSecret(text, secret);
+		string effective = secret ?? Secret();
+		string value = EncryptWithSecret(text, effective);
 		return new Dictionary<string, string>
 		{
 			{ "params", value },
 			{
 				"encSecKey",
-				RsaEncrypt(secret)
+				RsaEncrypt(effective)
 			}
 		};
 	}
@@ -112,19 +108,5 @@ internal static class Weapi
 			return path;
 		}
 		return "/weapi/" + path.TrimStart('/');
-	}
-
-	public static bool SelfTest()
-	{
-		if (Convert.FromBase64String(AesCbcB64("{\"a\":1}")).Length % 16 != 0)
-		{
-			return false;
-		}
-		string text = RsaEncrypt(Secret());
-		if (text.Length == 256)
-		{
-			return BigInteger.Parse("0" + text, NumberStyles.HexNumber) < Modulus;
-		}
-		return false;
 	}
 }
