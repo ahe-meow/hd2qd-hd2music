@@ -106,6 +106,10 @@ namespace Hd2Qd.HD2Music
         /// <summary>Optional, with Commands: 0 done, 1 refused, 2 a wrong command line.</summary>
         public static int Run(string command, string[] args, TextWriter output, Dictionary<string, object> host)
         {
+            // Commands can run before the player tab is ever opened, so seed the language
+            // I18n.Text reads; never clear a language another entry point already set.
+            string hostLang = Words.Lang(host);
+            if (!string.IsNullOrEmpty(hostLang)) I18n.SetHostLang(hostLang);
             Engine engine = EnsureEngine(host);
             string action = (args != null && args.Length != 0) ? args[0].ToLowerInvariant() : "status";
             switch (action)
@@ -115,17 +119,17 @@ namespace Hd2Qd.HD2Music
                     UiState ui = engine.Snapshot();
                     if (engine.IsLockedOut)
                     {
-                        output.WriteLine("locked: the NetEase helper of the mod is already running");
+                        output.WriteLine(I18n.Text("locked: the NetEase helper of the mod is already running"));
                     }
-                    output.WriteLine("account: " + (string.IsNullOrEmpty(ui.Account) ? "(not signed in)" : ui.Account));
-                    output.WriteLine("state: " + ui.State + "  " + ui.Title + " / " + ui.Artist);
-                    output.WriteLine("queue: " + ui.Count + "  position: " + Util.FormatTime(ui.Pos) + " / " + Util.FormatTime(ui.Duration));
-                    output.WriteLine("ffmpeg: " + engine.FfmpegPath);
-                    output.WriteLine("notice: " + ui.Notice);
+                    output.WriteLine(I18n.Text("account: ") + (string.IsNullOrEmpty(ui.Account) ? I18n.Text("(not signed in)") : ui.Account));
+                    output.WriteLine(I18n.Text("state: ") + I18n.Text(ui.State.ToUpperInvariant()) + "  " + ui.Title + " / " + ui.Artist);
+                    output.WriteLine(I18n.Text("queue: ") + ui.Count + "  " + I18n.Text("position: ") + Util.FormatTime(ui.Pos) + " / " + Util.FormatTime(ui.Duration));
+                    output.WriteLine(I18n.Text("ffmpeg: ") + engine.FfmpegPath);
+                    output.WriteLine(I18n.Text("notice: ") + ui.Notice);
                     return 0;
                 }
                 case "open":
-                    output.WriteLine("open the player from the manager's Plugins page; a command line has no window");
+                    output.WriteLine(I18n.Text("open the player from the manager's Plugins page; a command line has no window"));
                     return 1;
                 case "toggle":
                 case "play":
@@ -144,7 +148,7 @@ namespace Hd2Qd.HD2Music
                 case "search":
                     if (args.Length < 2)
                     {
-                        output.WriteLine("usage: hd2music search <words>");
+                        output.WriteLine(I18n.Text("usage: hd2music search <words>"));
                         return 2;
                     }
                     engine.Search(string.Join(" ", args.Skip(1)));
@@ -158,7 +162,7 @@ namespace Hd2Qd.HD2Music
                         engine.SetLyrics(args[1] == "1");
                         return 0;
                     }
-                    output.WriteLine("usage: hd2music lyrics 0|1");
+                    output.WriteLine(I18n.Text("usage: hd2music lyrics 0|1"));
                     return 2;
                 case "vol":
                     if (args.Length > 1 && int.TryParse(args[1], out int volume))
@@ -166,10 +170,10 @@ namespace Hd2Qd.HD2Music
                         engine.SetVolume(volume);
                         return 0;
                     }
-                    output.WriteLine("usage: hd2music vol 0-100");
+                    output.WriteLine(I18n.Text("usage: hd2music vol 0-100"));
                     return 2;
                 default:
-                    output.WriteLine("usage: hd2music status|play|pause|next|prev|stop|search|login|lyrics|vol");
+                    output.WriteLine(I18n.Text("usage: hd2music status|play|pause|next|prev|stop|search|login|lyrics|vol"));
                     return 2;
             }
         }

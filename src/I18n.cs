@@ -164,6 +164,14 @@ namespace Hd2Qd.HD2Music
                         block.Text = next;
                     }
                 }
+                if (!raw && block.ToolTip is string tip)
+                {
+                    string nextTip = Translate(block, "tip", tip);
+                    if (!string.Equals(nextTip, tip, StringComparison.Ordinal))
+                    {
+                        block.ToolTip = nextTip;
+                    }
+                }
             }
             else if (node is Button button && button.Content is string buttonText)
             {
@@ -196,6 +204,14 @@ namespace Hd2Qd.HD2Music
                         check.Content = next;
                     }
                 }
+                if (!raw && check.ToolTip is string tip)
+                {
+                    string nextTip = Translate(check, "tip", tip);
+                    if (!string.Equals(nextTip, tip, StringComparison.Ordinal))
+                    {
+                        check.ToolTip = nextTip;
+                    }
+                }
             }
             else if (node is TabItem tab && tab.Header is string tabText)
             {
@@ -207,6 +223,14 @@ namespace Hd2Qd.HD2Music
                         tab.Header = next;
                     }
                 }
+                if (!raw && tab.ToolTip is string tip)
+                {
+                    string nextTip = Translate(tab, "tip", tip);
+                    if (!string.Equals(nextTip, tip, StringComparison.Ordinal))
+                    {
+                        tab.ToolTip = nextTip;
+                    }
+                }
             }
             else if (node is ComboBoxItem item && item.Content is string itemText)
             {
@@ -216,6 +240,14 @@ namespace Hd2Qd.HD2Music
                     if (!string.Equals(next, itemText, StringComparison.Ordinal))
                     {
                         item.Content = next;
+                    }
+                }
+                if (!raw && item.ToolTip is string tip)
+                {
+                    string nextTip = Translate(item, "tip", tip);
+                    if (!string.Equals(nextTip, tip, StringComparison.Ordinal))
+                    {
+                        item.ToolTip = nextTip;
                     }
                 }
             }
