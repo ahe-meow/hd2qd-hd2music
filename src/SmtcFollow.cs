@@ -210,12 +210,19 @@ internal sealed class SmtcSnapshot
 	public double Duration;
 	public int LyricIndex = -1;
 	public string Lyric = "";
+	public string LyricTranslation = "";
 	public string NextLyric = "";
+	public string NextTranslation = "";
 	public string PreviousLyric = "";
+	public string PreviousTranslation = "";
 	public double PreviousAt;
 	public double NextAt;
 	public bool HasPrevious;
 	public bool HasNext;
+	/// <summary>True when the player's own media properties carried lyric text (current or
+	/// next line). Missing lyrics is the normal case for most external players; only then may
+	/// the opt-in online lookup fill the timeline.</summary>
+	public bool HasPlayerLyric;
 	public string Error = "";
 
 	// Set by Engine after the SMTC thumbnail is decoded into the game's cover files. The raw
@@ -540,9 +547,9 @@ internal static class SmtcStateLines
 			"pos=" + (snapshot != null ? snapshot.Position : 0.0).ToString("0.000", CultureInfo.InvariantCulture),
 			"lyric_index=" + (live ? snapshot.LyricIndex : -1).ToString(CultureInfo.InvariantCulture),
 			"lyric=" + Util.Clean(live ? snapshot.Lyric : ""),
-			"lyric_translation=",
+			"lyric_translation=" + Util.Clean(live ? snapshot.LyricTranslation : ""),
 			"next_lyric=" + Util.Clean(live ? snapshot.NextLyric : ""),
-			"next_lyric_translation=",
+			"next_lyric_translation=" + Util.Clean(live ? snapshot.NextTranslation : ""),
 			"world_timing=1"
 		};
 		if (live && snapshot.HasCover)
@@ -555,13 +562,13 @@ internal static class SmtcStateLines
 		{
 			rows.Add("world_timed=previous\t" + (snapshot.LyricIndex - 1).ToString(CultureInfo.InvariantCulture)
 				+ "\t" + snapshot.PreviousAt.ToString("0.000", CultureInfo.InvariantCulture)
-				+ "\t" + Util.Clean(snapshot.PreviousLyric) + "\t");
+				+ "\t" + Util.Clean(snapshot.PreviousLyric) + "\t" + Util.Clean(snapshot.PreviousTranslation));
 		}
 		if (live && snapshot.HasNext)
 		{
 			rows.Add("world_timed=next\t" + (snapshot.LyricIndex + 1).ToString(CultureInfo.InvariantCulture)
 				+ "\t" + snapshot.NextAt.ToString("0.000", CultureInfo.InvariantCulture)
-				+ "\t" + Util.Clean(snapshot.NextLyric) + "\t");
+				+ "\t" + Util.Clean(snapshot.NextLyric) + "\t" + Util.Clean(snapshot.NextTranslation));
 		}
 		return rows;
 	}
@@ -930,6 +937,7 @@ internal sealed class SmtcSession
 		// fields only. Resetting the timeline on a new line would drop the previous-line cue
 		// and restart lyric_index at 0.
 		SmtcLyricText text = SmtcLyrics.FromProperties(title, artist, subtitle, config.Field);
+		snapshot.HasPlayerLyric = !string.IsNullOrEmpty(text.Lyric) || !string.IsNullOrEmpty(text.Next);
 		string key = SmtcLyrics.SongKey(title, artist, subtitle, duration, text);
 		if (!string.Equals(key, _lastKey, StringComparison.Ordinal))
 		{

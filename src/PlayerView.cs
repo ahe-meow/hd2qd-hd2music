@@ -65,6 +65,7 @@ namespace Hd2Qd.HD2Music
         TextBlock _smtcArtist;
         TextBlock _smtcAlbum;
         TextBlock _smtcSource;
+        TextBlock _smtcLyricStatus;
         TextBlock _smtcTime;
         TextBlock _smtcTotal;
         bool _smtcDragging;
@@ -621,7 +622,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.8.1",
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.8.2",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 12.0,
                 Foreground = Theme.Muted,
@@ -1320,6 +1321,14 @@ namespace Hd2Qd.HD2Music
             info.Children.Add(facts);
             stack.Children.Add(info);
 
+            _smtcLyricStatus = Mono("", 11.0, Theme.Muted);
+            _smtcLyricStatus.TextWrapping = TextWrapping.NoWrap;
+            _smtcLyricStatus.TextTrimming = TextTrimming.CharacterEllipsis;
+            _smtcLyricStatus.HorizontalAlignment = HorizontalAlignment.Left;
+            _smtcLyricStatus.Margin = new Thickness(0.0, 10.0, 0.0, 0.0);
+            _smtcLyricStatus.Visibility = Visibility.Collapsed;
+            stack.Children.Add(_smtcLyricStatus);
+
             stack.Children.Add(new Border
             {
                 Height = 1.0,
@@ -1479,6 +1488,9 @@ namespace Hd2Qd.HD2Music
             _smtcAlbum.Text = album;
             _smtcAlbum.Visibility = album.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             _smtcSource.Text = string.IsNullOrEmpty(state.SmtcSource) ? "—" : state.SmtcSource;
+            string lyricStatus = state.SmtcLyricStatus ?? "";
+            _smtcLyricStatus.Text = lyricStatus.Length == 0 ? "" : I18n.Text(lyricStatus);
+            _smtcLyricStatus.Visibility = lyricStatus.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             bool playing = string.Equals(state.SmtcState, "playing", StringComparison.OrdinalIgnoreCase);
             _smtcPlayIcon.Data = playing ? Icon.Pause : Icon.Play;
             // I18n.Walk only reaches a Button's ToolTip when its Content is a string, and these
@@ -3402,8 +3414,8 @@ namespace Hd2Qd.HD2Music
             _translationTick.Click += delegate { _engine.SetTranslation(_translationTick.IsChecked == true); };
             body.Children.Add(SettingRow("译文", _translationTick));
 
-            // Opt-in online lyric matching for the plugin's own playback. SMTC follow stays
-            // read-only and never sends metadata. Raw literals are bilingual keys, not pre-translated text.
+            // Opt-in online lyric matching for the plugin's own playback and for SMTC follow
+            // when the external player publishes no lyric text. Raw literals are bilingual keys, not pre-translated text.
             _onlineLyricTick = new CheckBox
             {
                 Content = "开启联网补词（QQ 音乐 / LRCLIB）",

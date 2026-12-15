@@ -6,10 +6,11 @@ using System.Text;
 
 namespace Hd2Qd.HD2Music;
 
-/// <summary>Opt-in lyric fallback for the plugin's own playback (never for SMTC follow, which
-/// stays read-only). QQ 音乐 is tried first; a miss falls back to LRCLIB. Every request goes
-/// through an injected <c>Func&lt;string,string&gt;</c> so Verify can drive the whole chain with
-/// fixtures and no network, while production supplies <see cref="HttpGet"/>.</summary>
+/// <summary>Opt-in lyric fallback for songs whose own source has no lyrics: the plugin's own
+/// NetEase playback and SMTC follow (when the external player publishes no lyric text). QQ
+/// 音乐 is tried first; a miss falls back to LRCLIB. Every request goes through an injected
+/// <c>Func&lt;string,string&gt;</c> so Verify can drive the whole chain with fixtures and no
+/// network, while production supplies <see cref="HttpGet"/>.</summary>
 internal static class OnlineLyricFallback
 {
     // Pinned from the 1.5.3 helper binary; keep these literals intact.

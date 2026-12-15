@@ -194,6 +194,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("SMTC follow check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckSmtcOnlineLyrics(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("SMTC online lyric check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckSmtcControls(asm); }
             catch (Exception e)
             {
@@ -784,6 +790,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("pending play list ids", () => CheckPendingPlayListIds(asm));
             gate("resume stats", () => CheckResumeRetriesDoNotInflateStats(asm));
             gate("online lyric", () => CheckOnlineLyricFallback(asm));
+            gate("SMTC online lyric", () => CheckSmtcOnlineLyrics(asm));
             gate("lyric supersede", () => CheckSupersededLyricWorkStops(asm));
             gate("online lyric persists", () => CheckOnlineLyricMatchPersists(asm));
             gate("audit guards", () => CheckAuditStateGuards(asm));
@@ -3215,6 +3222,276 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("SMTC follow switch and its bilingual labels exist");
         }
 
+        /// <summary>SMTC follow usually receives no lyric text from the external player's
+        /// properties. With the opt-in online lookup on, Engine.StepSmtcOnline must resolve the
+        /// song through OnlineLyricFallback off the 200 ms loop, overlay its timed lines (text,
+        /// translation, previous/next) on the snapshot and publish a visible status key; disabled
+        /// lookup and player-provided lyrics must never touch the network.</summary>
+        static void CheckSmtcOnlineLyrics(Assembly asm)
+        {
+            Type snapshotType = asm.GetType("Hd2Qd.HD2Music.SmtcSnapshot", true);
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            Type linesType = asm.GetType("Hd2Qd.HD2Music.SmtcStateLines", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type uiType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            foreach (string name in new[] { "HasPlayerLyric", "LyricTranslation", "NextTranslation", "PreviousTranslation" })
+            {
+                if (snapshotType.GetField(name) == null)
+                {
+                    Fail("SMTC online lyric: SmtcSnapshot." + name + " is missing");
+                    return;
+                }
+            }
+            if (uiType.GetField("SmtcLyricStatus") == null)
+            {
+                Fail("SMTC online lyric: UiState.SmtcLyricStatus is missing");
+                return;
+            }
+            const BindingFlags anyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags anyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            MethodInfo apply = engineType.GetMethod("ApplySmtcOnlineLyrics", anyStatic);
+            MethodInfo statusKey = engineType.GetMethod("SmtcLyricStatusKey", anyStatic);
+            MethodInfo step = engineType.GetMethod("StepSmtcOnline", anyInstance);
+            FieldInfo transportField = engineType.GetField("SmtcLyricTransport", anyStatic);
+            FieldInfo followField = engineType.GetField("_smtcFollow", anyInstance);
+            FieldInfo onlineState = engineType.GetField("_smtcOnlineState", anyInstance);
+            FieldInfo onlineSerial = engineType.GetField("_smtcOnlineSerial", anyInstance);
+            if (apply == null || statusKey == null || step == null || transportField == null
+                || followField == null || onlineState == null || onlineSerial == null)
+            {
+                Fail("SMTC online lyric: Engine seams (ApplySmtcOnlineLyrics/SmtcLyricStatusKey/StepSmtcOnline/SmtcLyricTransport) are missing");
+                return;
+            }
+
+            Func<double, string, string, object> lineOf = (at, text, trans) =>
+            {
+                object row = Activator.CreateInstance(lineType);
+                lineType.GetField("At").SetValue(row, at);
+                lineType.GetField("Text").SetValue(row, text);
+                lineType.GetField("Translation").SetValue(row, trans);
+                return row;
+            };
+            var rows = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(lineType));
+            rows.Add(lineOf(0.0, "第一句", "T1"));
+            rows.Add(lineOf(4.0, "第二句", "T2"));
+            rows.Add(lineOf(9.0, "第三句", "T3"));
+            Func<object, string, string> fieldText = (o, n) => Convert.ToString(o.GetType().GetField(n).GetValue(o), CultureInfo.InvariantCulture);
+            Func<object, string, bool> fieldBool = (o, n) => (bool)o.GetType().GetField(n).GetValue(o);
+            Func<object, string, double> fieldNum = (o, n) => Convert.ToDouble(o.GetType().GetField(n).GetValue(o), CultureInfo.InvariantCulture);
+            Func<object, string, int> fieldInt = (o, n) => Convert.ToInt32(o.GetType().GetField(n).GetValue(o), CultureInfo.InvariantCulture);
+
+            object snap = Activator.CreateInstance(snapshotType);
+            snapshotType.GetField("HasSession").SetValue(snap, true);
+            snapshotType.GetField("Position").SetValue(snap, 5.0);
+            apply.Invoke(null, new object[] { snap, rows });
+            if (fieldText(snap, "Lyric") != "第二句" || fieldText(snap, "LyricTranslation") != "T2"
+                || fieldInt(snap, "LyricIndex") != 1
+                || fieldText(snap, "PreviousLyric") != "第一句" || fieldText(snap, "PreviousTranslation") != "T1"
+                || !fieldBool(snap, "HasPrevious") || Math.Abs(fieldNum(snap, "PreviousAt")) > 0.001
+                || fieldText(snap, "NextLyric") != "第三句" || fieldText(snap, "NextTranslation") != "T3"
+                || !fieldBool(snap, "HasNext") || Math.Abs(fieldNum(snap, "NextAt") - 9.0) > 0.001)
+            {
+                Fail("SMTC online lyric: ApplySmtcOnlineLyrics mapped the wrong line at 5 s: lyric="
+                    + fieldText(snap, "Lyric") + " next=" + fieldText(snap, "NextLyric"));
+                return;
+            }
+            object tail = Activator.CreateInstance(snapshotType);
+            snapshotType.GetField("HasSession").SetValue(tail, true);
+            snapshotType.GetField("Position").SetValue(tail, 12.0);
+            apply.Invoke(null, new object[] { tail, rows });
+            if (fieldText(tail, "Lyric") != "第三句" || fieldBool(tail, "HasNext")
+                || fieldText(tail, "NextLyric") != "")
+            {
+                Fail("SMTC online lyric: the last line must have no next cue (lyric=" + fieldText(tail, "Lyric")
+                    + ", hasNext=" + fieldBool(tail, "HasNext") + ")");
+                return;
+            }
+            var built = (List<string>)linesType.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { snap, 1700000000L });
+            string builtText = string.Join("\n", built);
+            foreach (string want in new[]
+            {
+                "lyric=第二句", "lyric_translation=T2", "next_lyric=第三句", "next_lyric_translation=T3",
+                "world_timed=previous\t0\t0.000\t第一句\tT1", "world_timed=next\t2\t9.000\t第三句\tT3"
+            })
+            {
+                if (!builtText.Contains(want))
+                {
+                    Fail("SMTC online lyric: state rows lack " + want + ":\n" + builtText);
+                    return;
+                }
+            }
+
+            Func<object[], string> status = args => (string)statusKey.Invoke(null, args);
+            var expect = new List<Tuple<object[], string>>
+            {
+                Tuple.Create(new object[] { false, false, false, "" }, ""),
+                Tuple.Create(new object[] { true, true, true, "hit" }, "歌词：播放器提供"),
+                Tuple.Create(new object[] { true, false, false, "off" }, "联网补词：已关闭"),
+                Tuple.Create(new object[] { true, false, true, "querying" }, "联网补词：查询中…"),
+                Tuple.Create(new object[] { true, false, true, "hit" }, "联网补词：已匹配"),
+                Tuple.Create(new object[] { true, false, true, "miss" }, "联网补词：未找到歌词")
+            };
+            foreach (var item in expect)
+            {
+                string got = status(item.Item1);
+                if (got != item.Item2 || (got.Length > 0 && !WordsHas(got)))
+                {
+                    Fail("SMTC online lyric: status mapping wrong (expected \"" + item.Item2 + "\" got \"" + got + "\") or bilingual key missing");
+                    return;
+                }
+            }
+            string viewSource = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            if (!viewSource.Contains("_smtcLyricStatus") || !viewSource.Contains("state.SmtcLyricStatus"))
+            {
+                Fail("SMTC online lyric: the SMTC card must render UiState.SmtcLyricStatus");
+                return;
+            }
+
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string stepBody = MethodBody(engineSource, "SmtcSnapshot StepSmtcOnline(SmtcSnapshot snapshot)");
+            string loopBody = MethodBody(engineSource, "private void LoopRun()");
+            string followBody = MethodBody(engineSource, "public bool SetSmtcFollow(bool enabled)");
+            if (stepBody == null || loopBody == null || followBody == null
+                || !stepBody.Contains("UiState.OnlineLyricMatch")
+                || !stepBody.Contains("HasPlayerLyric")
+                || !stepBody.Contains("OnlineLyricFallback.ResolveGated")
+                || !stepBody.Contains("ThreadPool.QueueUserWorkItem")
+                || !stepBody.Contains("ApplySmtcOnlineLyrics")
+                || !loopBody.Contains("StepSmtcOnline(")
+                || !followBody.Contains("ResetSmtcOnlineLocked"))
+            {
+                Fail("SMTC online lyric: Engine must run the gated async lookup from the SMTC poll and reset it on toggle");
+                return;
+            }
+
+            // Drive the real Engine path with an offline transport seam.
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-smtconline-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo lockedField = engineType.GetField("_lockedOut", anyInstance);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo snapshotField = engineType.GetField("_smtcSnapshot", anyInstance);
+            MethodInfo take = engineType.GetMethod("Snapshot", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo flag = uiType.GetField("OnlineLyricMatch", BindingFlags.Static | BindingFlags.Public);
+            Func<string, string> savedTransport = (Func<string, string>)transportField.GetValue(null);
+            bool savedFlag = (bool)flag.GetValue(null);
+            int calls = 0;
+            try
+            {
+                rootField.SetValue(engine, root);
+                flag.SetValue(null, true);
+                transportField.SetValue(null, (Func<string, string>)(url =>
+                {
+                    Interlocked.Increment(ref calls);
+                    string decoded = Uri.UnescapeDataString(url);
+                    if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                    {
+                        return "{\"req\":{\"data\":{\"body\":{\"songlist\":[{\"songmid\":\"M1\"}]}}}}";
+                    }
+                    if (decoded.Contains("c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"))
+                    {
+                        return "{\"lyric\":\"[00:00.00]第一句\\n[00:04.00]第二句\",\"translyric\":\"[00:00.00]T1\"}";
+                    }
+                    throw new InvalidOperationException("unexpected lyric URL: " + url);
+                }));
+                followField.SetValue(engine, true);
+
+                object live = Activator.CreateInstance(snapshotType);
+                snapshotType.GetField("HasSession").SetValue(live, true);
+                snapshotType.GetField("Title").SetValue(live, "歌名");
+                snapshotType.GetField("Artist").SetValue(live, "歌手");
+                snapshotType.GetField("Album").SetValue(live, "专辑");
+                snapshotType.GetField("Duration").SetValue(live, 200.0);
+                snapshotType.GetField("Position").SetValue(live, 5.0);
+                snapshotType.GetField("State").SetValue(live, "playing");
+                snapshotType.GetField("HasPlayerLyric").SetValue(live, false);
+
+                step.Invoke(engine, new object[] { live });
+                DateTime until = DateTime.UtcNow.AddSeconds(5.0);
+                while (DateTime.UtcNow < until && !Same((string)onlineState.GetValue(engine), "hit"))
+                {
+                    Thread.Sleep(20);
+                }
+                if (!Same((string)onlineState.GetValue(engine), "hit") || calls != 2)
+                {
+                    Fail("SMTC online lyric: the lookup did not finish (state=" + onlineState.GetValue(engine)
+                        + ", calls=" + calls + ")");
+                    return;
+                }
+                // Next poll overlays the stored timed rows onto the fresh snapshot.
+                object next = Activator.CreateInstance(snapshotType);
+                snapshotType.GetField("HasSession").SetValue(next, true);
+                snapshotType.GetField("Title").SetValue(next, "歌名");
+                snapshotType.GetField("Artist").SetValue(next, "歌手");
+                snapshotType.GetField("Album").SetValue(next, "专辑");
+                snapshotType.GetField("Duration").SetValue(next, 200.0);
+                snapshotType.GetField("Position").SetValue(next, 5.0);
+                snapshotType.GetField("State").SetValue(next, "playing");
+                snapshotType.GetField("HasPlayerLyric").SetValue(next, false);
+                step.Invoke(engine, new object[] { next });
+                if (fieldText(next, "Lyric") != "第二句" || fieldText(next, "NextLyric") != ""
+                    || fieldText(next, "PreviousLyric") != "第一句" || calls != 2)
+                {
+                    Fail("SMTC online lyric: the next poll did not apply the cached rows (lyric="
+                        + fieldText(next, "Lyric") + ", calls=" + calls + ")");
+                    return;
+                }
+
+                // Toggling off must not send more requests and must publish "off".
+                flag.SetValue(null, false);
+                calls = 0;
+                object offSnap = Activator.CreateInstance(snapshotType);
+                snapshotType.GetField("HasSession").SetValue(offSnap, true);
+                snapshotType.GetField("Title").SetValue(offSnap, "歌名");
+                snapshotType.GetField("HasPlayerLyric").SetValue(offSnap, false);
+                step.Invoke(engine, new object[] { offSnap });
+                if (!Same((string)onlineState.GetValue(engine), "off") || calls != 0)
+                {
+                    Fail("SMTC online lyric: disabled lookup must publish off without a request (state="
+                        + onlineState.GetValue(engine) + ", calls=" + calls + ")");
+                    return;
+                }
+
+                // Player-provided lyrics win over the lookup.
+                flag.SetValue(null, true);
+                object playerSnap = Activator.CreateInstance(snapshotType);
+                snapshotType.GetField("HasSession").SetValue(playerSnap, true);
+                snapshotType.GetField("Title").SetValue(playerSnap, "另一首");
+                snapshotType.GetField("HasPlayerLyric").SetValue(playerSnap, true);
+                step.Invoke(engine, new object[] { playerSnap });
+                if (!Same((string)onlineState.GetValue(engine), "player") || calls != 0)
+                {
+                    Fail("SMTC online lyric: player-provided lyrics must not trigger the lookup (state="
+                        + onlineState.GetValue(engine) + ", calls=" + calls + ")");
+                    return;
+                }
+
+                // Snapshot exposes the status key for the overlay.
+                snapshotField.SetValue(engine, live);
+                onlineState.SetValue(engine, "hit");
+                flag.SetValue(null, true);
+                object state = take.Invoke(engine, null);
+                string shown = (string)state.GetType().GetField("SmtcLyricStatus").GetValue(state);
+                if (!Same(shown, "联网补词：已匹配"))
+                {
+                    Fail("SMTC online lyric: Snapshot.SmtcLyricStatus=\"" + shown + "\" (expected 联网补词：已匹配)");
+                    return;
+                }
+            }
+            finally
+            {
+                transportField.SetValue(null, savedTransport);
+                flag.SetValue(null, savedFlag);
+                try { lockedField.SetValue(engine, true); } catch { }
+                try { playerField.SetValue(engine, null); } catch { }
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("SMTC online lyric: opt-in lookup fills the SMTC timeline, translations and status hints");
+        }
+
         /// <summary>The overlay's transport buttons and seek slider are only as good as the
         /// flags the player reports, the source line only as good as the window it names, and
         /// the commands must stay inert unless follow is on. All three are driven through the
@@ -4088,6 +4365,24 @@ namespace Hd2Qd.HD2Music.Verify
         }
 
         static void CheckRecentCardLayout(Assembly asm)
+        {
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                // The real ncm_language.txt may be "follow" (English without a host); this
+                // layout check asserts the Chinese label, so pin the language for its lifetime.
+                mode.SetValue(null, "zh-CN");
+                CheckRecentCardLayoutCore(asm);
+            }
+            finally
+            {
+                mode.SetValue(null, saved);
+            }
+        }
+
+        static void CheckRecentCardLayoutCore(Assembly asm)
         {
             const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
             Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
@@ -6576,8 +6871,8 @@ namespace Hd2Qd.HD2Music.Verify
         /// it makes no network call and writes nothing outside its own temp root.</summary>
         static void CheckSmtcPrivacyNote(Assembly asm)
         {
-            const string zh = "SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。";
-            const string en = "Online lyric matching belongs to the official helper's SMTC page; this plugin only follows read-only and never sends title, artist, album or duration; turn it off on the helper's SMTC lyrics page.";
+            const string zh = "SMTC 联网补词是插件的可选开关（默认关闭）；开启后缺词时会把歌名、歌手、专辑和时长发送给 QQ 音乐和 LRCLIB，可随时在设置里关闭。";
+            const string en = "SMTC online lyric lookup is an opt-in plugin switch (off by default); when on, songs without lyrics send title, artist, album and duration to QQ Music and LRCLIB. Turn it off in settings at any time.";
 
             // The exact Chinese sentence is the key; it must live in both Lang files.
             if (!WordsHas(zh))
@@ -10151,6 +10446,23 @@ namespace Hd2Qd.HD2Music.Verify
         }
 
         static void CheckLocalFolderBar(Assembly asm)
+        {
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                // Same isolation as CheckRecentCardLayout: the assertion pins the Chinese count.
+                mode.SetValue(null, "zh-CN");
+                CheckLocalFolderBarCore(asm);
+            }
+            finally
+            {
+                mode.SetValue(null, saved);
+            }
+        }
+
+        static void CheckLocalFolderBarCore(Assembly asm)
         {
             Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
             Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
@@ -20611,7 +20923,7 @@ namespace Hd2Qd.HD2Music.Verify
         {
             string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
             if (!engine.Contains("list.Add(\"mod_state_root=\" + EffectiveModRoot);")
-                || !engine.Contains("list.Add(\"smtc_online_lyrics=upstream-only\");"))
+                || !engine.Contains("list.Add(\"smtc_online_lyrics=opt-in\");"))
             {
                 Fail("diagnostics must record the active state root and the plugin SMTC boundary");
                 return;
@@ -20672,7 +20984,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
 
-            const string smtcKey = "SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。";
+            const string smtcKey = "SMTC 联网补词是插件的可选开关（默认关闭）；开启后缺词时会把歌名、歌手、专辑和时长发送给 QQ 音乐和 LRCLIB，可随时在设置里关闭。";
             const string migrateKey = "助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。";
             if (!WordsHas(smtcKey) || !WordsHas(migrateKey))
             {
@@ -20691,18 +21003,18 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.8.1"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.1</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.1"))
+            if (version == null || version.ToString(3) != "2.8.2"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.2</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.2"))
             {
-                Fail("upstream gap final gate: release version is not 2.8.1 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.8.2 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.1 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.2 are in place");
         }
 
         /// <summary>Final gate for the mania 1.5.0 coupling-fix branch. Pins the six production
-        /// seams delivered by Tasks 1-7, the 2.8.1 release bump and the research-doc verdicts
+        /// seams delivered by Tasks 1-7, the 2.8.2 release bump and the research-doc verdicts
         /// (fixed gaps closed, intentional divergences and unverified items untouched). Reads
         /// sources and the loaded assembly; writes nothing.</summary>
         static void CheckManiaCouplingFinalGate(Assembly asm)
@@ -20728,11 +21040,11 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.8.1"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.1</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.1"))
+            if (version == null || version.ToString(3) != "2.8.2"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.2</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.2"))
             {
-                Fail("mania coupling final gate: release version is not 2.8.1 in the assembly, project file and status bar");
+                Fail("mania coupling final gate: release version is not 2.8.2 in the assembly, project file and status bar");
                 return;
             }
 
@@ -20786,7 +21098,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
 
-            Pass("mania coupling final gate: six seams, version 2.8.1 and research verdicts are in place");
+            Pass("mania coupling final gate: six seams, version 2.8.2 and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
@@ -22103,7 +22415,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("pending play: SearchPlay/PodcastPlay/list-id/Root/_lockedOut/Player seams are missing");
                 return;
             }
-            // The online helper (2.8.1 holder and the 1.5.3 helper) publishes search-<serial>;
+            // The online helper (2.8.2 holder and the 1.5.3 helper) publishes search-<serial>;
             // the delegate must accept both that id and the bare "search" one, and echo it back.
             string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
             string delegateBody = MethodBody(engineSource, "void DelegateSearchPlay(int index)");

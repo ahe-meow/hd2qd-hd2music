@@ -201,6 +201,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private SmtcSnapshot _smtcSnapshot;
 
+	// Opt-in online lyric fallback for SMTC follow. External players usually publish no lyric
+	// text; one lookup runs per song key on the thread pool, never on the 200 ms state loop.
+	// All four fields are guarded by _lock; _smtcOnlineSerial drops stale background results.
+	internal static Func<string, string> SmtcLyricTransport;
+	private string _smtcOnlineKey = "";
+	private string _smtcOnlineState = "";
+	private List<LyricLine> _smtcOnlineRows;
+	private int _smtcOnlineSerial;
+
 	// next moment the loop may build/ask the SMTC reader; a machine whose WinRT contracts are
 	// missing fails before SmtcSession can store its own backoff
 	private DateTime _nextSmtcTry;
@@ -4332,6 +4341,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_smtc = new SmtcSession();
 					}
 					_smtcSnapshot = _smtc.Poll(Path.Combine(Root, "smtc-lyrics.ini"));
+					_smtcSnapshot = StepSmtcOnline(_smtcSnapshot);
 				}
 				catch (Exception error)
 				{
@@ -4340,6 +4350,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					// would activate WinRT five times a second forever
 					_nextSmtcTry = DateTime.UtcNow.AddSeconds(10.0);
 					_smtcSnapshot = new SmtcSnapshot { Error = SmtcErrors.Describe(error) };
+					lock (_lock)
+					{
+						ResetSmtcOnlineLocked();
+					}
 				}
 			}
 			try
@@ -5083,6 +5097,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					: (follow != null && !string.IsNullOrEmpty(follow.Error)
 						? (SmtcErrors.Unsupported(follow.Error) ? "系统不支持 SMTC" : "无法读取 SMTC 会话")
 						: "未检测到正在播放的外部播放器");
+				obj.SmtcLyricStatus = SmtcLyricStatusKey(follow != null && follow.HasSession,
+					follow != null && follow.HasPlayerLyric, UiState.OnlineLyricMatch, _smtcOnlineState);
 			}
 			if (lockedOut)
 			{
@@ -8032,6 +8048,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				_smtcFollow = true;
 				_notice = "跟随外部播放器（只读）";
+				ResetSmtcOnlineLocked();
 			}
 			WriteSetting("ncm_plugin_smtc.txt", "1");
 			// the mod would otherwise keep drawing the plugin's last spectrum/browse rows
@@ -8077,6 +8094,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				_smtcFollow = false;
 				_notice = "";
+				ResetSmtcOnlineLocked();
 			}
 			WriteSetting("ncm_plugin_smtc.txt", "0");
 			_smtcSnapshot = null;
@@ -8089,6 +8107,189 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 		}
 		return true;
+	}
+
+	/// <summary>Clears the SMTC online-lyric cache/state and invalidates any in-flight lookup.
+	/// Caller holds _lock.</summary>
+	void ResetSmtcOnlineLocked()
+	{
+		_smtcOnlineKey = "";
+		_smtcOnlineState = "";
+		_smtcOnlineRows = null;
+		_smtcOnlineSerial++;
+	}
+
+	/// <summary>One SMTC poll tick: decides whether the current song needs the opt-in online
+	/// lyric lookup, starts it off the loop once per song key, and overlays cached rows onto the
+	/// fresh snapshot. Missing player lyrics are the normal case; player-provided lyrics and a
+	/// disabled switch never send anything.</summary>
+	SmtcSnapshot StepSmtcOnline(SmtcSnapshot snapshot)
+	{
+		if (snapshot == null || !snapshot.HasSession)
+		{
+			lock (_lock)
+			{
+				ResetSmtcOnlineLocked();
+			}
+			return snapshot;
+		}
+		string key = SmtcOnlineKey(snapshot);
+		bool enabled = UiState.OnlineLyricMatch;
+		bool start = false;
+		int serial = 0;
+		string title = "", artist = "", album = "";
+		int duration = 0;
+		List<LyricLine> rows = null;
+		lock (_lock)
+		{
+			if (!enabled || snapshot.HasPlayerLyric)
+			{
+				_smtcOnlineKey = "";
+				_smtcOnlineRows = null;
+				_smtcOnlineState = snapshot.HasPlayerLyric ? "player" : "off";
+				_smtcOnlineSerial++;
+			}
+			else if (!string.Equals(key, _smtcOnlineKey, StringComparison.Ordinal))
+			{
+				_smtcOnlineKey = key;
+				_smtcOnlineRows = null;
+				_smtcOnlineState = "querying";
+				serial = ++_smtcOnlineSerial;
+				title = snapshot.Title;
+				artist = snapshot.Artist;
+				album = snapshot.Album;
+				duration = (int)Math.Round(Math.Max(0.0, snapshot.Duration));
+				start = true;
+			}
+			else
+			{
+				rows = _smtcOnlineRows;
+			}
+		}
+		if (start)
+		{
+			ThreadPool.QueueUserWorkItem(delegate
+			{
+				Func<bool> current = delegate
+				{
+					lock (_lock)
+					{
+						return _smtcFollow && UiState.OnlineLyricMatch
+							&& _smtcOnlineSerial == serial
+							&& string.Equals(_smtcOnlineKey, key, StringComparison.Ordinal);
+					}
+				};
+				List<LyricLine> found = OnlineLyricFallback.ResolveGated(title, artist, album, duration,
+					SmtcLyricTransport ?? OnlineLyricFallback.HttpGet, current);
+				lock (_lock)
+				{
+					if (_smtcOnlineSerial == serial
+						&& string.Equals(_smtcOnlineKey, key, StringComparison.Ordinal))
+					{
+						_smtcOnlineRows = found ?? new List<LyricLine>();
+						_smtcOnlineState = _smtcOnlineRows.Count > 0 ? "hit" : "miss";
+					}
+				}
+			});
+		}
+		if (rows != null && rows.Count > 0)
+		{
+			ApplySmtcOnlineLyrics(snapshot, rows);
+		}
+		return snapshot;
+	}
+
+	/// <summary>Song identity for the SMTC online lyric lookup: the metadata the lookup sends.</summary>
+	internal static string SmtcOnlineKey(SmtcSnapshot snapshot)
+	{
+		return Util.Clean(snapshot.Title) + "\n" + Util.Clean(snapshot.Artist) + "\n"
+			+ Util.Clean(snapshot.Album) + "\n"
+			+ ((int)Math.Round(Math.Max(0.0, snapshot.Duration))).ToString(CultureInfo.InvariantCulture);
+	}
+
+	/// <summary>Overlays timed lyric rows on an SMTC snapshot at its current position: the
+	/// current line, its translation, the previous/next cues and their start times, matching
+	/// the row shape the mod's SMTC reader consumes.</summary>
+	internal static void ApplySmtcOnlineLyrics(SmtcSnapshot snapshot, List<LyricLine> rows)
+	{
+		if (snapshot == null || rows == null || rows.Count == 0)
+		{
+			return;
+		}
+		double position = snapshot.Position;
+		int index = -1;
+		for (int i = 0; i < rows.Count; i++)
+		{
+			if (rows[i] == null)
+			{
+				continue;
+			}
+			if (rows[i].At <= position + 0.0005)
+			{
+				index = i;
+			}
+			else
+			{
+				break;
+			}
+		}
+		snapshot.LyricIndex = index;
+		snapshot.Lyric = index >= 0 ? (rows[index].Text ?? "") : "";
+		snapshot.LyricTranslation = index >= 0 ? (rows[index].Translation ?? "") : "";
+		snapshot.HasPrevious = false;
+		snapshot.PreviousLyric = "";
+		snapshot.PreviousTranslation = "";
+		snapshot.PreviousAt = 0.0;
+		if (index > 0 && rows[index - 1] != null)
+		{
+			snapshot.HasPrevious = true;
+			snapshot.PreviousLyric = rows[index - 1].Text ?? "";
+			snapshot.PreviousTranslation = rows[index - 1].Translation ?? "";
+			snapshot.PreviousAt = rows[index - 1].At;
+		}
+		snapshot.HasNext = false;
+		snapshot.NextLyric = "";
+		snapshot.NextTranslation = "";
+		snapshot.NextAt = 0.0;
+		int next = index + 1;
+		if (next < rows.Count && rows[next] != null)
+		{
+			snapshot.HasNext = true;
+			snapshot.NextLyric = rows[next].Text ?? "";
+			snapshot.NextTranslation = rows[next].Translation ?? "";
+			snapshot.NextAt = rows[next].At;
+		}
+	}
+
+	/// <summary>Plain-language status key for the SMTC card: what supplies the lyric right now
+	/// and, when the opt-in lookup runs, where it stands.</summary>
+	internal static string SmtcLyricStatusKey(bool hasSession, bool playerLyric, bool enabled, string state)
+	{
+		if (!hasSession)
+		{
+			return "";
+		}
+		if (playerLyric)
+		{
+			return "歌词：播放器提供";
+		}
+		if (!enabled)
+		{
+			return "联网补词：已关闭";
+		}
+		if (state == "querying")
+		{
+			return "联网补词：查询中…";
+		}
+		if (state == "hit")
+		{
+			return "联网补词：已匹配";
+		}
+		if (state == "miss")
+		{
+			return "联网补词：未找到歌词";
+		}
+		return "";
 	}
 
 	/// <summary>The overlay's transport commands reach the external player only while
@@ -9304,8 +9505,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("state_file=" + ModPath("ncm_state.txt"));
 			list.Add("mod_state_root=" + EffectiveModRoot);
 			list.Add("data_dir_note=" + I18n.Text("助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。").Replace("MODSTATE", Path.GetFileName(EffectiveModRoot)));
-			list.Add("smtc_online_lyrics=upstream-only");
-			list.Add("smtc_online_note=" + I18n.Text("SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。"));
+			list.Add("smtc_online_lyrics=opt-in");
+			list.Add("smtc_online_note=" + I18n.Text("SMTC 联网补词是插件的可选开关（默认关闭）；开启后缺词时会把歌名、歌手、专辑和时长发送给 QQ 音乐和 LRCLIB，可随时在设置里关闭。"));
 			list.Add("account=" + Masked(_account));
 			list.Add("locked_out=" + (_lockedOut ? "yes" : "no"));
 			list.Add("lock_holder=" + ((_lockHolder > 0) ? (_lockHolder.ToString(CultureInfo.InvariantCulture) + " " + HolderName(_lockHolder)) : "-"));

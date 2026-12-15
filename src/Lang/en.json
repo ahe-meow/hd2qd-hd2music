@@ -682,9 +682,14 @@
   "准备缓冲区": "prepare the buffer",
   "提交音频": "submit audio",
   "暂停播放": "pause playback",
-  "SMTC 联网歌词匹配由官方助手 SMTC 页负责；插件只读跟随，不发送歌名、歌手、专辑或时长；可在助手 SMTC 歌词页关闭。": "Online lyric matching belongs to the official helper's SMTC page; this plugin only follows read-only and never sends title, artist, album or duration; turn it off on the helper's SMTC lyrics page.",
+  "SMTC 联网补词是插件的可选开关（默认关闭）；开启后缺词时会把歌名、歌手、专辑和时长发送给 QQ 音乐和 LRCLIB，可随时在设置里关闭。": "SMTC online lyric lookup is an opt-in plugin switch (off by default); when on, songs without lyrics send title, artist, album and duration to QQ Music and LRCLIB. Turn it off in settings at any time.",
   "助手首次启动会把 HD2Music/HD2Phone 的数据补迁到新目录并保留原文件；插件设置仍在 HD2Phone，游戏状态在 MODSTATE。": "On first launch the helper migrates HD2Music/HD2Phone data into the new directory and keeps the originals; plugin settings remain in HD2Phone and game state lives in MODSTATE.",
   "联网补词": "Online lyric lookup",
   "开启联网补词（QQ 音乐 / LRCLIB）": "Look up missing lyrics online (QQ Music / LRCLIB)",
-  "联网补词说明": "When on, songs without NetEase lyrics are matched by sending title, artist, album and duration to QQ Music or LRCLIB. Off by default."
+  "联网补词说明": "When on, songs without lyrics are matched by sending title, artist, album and duration to QQ Music or LRCLIB (both NetEase playback and SMTC follow); off by default.",
+  "歌词：播放器提供": "Lyrics: provided by player",
+  "联网补词：已关闭": "Online lyrics: off",
+  "联网补词：查询中…": "Online lyrics: searching…",
+  "联网补词：已匹配": "Online lyrics: matched",
+  "联网补词：未找到歌词": "Online lyrics: no lyrics found"
 }

@@ -192,6 +192,9 @@ public sealed class UiState
 	/// <summary>The album line of the followed song, empty when the player publishes none.</summary>
 	public string SmtcAlbum = "";
 	public string SmtcNotice = "";
+	/// <summary>Plain-language status of SMTC lyric resolution (player-provided / online lookup
+	/// off, searching, matched, not found) as a bilingual key; shown on the SMTC card.</summary>
+	public string SmtcLyricStatus = "";
 	/// <summary>The player's window title (or cleaned AUMID) and what its session can do; the
 	/// overlay gates its transport buttons and seek slider on these flags.</summary>
 	public string SmtcSource = "";
