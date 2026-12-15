@@ -198,6 +198,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	internal static Func<object> AccountRefreshSource;
 	internal static Func<string, object> PlaylistsRefreshSource;
 
+	/// <summary>Test seam for audio output enumeration; null uses WaveOut.Devices.</summary>
+	internal static Func<List<KeyValuePair<string, string>>> DeviceSource;
+
 	private readonly object _lock = new object();
 
 	private readonly BlockingCollection<Action> _queue = new BlockingCollection<Action>();
@@ -5439,7 +5442,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		if (DateTime.UtcNow >= _devicesAt)
 		{
-			_deviceRows = WaveOut.Devices().Select(x => x.Key + "\t" + x.Value).ToList();
+			List<KeyValuePair<string, string>> devices = DeviceSource != null ? DeviceSource() : WaveOut.Devices();
+			_deviceRows = devices.Select(x => x.Key + "\t" + Util.Clean(x.Value)).ToList();
 			_devicesAt = DateTime.UtcNow.AddSeconds(5.0);
 		}
 		return _deviceRows ?? new List<string>();
@@ -6420,13 +6424,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		ResetMix();
 	}
 
-	/// <summary>Reads a playlist into the queue without starting it, so the player can choose a
-	/// song first (the library card's single click).</summary>
-	public void LoadPlaylist(Playlist playlist)
-	{
-		LoadPlaylist(playlist, play: false);
-	}
-
 	void LoadPlaylist(Playlist playlist, bool play)
 	{
 		if (playlist == null)
@@ -6467,6 +6464,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_state = "loading";
 			_notice = "正在读取歌单…";
 			_queueTracks.Clear();
+			_priorityNext = null;
 			ResetShuffleLocked();
 			_index = -1;
 			_lyricsRows.Clear();

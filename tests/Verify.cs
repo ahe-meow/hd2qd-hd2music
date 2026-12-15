@@ -6273,6 +6273,73 @@ namespace Hd2Qd.HD2Music.Verify
                         + browserBody.Contains("audio_device_row=") + ")");
                     return;
                 }
+                // A WaveOut friendly name is free-form: a tab or newline in it must not survive
+                // into the cached row, the status bar's AudioDeviceRows or the line-oriented
+                // state/browser files, where a newline would inject extra key=value lines.
+                FieldInfo deviceSource = engineType.GetField("DeviceSource", BindingFlags.Static | BindingFlags.NonPublic);
+                if (deviceSource == null)
+                {
+                    Fail("Snapshot caching: Engine.DeviceSource device seam is missing");
+                    return;
+                }
+                const string dirtyName = "Bad\tName\nstate=injected\r";
+                const string cleanRow = "devkey1\tBad Name state=injected ";
+                try
+                {
+                    deviceSource.SetValue(null, (Func<List<KeyValuePair<string, string>>>)delegate
+                    {
+                        return new List<KeyValuePair<string, string>>
+                        {
+                            new KeyValuePair<string, string>("devkey1", dirtyName)
+                        };
+                    });
+                    devicesAt.SetValue(engine, DateTime.MinValue);
+                    browserAt.SetValue(engine, DateTime.MinValue);
+                    publish.Invoke(engine, null);
+                    publishBrowser.Invoke(engine, null);
+                    var cachedRows = (System.Collections.IList)cache.GetValue(engine);
+                    if (cachedRows == null || cachedRows.Count != 1
+                        || !string.Equals(cachedRows[0] as string, cleanRow, StringComparison.Ordinal))
+                    {
+                        Fail("DeviceRows kept control characters in the cached device row: "
+                            + (cachedRows == null ? "null" : cachedRows.Count + " rows, first=" + (cachedRows.Count > 0 ? cachedRows[0] : "-")));
+                        return;
+                    }
+                    var cleanedSnapshot = (System.Collections.IList)shown.GetValue(snapshot.Invoke(engine, null));
+                    if (cleanedSnapshot == null || !cleanedSnapshot.Contains(cleanRow))
+                    {
+                        Fail("UiState.AudioDeviceRows did not carry the cleaned device row");
+                        return;
+                    }
+                    string stateCleaned = File.Exists(stateFile) ? File.ReadAllText(stateFile) : "";
+                    string browserCleaned = File.Exists(browserFile) ? File.ReadAllText(browserFile) : "";
+                    Func<string, string> injectedLine = body =>
+                    {
+                        foreach (string line in body.Replace("\r\n", "\n").Split('\n'))
+                        {
+                            if (line.StartsWith("state=injected", StringComparison.Ordinal))
+                            {
+                                return line;
+                            }
+                        }
+                        return null;
+                    };
+                    bool stateOk = stateCleaned.Replace("\r\n", "\n").Split('\n').Contains("audio_device_row=" + cleanRow);
+                    bool browserOk = browserCleaned.Replace("\r\n", "\n").Split('\n').Contains("audio_device_row=" + cleanRow);
+                    string stateInjected = injectedLine(stateCleaned);
+                    string browserInjected = injectedLine(browserCleaned);
+                    if (!stateOk || !browserOk || stateInjected != null || browserInjected != null)
+                    {
+                        Fail("state/browser files did not carry a cleaned single-line audio_device_row (stateOk=" + stateOk
+                            + ", browserOk=" + browserOk + ", stateInjected=" + (stateInjected ?? "-")
+                            + ", browserInjected=" + (browserInjected ?? "-") + ")");
+                        return;
+                    }
+                }
+                finally
+                {
+                    deviceSource.SetValue(null, null);
+                }
                 Pass("Snapshot publishes private device rows while state and browser files reuse the engine's cache");
             }
             finally
@@ -7439,9 +7506,11 @@ namespace Hd2Qd.HD2Music.Verify
             Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
             Type cueType = asm.GetType("Hd2Qd.HD2Music.RoomCue", true);
             Type hostType = asm.GetType("Hd2Qd.HD2Music.IRoomHost", true);
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
             Type localTrackType = engineType.GetNestedType("LocalTrack", BindingFlags.NonPublic);
             const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
             FieldInfo priority = engineType.GetField("_priorityNext", f);
+            FieldInfo apiField = engineType.GetField("Api", BindingFlags.Instance | BindingFlags.Public);
             FieldInfo queue = engineType.GetField("_queueTracks", f);
             FieldInfo index = engineType.GetField("_index", f);
             FieldInfo state = engineType.GetField("_state", f);
@@ -7456,13 +7525,14 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo localPlay = engineType.GetMethod("LocalPlay", f);
             MethodInfo clearQueue = engineType.GetMethod("ClearQueue", f);
             MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo openPlaylist = engineType.GetMethod("OpenPlaylist", BindingFlags.Instance | BindingFlags.Public);
             MethodInfo enqueue = hostType?.GetMethod("Enqueue");
             MethodInfo follow = hostType?.GetMethod("Follow");
-            if (priority == null || queue == null || index == null || state == null || preview == null
+            if (priority == null || apiField == null || queue == null || index == null || state == null || preview == null
                 || previewId == null || previewName == null || locals == null || queueItems == null
                 || lookup == null || playerField == null || playPreview == null || localPlay == null
-                || clearQueue == null || command == null || enqueue == null || follow == null
-                || trackType == null || playerType == null || cueType == null || localTrackType == null)
+                || clearQueue == null || command == null || openPlaylist == null || enqueue == null || follow == null
+                || trackType == null || playerType == null || cueType == null || localTrackType == null || playlistType == null)
             {
                 Fail("priority next: engine seams are missing");
                 return;
@@ -7623,6 +7693,32 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     Fail("priority next: room enqueue-next shifted a play-next row that sat before the insert (got "
                         + priorityNow() + ")");
+                    return;
+                }
+
+                // 7. Opening a playlist clears the queue before the async fetch. When that fetch
+                // fails (here Api is absent, as offline), the pending play-next row of the replaced
+                // queue must already be dropped; otherwise a later append path inherits an
+                // out-of-range index and Next reports the playlist as finished.
+                resetRows("old");
+                priority.SetValue(engine, 6);
+                object playlistInfo = Activator.CreateInstance(playlistType);
+                playlistType.GetField("Id").SetValue(playlistInfo, "pl-fail");
+                playlistType.GetField("Name").SetValue(playlistInfo, "失败歌单");
+                apiField.SetValue(engine, null);
+                while (pending.TryTake(out posted, 0)) { }
+                openPlaylist.Invoke(engine, new object[] { playlistInfo });
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("priority next: OpenPlaylist posted no fetch work to run");
+                    return;
+                }
+                posted();
+                string afterFailure = state.GetValue(engine) as string;
+                if (rows.Count != 0 || priority.GetValue(engine) != null || afterFailure != "idle")
+                {
+                    Fail("priority next: failed playlist fetch kept _priorityNext (got " + priorityNow()
+                        + ", rows=" + rows.Count + ", state=" + (afterFailure ?? "-") + ")");
                     return;
                 }
                 Pass("priority next drops on queue replacement and shifts past room enqueue-next");
