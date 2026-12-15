@@ -164,6 +164,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckText(asm, plugin);
             CheckQr(asm);
             CheckWeapiFallback(asm);
+            CheckHttpJsonExtractCode(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
             CheckFloatingTransport(asm);
@@ -294,6 +295,8 @@ namespace Hd2Qd.HD2Music.Verify
             CheckShuffleUpcomingMatchesPlayback(asm);
             CheckManiaInfoGuidance(asm);
             CheckVisibleTextKeys(asm);
+            CheckCliTextKeys(asm);
+            CheckEmbeddedLangKeyParity(asm);
             CheckLobbyRefreshFeedback(asm);
             CheckModStatusMapping(asm);
             CheckModManagerProbe(asm);
@@ -624,7 +627,11 @@ namespace Hd2Qd.HD2Music.Verify
             CheckNoGameGate(asm);
             CheckQualityRefresh(asm);
             try { CheckRoomActFlow(asm, engineOf(asm)); }
-            catch (Exception e) { Console.WriteLine("ACTFLOW EX " + e.GetType().FullName + ": " + e.Message); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room act flow threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckF7Bridge(asm);
             CheckQualityLive(asm);
             CheckQualityWithoutLoaded(asm);
@@ -781,6 +788,10 @@ namespace Hd2Qd.HD2Music.Verify
             gate("resources", () => CheckResources(asm));
             gate("references", () => CheckReferences(asm));
             gate("text", () => CheckText(asm, plugin));
+            gate("visible text keys", () => CheckVisibleTextKeys(asm));
+            gate("cli text keys", () => CheckCliTextKeys(asm));
+            gate("lang key parity", () => CheckEmbeddedLangKeyParity(asm));
+            gate("http json", () => CheckHttpJsonExtractCode(asm));
             gate("weapi", () => CheckWeapiFallback(asm));
             gate("datahub", () => CheckDataHub(asm));
             gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
@@ -820,6 +831,10 @@ namespace Hd2Qd.HD2Music.Verify
             gate("release gate", () => CheckReleaseWorkflowGate(asm));
             gate("unknown session", () => CheckUnknownSessionHandshake(asm));
             gate("stale request", () => CheckStaleRequestKeepsVersion(asm));
+            gate("handoff protocol", () => CheckHandoffProtocol(asm));
+            gate("chat command paths", () => CheckChatCommandPaths(asm));
+            gate("handoff flow", () => CheckHandoffFlow(asm));
+            gate("queue persistence", () => CheckQueuePersistence(asm));
             gate("upstream gap gate", () => CheckUpstreamGapFinalGate(asm));
             gate("mania coupling gate", () => CheckManiaCouplingFinalGate(asm));
         }
@@ -1035,6 +1050,24 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>Peel one AES/CBC/PKCS7 layer of the weapi POST envelope. Verify passes a
+        /// fixed secret through the Params seam so the whole payload can be read back.</summary>
+        static string WeapiDecrypt(string base64, string key, string iv)
+        {
+            using (var aes = System.Security.Cryptography.Aes.Create())
+            {
+                aes.Key = Encoding.UTF8.GetBytes(key);
+                aes.IV = Encoding.UTF8.GetBytes(iv);
+                aes.Mode = System.Security.Cryptography.CipherMode.CBC;
+                aes.Padding = System.Security.Cryptography.PaddingMode.PKCS7;
+                using (var transform = aes.CreateDecryptor())
+                {
+                    byte[] bytes = Convert.FromBase64String(base64);
+                    return Encoding.UTF8.GetString(transform.TransformFinalBlock(bytes, 0, bytes.Length));
+                }
+            }
+        }
+
         static void CheckWeapiFallback(Assembly asm)
         {
             Type weapi = asm.GetType("Hd2Qd.HD2Music.Weapi", false);
@@ -1048,7 +1081,87 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("weapi fallback RSA does not match the upstream vector");
                 return;
             }
-            Pass("weapi fallback RSA matches upstream vector");
+            // The weapi POST envelope is two AES passes plus RSA. Pinning only RSA misses a
+            // dropped first pass or a missing csrf_token, both of which make /weapi/login fail.
+            MethodInfo aes = weapi.GetMethod("AesCbcB64", BindingFlags.Public | BindingFlags.Static,
+                null, new[] { typeof(string) }, null);
+            if (aes == null)
+            { Fail("Weapi.AesCbcB64(string) is missing"); return; }
+            const string aesVector = "U7nqija8yGUt9t6SPGXNjQ==";
+            string aesActual = (string)aes.Invoke(null, new object[] { "{\"a\":1}" });
+            if (!string.Equals(aesActual, aesVector, StringComparison.Ordinal))
+            {
+                Fail("weapi fallback first AES pass does not match the upstream vector: " + (aesActual ?? "null"));
+                return;
+            }
+            MethodInfo parameters = weapi.GetMethod("Params", BindingFlags.Public | BindingFlags.Static);
+            if (parameters == null)
+            { Fail("Weapi.Params is missing"); return; }
+            var payload = new Dictionary<string, object> { { "a", 1 } };
+            // A null secret is what production callers get through the optional parameter.
+            var envelope = parameters.Invoke(null, new object[] { payload, "token123", null }) as Dictionary<string, string>;
+            if (envelope == null || !envelope.ContainsKey("params") || !envelope.ContainsKey("encSecKey")
+                || string.IsNullOrEmpty(envelope["params"]) || envelope["encSecKey"].Length != 256)
+            {
+                Fail("weapi fallback Params must carry an encrypted params field and a 256-char encSecKey");
+                return;
+            }
+            // Shape alone cannot see a dropped csrf_token. With the fixed-secret seam both AES
+            // layers can be peeled and the submitted payload itself checked, not its ciphertext.
+            const string fixedSecret = "fedcba9876543210";
+            var pinned = parameters.Invoke(null, new object[] { payload, "token123", fixedSecret }) as Dictionary<string, string>;
+            string rsaOfFixedSecret = (string)rsa.Invoke(null, new object[] { fixedSecret });
+            if (pinned == null || string.IsNullOrEmpty(pinned["params"])
+                || !string.Equals(pinned["encSecKey"], rsaOfFixedSecret, StringComparison.Ordinal))
+            {
+                Fail("weapi fallback Params did not encrypt the supplied secret into encSecKey");
+                return;
+            }
+            string iv = (string)weapi.GetField("Iv").GetRawConstantValue();
+            string key = (string)weapi.GetField("Key").GetRawConstantValue();
+            string inner = WeapiDecrypt(pinned["params"], fixedSecret, iv);
+            string plain = WeapiDecrypt(inner, key, iv);
+            var fields = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(plain);
+            object csrf;
+            if (fields == null || !fields.TryGetValue("csrf_token", out csrf)
+                || !string.Equals(csrf as string, "token123", StringComparison.Ordinal)
+                || !fields.TryGetValue("a", out object a) || Convert.ToInt32(a, CultureInfo.InvariantCulture) != 1)
+            {
+                Fail("weapi fallback Params plaintext lost the payload or csrf_token: " + plain);
+                return;
+            }
+            Pass("weapi fallback RSA, AES vector, both envelope layers and csrf_token match the upstream implementation");
+        }
+
+        /// <summary>An HTTP error body carries the real NetEase code even when the transport
+        /// throws. Checkout/login map -462 to the security-verification link and -462 on SMS to
+        /// the login-error notice, so a scan regression would hide both without failing Verify.</summary>
+        static void CheckHttpJsonExtractCode(Assembly asm)
+        {
+            Type type = asm.GetType("Hd2Qd.HD2Music.HttpJson", true);
+            MethodInfo extract = type.GetMethod("ExtractCode", BindingFlags.Public | BindingFlags.Static);
+            if (extract == null)
+            { Fail("HttpJson.ExtractCode is missing"); return; }
+            foreach (string body in new[] { "{\"code\":-462}", "\"code\" : -462" })
+            {
+                object result = extract.Invoke(null, new object[] { body });
+                if (!(result is int code) || code != -462)
+                {
+                    Fail("HttpJson.ExtractCode must read -462 from " + body + " -> "
+                        + (result == null ? "null" : result.ToString()));
+                    return;
+                }
+            }
+            foreach (string body in new[] { "", "not json", "{\"code\":\"oops\"}" })
+            {
+                object result = extract.Invoke(null, new object[] { body });
+                if (result != null)
+                {
+                    Fail("HttpJson.ExtractCode must return null without a numeric code: " + body + " -> " + result);
+                    return;
+                }
+            }
+            Pass("negative API codes survive both JSON and raw-body scanning in HttpJson.ExtractCode");
         }
 
         static void CheckQr(Assembly asm)
@@ -11183,6 +11296,30 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>The version under verification: the pushed tag on Actions, otherwise this
+        /// checkout's project version. Release gates compare the assembly, project file, status
+        /// bar and notes file against this one value instead of a baked-in literal, so the next
+        /// tag does not need Verify to be edited first. Locally it falls back to the csproj.</summary>
+        static string ReleaseVersion()
+        {
+            // On Actions GITHUB_REF_NAME is a tag only for release events; branch and PR runs
+            // set it to "main" or "1". An unvalidated ref used to make every gate compare
+            // against the wrong "version" and fail with a misleading message.
+            string tag = Environment.GetEnvironmentVariable("GITHUB_REF_NAME");
+            if (!string.IsNullOrWhiteSpace(tag) && Regex.IsMatch(tag.Trim(), @"^v?\d+\.\d+\.\d+$"))
+            {
+                return tag.Trim().TrimStart('v');
+            }
+            string project = File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj"));
+            Match match = Regex.Match(project, "<Version>([^<]+)</Version>");
+            if (!match.Success)
+            {
+                Fail("release version: src/HD2QD.HD2Music.csproj has no <Version> element");
+                return null;
+            }
+            return match.Groups[1].Value.Trim();
+        }
+
         /// <summary>src/Engine.cs from the checkout, whether Verify runs from tests\bin or the root.</summary>
         static string SourceOf(params string[] parts)
         {
@@ -12851,6 +12988,28 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("a handoff whose song is not in its tracks was accepted");
                 return;
             }
+            // ids are positive decimal integers on the wire. "01" is a parseable number in a
+            // lax scan but a different id from "1", so both song and queue rows must be rejected.
+            var leadingZero = new Dictionary<string, object>(details)
+            {
+                ["song"] = "01", ["tracks"] = new object[] { "01", "456" }
+            };
+            if (read(signed(leadingZero)) != null)
+            {
+                Fail("a handoff with a leading-zero song or track id was accepted");
+                return;
+            }
+            var playDetails = new Dictionary<string, object>
+            {
+                { "song", "01" }, { "epoch", 1L }, { "playing", true },
+                { "position_ms", 0L }, { "title", "晴天" }, { "artist", "周杰伦" }
+            };
+            string play = (string)make.Invoke(null, new object[] { host, "play", "测试房间", "host", playDetails });
+            if (read(play) != null)
+            {
+                Fail("a play packet with a leading-zero song id was accepted");
+                return;
+            }
             string ready = (string)make.Invoke(null, new object[] { guest, "handoff_ready", "测试房间", "guest", null });
             object readyPacket = accept.Invoke(Activator.CreateInstance(packetType, new object[] { null }),
                 new object[] { ready, host, stamp });
@@ -14287,6 +14446,13 @@ namespace Hd2Qd.HD2Music.Verify
 
             public string Url { get; private set; }
 
+            /// <summary>Every POST body the sessions published, for asserting a specific packet
+            /// left the room rather than merely that a helper method exists.</summary>
+            public string[] Messages
+            {
+                get { lock (_gate) return _messages.ToArray(); }
+            }
+
             public RoomRelay()
             {
                 _listener = new TcpListener(IPAddress.Loopback, 0);
@@ -14557,7 +14723,31 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("the tab chat input did not produce a chat packet: " + (fromTab ?? "none"));
                     return;
                 }
-                Pass("F7 hex chat and tab plain-text chat produce the same room packet");
+                // RoomAct is the hex wire seam: it forwards the value to RoomSession.Act,
+                // whose Decode turns hex back into UTF-8 text. The panel hex-encodes what
+                // the user typed before calling RoomAct (F7 already arrives as hex), so
+                // the test must do the same; passing the literal "deadbeef" here used to
+                // decode it into invalid UTF-8 garbage.
+                Func<string, string> wire = text => string.Concat(
+                    Encoding.UTF8.GetBytes(text).Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
+                chatSentAt.SetValue(session, -10000L);
+                act.Invoke(engine, new object[] { "chat", wire("deadbeef") });
+                drain.Invoke(session, null);
+                string fromHexLookingChat = WaitForChat(outbox, "deadbeef");
+                if (fromHexLookingChat != "deadbeef")
+                {
+                    Fail("plain-text hex-looking chat was decoded: " + (fromHexLookingChat ?? "none"));
+                    return;
+                }
+                act.Invoke(engine, new object[] { "title", wire("cafe") });
+                drain.Invoke(session, null);
+                string title = (string)sessionType.GetField("_title", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(session);
+                if (title != "cafe")
+                {
+                    Fail("a plain-text hex-looking room title was decoded: " + (title ?? "none"));
+                    return;
+                }
+                Pass("F7 hex chat, tab chat, and plain-text hex-looking chat/title all take the right path");
             }
             finally
             {
@@ -15737,7 +15927,74 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("handoff successor/feed/last-play state is missing");
                 return;
             }
-            Pass("room handoff: successor selection, handoff/leave paths and last-play cue present");
+            // Shape checks alone pass even when ReceiveControl returns before its handoff_ready
+            // branch. Drive the real state machine: a signed guest handoff_ready must add a
+            // successor, and the departing host must publish one handoff packet with an invite.
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo make = packetType.GetMethod("Packet", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo receive = session.GetMethod("Receive", priv);
+            MethodInfo leaveRoom = session.GetMethod("LeaveRoom", priv);
+            MethodInfo now = packetType.GetMethod("Now", BindingFlags.Public | BindingFlags.Static);
+            if (make == null || receive == null || leaveRoom == null || now == null)
+            {
+                Fail("handoff behavior: Receive/LeaveRoom/Packet/Now seam is missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-handoff-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            object state = engineType.GetField("_session", priv).GetValue(engine);
+            using (var relay = new RoomRelay())
+            {
+                var ctor = identity.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .First(c => c.GetParameters().Length == 4);
+                object host = ctor.Invoke(new object[] { true, null, null, null });
+                object guest = ctor.Invoke(new object[] { false, identity.GetField("Invitation").GetValue(host), null, null });
+                try
+                {
+                    identity.GetField("Url").SetValue(host, relay.Url);
+                    string ready = (string)make.Invoke(null, new object[] { guest, "handoff_ready", "测试房间", "guest", null });
+                    long stamp = (long)now.Invoke(null, null);
+                    session.GetField("_id", priv).SetValue(state, host);
+                    session.GetField("_name", priv).SetValue(state, "测试房间");
+                    session.GetField("_checks", priv).SetValue(state, Activator.CreateInstance(packetType, new object[] { null }));
+                    receive.Invoke(state, new object[] { host, ready, 0L, stamp });
+                    int recorded = ((System.Collections.ICollection)successors.GetValue(state)).Count;
+                    if (recorded < 1)
+                    {
+                        Fail("a host that received a signed handoff_ready recorded " + recorded + " successors, expected 1");
+                        return;
+                    }
+                    leaveRoom.Invoke(state, new object[] { "", true });
+                    string[] handoffs = relay.Messages.Where(m => m.Contains("\"kind\":\"handoff\"")).ToArray();
+                    if (handoffs.Length != 1)
+                    {
+                        Fail("a host with a ready successor published " + handoffs.Length
+                            + " handoff packets, expected exactly 1");
+                        return;
+                    }
+                    if (!handoffs[0].Contains("\"invitation\""))
+                    {
+                        Fail("a host with a ready successor left without a handoff packet carrying the invitation");
+                        return;
+                    }
+                    Pass("a host records a handoff_ready guest and publishes exactly one handoff packet when it leaves");
+                }
+                catch (Exception e)
+                {
+                    Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e;
+                    Fail("handoff flow threw " + cause.GetType().FullName + ": " + cause.Message);
+                }
+                finally
+                {
+                    try { identity.GetMethod("Dispose").Invoke(host, null); } catch { }
+                    try { identity.GetMethod("Dispose").Invoke(guest, null); } catch { }
+                    try { Directory.Delete(root, true); } catch { }
+                }
+            }
         }
 
         static void CheckReceiveLobbyLink(Assembly asm)
@@ -16787,6 +17044,123 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("all " + keys.Length + " swept visible literals are bilingual keys");
         }
 
+        /// <summary>AGENTS.md §1: the CLI keys are English-source literals, so their English
+        /// value is intentionally the key itself. CheckVisibleTextKeys rejects that identity for
+        /// Chinese-source keys, so these need their own presence/non-empty sweep instead.</summary>
+        static void CheckCliTextKeys(Assembly asm)
+        {
+            string[] keys =
+            {
+                "position: ",
+                "open the player from the manager's Plugins page; a command line has no window",
+                "usage: hd2music search <words>",
+                "usage: hd2music lyrics 0|1",
+                "usage: hd2music vol 0-100",
+                "usage: hd2music status|play|pause|next|prev|stop|search|login|lyrics|vol"
+            };
+            var byTag = new Dictionary<string, Dictionary<string, string>>();
+            foreach (string tag in new[] { "zh-CN", "en" })
+            {
+                string name = "Lang." + tag + ".json";
+                using (Stream stream = asm.GetManifestResourceStream(name))
+                {
+                    if (stream == null)
+                    {
+                        Fail("cli text keys: " + name + " is missing");
+                        return;
+                    }
+                    using (var reader = new StreamReader(stream))
+                    {
+                        byTag[tag] = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
+                    }
+                }
+            }
+            foreach (string key in keys)
+            {
+                foreach (string tag in new[] { "zh-CN", "en" })
+                {
+                    if (!byTag[tag].ContainsKey(key) || string.IsNullOrWhiteSpace(byTag[tag][key]))
+                    {
+                        Fail("cli text key \"" + key + "\" is missing or empty in Lang." + tag + ".json");
+                        return;
+                    }
+                }
+                if (string.Equals(byTag["zh-CN"][key], key, StringComparison.Ordinal))
+                {
+                    Fail("cli text key \"" + key + "\" has no Chinese translation");
+                    return;
+                }
+            }
+            Pass("all " + keys.Length + " CLI status/usage keys are present and non-empty in both languages");
+        }
+
+        /// <summary>AGENTS.md §1: a key present in only one language ships Chinese text in English
+        /// mode (or the key itself when Words.Get misses). The embedded dictionaries are plain
+        /// manifest resources, so their key sets and values can be compared in CI without any WPF
+        /// window or dispatcher timing.</summary>
+        static void CheckEmbeddedLangKeyParity(Assembly asm)
+        {
+            var byTag = new Dictionary<string, Dictionary<string, string>>();
+            foreach (string tag in new[] { "zh-CN", "en" })
+            {
+                string name = "Lang." + tag + ".json";
+                using (Stream stream = asm.GetManifestResourceStream(name))
+                {
+                    if (stream == null)
+                    {
+                        Fail("lang parity: " + name + " is missing");
+                        return;
+                    }
+                    using (var reader = new StreamReader(stream))
+                    {
+                        string json = reader.ReadToEnd();
+                        // JavaScriptSerializer silently keeps the last value of a duplicated key,
+                        // so the key-set comparison below cannot see one. Count raw keys first.
+                        var seen = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (Match match in Regex.Matches(json,
+                            @"^\s*""((?:[^""\\]|\\.)*)""\s*:", RegexOptions.Multiline))
+                        {
+                            string key = match.Groups[1].Value;
+                            if (!seen.Add(key))
+                            {
+                                Fail("lang parity: " + name + " repeats key \"" + key
+                                    + "\"; the dictionary would silently keep only the last value");
+                                return;
+                            }
+                        }
+                        byTag[tag] = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(json);
+                    }
+                }
+                if (byTag[tag] == null)
+                {
+                    Fail("lang parity: " + name + " did not parse as a string dictionary");
+                    return;
+                }
+            }
+            var chinese = new HashSet<string>(byTag["zh-CN"].Keys, StringComparer.Ordinal);
+            var english = new HashSet<string>(byTag["en"].Keys, StringComparer.Ordinal);
+            string onlyZh = chinese.Except(english).OrderBy(x => x, StringComparer.Ordinal).FirstOrDefault();
+            string onlyEn = english.Except(chinese).OrderBy(x => x, StringComparer.Ordinal).FirstOrDefault();
+            if (onlyZh != null || onlyEn != null || chinese.Count != english.Count)
+            {
+                Fail("lang parity: key sets differ (zh-CN=" + chinese.Count + ", en=" + english.Count
+                    + "), first zh-CN-only=" + (onlyZh ?? "none") + ", first en-only=" + (onlyEn ?? "none"));
+                return;
+            }
+            foreach (string tag in new[] { "zh-CN", "en" })
+            {
+                foreach (var pair in byTag[tag])
+                {
+                    if (string.IsNullOrWhiteSpace(pair.Value))
+                    {
+                        Fail("lang parity: " + pair.Key + " has an empty value in Lang." + tag + ".json");
+                        return;
+                    }
+                }
+            }
+            Pass("embedded Lang dictionaries have the same " + chinese.Count + " non-empty keys in both languages");
+        }
+
         /// <summary>The lobby refresh hint is visible text on the TOGETHER page: loading,
         /// a transient error that still shows a (possibly stale) result, and an error with no
         /// result at all. All three must be real bilingual keys resolved through I18n.Text —
@@ -17503,7 +17877,108 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
-            Pass("playlist persists across launches, cleared on account change or invalid login");
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo queueFileField = engine.GetField("QueueFile", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo save = engine.GetMethod("SaveQueue", priv);
+            MethodInfo restoreFrom = engine.GetMethod("RestoreQueueFrom", priv);
+            MethodInfo clear = engine.GetMethod("ClearQueue", priv);
+            FieldInfo queueField = engine.GetField("_queueTracks", priv);
+            FieldInfo indexField = engine.GetField("_index", priv);
+            FieldInfo listIdField = engine.GetField("_currentListId", priv);
+            FieldInfo listNameField = engine.GetField("_currentList", priv);
+            FieldInfo firstField = engine.GetField("_trackFirst", priv);
+            FieldInfo accountField = engine.GetField("_accountUid", priv);
+            FieldInfo restoredUidField = engine.GetField("_restoredQueueUid", priv);
+            FieldInfo lockedField = engine.GetField("_lockedOut", priv);
+            Type track = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            if (queueFileField == null || save == null || restoreFrom == null || clear == null
+                || queueField == null || indexField == null || listIdField == null || listNameField == null
+                || firstField == null || accountField == null || restoredUidField == null || lockedField == null)
+            {
+                Fail("queue persistence: the save/restore/clear seams are missing");
+                return;
+            }
+            object originalFile = queueFileField.GetValue(null);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-queue-persist-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string queueFile = Path.Combine(root, "ncm_queue.json");
+            object instance = engineOf(asm);
+            try
+            {
+                queueFileField.SetValue(null, queueFile);
+                lockedField.SetValue(instance, false);
+                restoredUidField.SetValue(instance, "");
+                accountField.SetValue(instance, "acct-42");
+                listIdField.SetValue(instance, "list-7");
+                listNameField.SetValue(instance, "测试歌单");
+                indexField.SetValue(instance, 1);
+                firstField.SetValue(instance, 3);
+                var rows = (System.Collections.IList)queueField.GetValue(instance);
+                rows.Clear();
+                foreach (string id in new[] { "101", "102", "103" })
+                {
+                    object row = Activator.CreateInstance(track);
+                    track.GetField("Id").SetValue(row, id);
+                    rows.Add(row);
+                }
+                save.Invoke(instance, null);
+                if (!File.Exists(queueFile))
+                {
+                    Fail("SaveQueue did not write ncm_queue.json");
+                    return;
+                }
+                string json = File.ReadAllText(queueFile);
+                var saved = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+                // JavaScriptSerializer gives JSON arrays back as ArrayList, not object[];
+                // materialize the sequence so the row assertions below can index it.
+                var savedRows = saved == null || saved["Tracks"] == null ? null
+                    : ((System.Collections.IEnumerable)saved["Tracks"]).Cast<object>().ToArray();
+                if (saved == null || savedRows == null || savedRows.Length != 3
+                    || !string.Equals((string)saved["AccountUid"], "acct-42", StringComparison.Ordinal)
+                    || !string.Equals((string)saved["ListId"], "list-7", StringComparison.Ordinal)
+                    || Convert.ToInt32(saved["Index"], CultureInfo.InvariantCulture) != 1
+                    || Convert.ToInt32(saved["TrackFirst"], CultureInfo.InvariantCulture) != 3
+                    || !string.Equals((string)((Dictionary<string, object>)savedRows[2])["Id"], "103", StringComparison.Ordinal))
+                {
+                    Fail("ncm_queue.json did not keep the account, list, index and row ids: " + (json.Length > 400 ? json.Substring(0, 400) : json));
+                    return;
+                }
+                MethodInfo deserialize = typeof(JavaScriptSerializer).GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                    .First(m => m.Name == "Deserialize" && m.IsGenericMethodDefinition && m.GetParameters().Length == 1);
+                object savedSnapshot = deserialize.MakeGenericMethod(snapshot).Invoke(new JavaScriptSerializer(), new object[] { json });
+                rows.Clear();
+                indexField.SetValue(instance, -1);
+                listIdField.SetValue(instance, "");
+                listNameField.SetValue(instance, "");
+                firstField.SetValue(instance, 1);
+                restoreFrom.Invoke(instance, new object[] { savedSnapshot });
+                var restored = (System.Collections.IList)queueField.GetValue(instance);
+                if (restored.Count != 3
+                    || !string.Equals((string)track.GetField("Id").GetValue(restored[0]), "101", StringComparison.Ordinal)
+                    || !string.Equals((string)track.GetField("Id").GetValue(restored[2]), "103", StringComparison.Ordinal)
+                    || (int)indexField.GetValue(instance) != 1
+                    || !string.Equals((string)listIdField.GetValue(instance), "list-7", StringComparison.Ordinal)
+                    || !string.Equals((string)listNameField.GetValue(instance), "测试歌单", StringComparison.Ordinal)
+                    || (int)firstField.GetValue(instance) != 3
+                    || !string.Equals((string)accountField.GetValue(instance), "acct-42", StringComparison.Ordinal))
+                {
+                    Fail("a saved queue did not restore its ids, index, list and account");
+                    return;
+                }
+                clear.Invoke(instance, new object[] { true });
+                if (File.Exists(queueFile) || ((System.Collections.IList)queueField.GetValue(instance)).Count != 0)
+                {
+                    Fail("ClearQueue did not remove the saved queue file and in-memory rows");
+                    return;
+                }
+                Pass("playlist save/restore/clear round-trips ids, index and account through ncm_queue.json");
+            }
+            finally
+            {
+                try { ((IDisposable)instance).Dispose(); } catch { }
+                queueFileField.SetValue(null, originalFile);
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         /// <summary>A saved queue keeps ids, not art: a thousand local tracks with embedded covers
@@ -21503,16 +21978,19 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
 
-            // The release bump is part of the gate: assembly, project file and status bar must agree.
+            // The release bump is part of the gate: assembly, project file and status bar must agree
+            // on the version under verification (the pushed tag in CI, the csproj locally).
+            string expected = ReleaseVersion();
+            if (string.IsNullOrEmpty(expected)) return;
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.8.4"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.4</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.4"))
+            if (version == null || version.ToString(3) != expected
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>" + expected + "</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v" + expected))
             {
-                Fail("upstream gap final gate: release version is not 2.8.4 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not " + expected + " in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.4 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version " + expected + " are in place");
         }
 
         /// <summary>Final gate for the mania 1.5.0 coupling-fix branch. Pins the six production
@@ -21540,13 +22018,16 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
 
-            // The release bump is part of the gate: assembly, project file and status bar must agree.
+            // The release bump is part of the gate: assembly, project file and status bar must agree
+            // on the version under verification (the pushed tag in CI, the csproj locally).
+            string expected = ReleaseVersion();
+            if (string.IsNullOrEmpty(expected)) return;
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.8.4"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.4</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.4"))
+            if (version == null || version.ToString(3) != expected
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>" + expected + "</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v" + expected))
             {
-                Fail("mania coupling final gate: release version is not 2.8.4 in the assembly, project file and status bar");
+                Fail("mania coupling final gate: release version is not " + expected + " in the assembly, project file and status bar");
                 return;
             }
 
@@ -23145,7 +23626,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             string endMania = WithoutComments(MethodBody(engine, "private void EndManiaRun(bool restoreQueue)") ?? "");
             int emGuard = endMania.IndexOf("if (owned && restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null", StringComparison.Ordinal);
-            int emBegin = emGuard < 0 ? -1 : endMania.IndexOf("int epoch = BeginPlayIntent();", emGuard, StringComparison.Ordinal);
+            int emBegin = endMania.IndexOf("int entryEpoch = BeginPlayIntent();", StringComparison.Ordinal);
             int emGate = emBegin < 0 ? -1 : endMania.IndexOf("lock (_playGate)", emBegin, StringComparison.Ordinal);
             int emGateCheck = emGate < 0 ? -1 : endMania.IndexOf("if (!PlayEpochCurrent(epoch))", emGate, StringComparison.Ordinal);
             int emStart = emGateCheck < 0 ? -1 : endMania.IndexOf("started = Player.Start(media, token, position, state == \"paused\", duration);", emGateCheck, StringComparison.Ordinal);
@@ -23165,7 +23646,7 @@ namespace Hd2Qd.HD2Music.Verify
             int mrClose = mrStartStale < 0 ? -1 : ready.IndexOf("Player.Close();", mrStartStale, StringComparison.Ordinal);
             int mrStartWrite = mrClose < 0 ? -1 : ready.IndexOf("Volatile.Write(ref _streamEpoch, epoch);", mrClose, StringComparison.Ordinal);
             string mrCode = Regex.Replace(ready, @"\s+", " ");
-            if (endMania.Length == 0 || emGuard < 0 || emBegin < emGuard || emGate < emBegin
+            if (endMania.Length == 0 || emBegin < 0 || emGuard < 0 || emGuard < emBegin || emGate < emBegin
                 || emGateCheck < emGate || emStart < emGateCheck || emStale < emStart || emClose < emStale
                 || emWrite < emClose || emRestored < emWrite
                 || Regex.Matches(endMania, @"\bBeginPlayIntent\(\)").Count != 1
@@ -23217,7 +23698,7 @@ namespace Hd2Qd.HD2Music.Verify
             const string FollowFailureGuard = "if (!PlayEpochCurrent(followEpoch)) { return; } Notice(\"点歌音源不可用，请稍后重试\"); return;";
             if (Regex.Matches(followFlat, Regex.Escape(FollowFailureGuard)).Count != 2
                 || Regex.Matches(follow, @"Notice\(""点歌音源不可用，请稍后重试""\)").Count != 2
-                || !followFlat.Contains("else { Seek(position); Volatile.Write(ref _streamEpoch, followEpoch); }")
+                || !followFlat.Contains("else { Seek(position, carriedEpoch: true); Volatile.Write(ref _streamEpoch, followEpoch); }")
                 || !followFlat.Contains("} else { Volatile.Write(ref _streamEpoch, followEpoch); }"))
             {
                 Fail("play intent: room Follow must re-check the carried epoch before both unavailable-source notices and republish _streamEpoch after a drift seek or a no-op cue");
@@ -25183,7 +25664,7 @@ namespace Hd2Qd.HD2Music.Verify
         static void CheckFmRefillRecordsNewSong(Assembly asm)
         {
             string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string refill = MethodBody(engine, "void RefillFm(bool keepResumeAttempts, bool playImmediately = true)");
+            string refill = MethodBody(engine, "void RefillFm(bool keepResumeAttempts)");
             string start = MethodBody(engine, "private void StartPlayAt(int index, double position, bool keepResumeAttempts = false)");
             if (refill == null || start == null)
             {
@@ -25561,7 +26042,16 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("release workflow must publish with a committed --notes-file");
                 return;
             }
-            string notes = File.ReadAllText(SourceOf("docs", "release-notes", "v2.8.0.md"));
+            string expected = ReleaseVersion();
+            if (string.IsNullOrEmpty(expected)) return;
+            string notesName = "v" + expected + ".md";
+            string notesPath = SourceOf("docs", "release-notes", notesName);
+            if (!File.Exists(notesPath))
+            {
+                Fail("release gate: missing approved bilingual notes " + notesName + " for v" + expected);
+                return;
+            }
+            string notes = File.ReadAllText(notesPath);
             foreach (string section in new[]
             {
                 "## 中文", "## English", "### 兼容性", "### 新功能", "### 修复", "### 稳定性", "### 验证",
@@ -25570,7 +26060,7 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 if (!notes.Contains(section))
                 {
-                    Fail("release notes v2.8.0.md lacks the section " + section);
+                    Fail("release notes " + notesName + " lacks the section " + section);
                     return;
                 }
             }
