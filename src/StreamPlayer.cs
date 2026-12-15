@@ -111,6 +111,20 @@ public sealed class StreamPlayer
 
 	private readonly object _lock = new object();
 
+	/// <summary>Position and duration are mutated separately on the player worker; publish them
+	/// together so a new play cannot mix one song's position with another song's duration.</summary>
+	public PlaybackStatus StatusSnapshot()
+	{
+		lock (_lock)
+		{
+			// Start()/Close() replace the Status object under _lifecycle. Capture the reference
+			// first: three separate reads could otherwise mix one song's position and state with
+			// the next song's duration.
+			PlaybackStatus status = Status;
+			return new PlaybackStatus { State = status.State, Pos = status.Pos, Dur = status.Dur };
+		}
+	}
+
 	private readonly object _lifecycle = new object();
 
 	private readonly ManualResetEventSlim _halt = new ManualResetEventSlim(initialState: false);

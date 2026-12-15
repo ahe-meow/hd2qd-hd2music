@@ -426,7 +426,9 @@ public sealed partial class Engine
 				}
 				else
 				{
-					Seek(position);
+					// The drift seek stays on the cue's stream; pass the carried flag explicitly so
+					// Seek keeps followEpoch instead of relying on another thread's ambient epoch.
+					Seek(position, carriedEpoch: true);
 					// A drift seek stays on the current stream; keep its epoch so Step's
 					// auto-next/Recover still match the stream this cue just seeked.
 					Volatile.Write(ref _streamEpoch, followEpoch);

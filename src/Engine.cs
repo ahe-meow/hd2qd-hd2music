@@ -64,9 +64,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 		public int Index;
 
+		// The id of the row the prefetch was built for. A queue edit can move a different row
+		// into Index before the transition fires; UpdateMix must reject that stale marker so it
+		// does not pair prefetched audio with a different row's title/cover/duration.
+		public string TrackId = "";
+
 		public override string ToString()
 		{
-			return Serial + "|" + List + "|" + Index;
+			return Serial + "|" + List + "|" + Index + "|" + TrackId;
 		}
 	}
 
@@ -3765,7 +3770,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>The chart takes over StreamPlayer on ready. Save the queue slot it displaces
 	/// (media, token, position, state) so EndManiaRun can put it back instead of leaving a
 	/// silent queue row on screen with the queue's title.</summary>
-	private void CaptureQueueForMania()
+	private void CaptureQueueForMania(string request)
 	{
 		if (_mania == null || Player == null)
 		{
@@ -3779,14 +3784,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			// chart's Result closed it). Keep the slot saved by the first run of this chain.
 			return;
 		}
-		ManiaSession session = _mania.Session;
-		session.QueueMedia = url;
-		session.QueueToken = current;
-		session.QueuePosition = Math.Max(0.0, Player.Status.Pos);
+		double position = Math.Max(0.0, Player.Status.Pos);
+		string state;
 		lock (_lock)
 		{
-			session.QueueState = _state;
+			state = _state;
 		}
+		// Engine fields are captured before the catalog gate: Leave can tear the run down while
+		// the ready handler is in Player.Start, and only a still-current run may keep the slot.
+		_mania.SaveQueueSlot(request, url, current, position, state);
 	}
 
 	/// <summary>Prepare() overwrites ncm_cover_texture.dat / ncm_mini_cover.dat with chart art while
@@ -3821,6 +3827,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		// One play intent for the whole teardown, opened before ownership is read. A ready handler
+		// can still be blocked in Player.Start/ManiaAudioStart when leave lands: FinishReady has not
+		// granted ownership yet, so leaving without a bump would let that late Start keep its own
+		// epoch, own StreamPlayer, and have no session left to own it. Its existing
+		// !PlayEpochCurrent(epoch) checks now close that decoder. This same epoch guards the final
+		// state write when no restore branch runs below.
+		int entryEpoch = BeginPlayIntent();
 		ManiaSession session = _mania.Session;
 		// CaptureQueueForMania only runs on the mod's ready command, so during loading/ready (or
 		// after a failed chart start) the queue still owns StreamPlayer and no slot was saved.
@@ -3848,14 +3861,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		RestoreQueueCovers();
 		_mania.Leave();
 		bool restored = false;
+		bool superseded = false;
+		int restoreEpoch = 0;
 		if (owned && restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null
 			&& token == Player.GameWatch.Token)
 		{
 			// Restoring the queue replaces whatever play intent owns playback now (a Stop during
-			// the chart, or an auto-next/Recover left over from before it): open a fresh intent so
-			// stale work goes away, and publish the epoch that owns the restored stream so Step can
-			// still auto-advance when the song ends.
-			int epoch = BeginPlayIntent();
+			// the chart, or an auto-next/Recover left over from before it): the entry intent is
+			// already fresh for this teardown, so reuse it and publish the epoch that owns the
+			// restored stream so Step can still auto-advance when the song ends. Opening a second
+			// intent here would only invalidate this restore's own gate checks.
+			int epoch = entryEpoch;
+			restoreEpoch = epoch;
 			try
 			{
 				double duration = 0.0;
@@ -3899,14 +3916,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 			}
 		}
-		if (owned && !restored)
+		// A newer play or Stop that won the gate owns the new state; do not advertise it as a
+		// paused queue just because this restore found nothing to play. The gate checks above
+		// return early, but a play can still land after _playGate was released and before this
+		// write: re-check the teardown epoch under the state lock, right next to the write. When
+		// no restore opened an intent, the entry epoch is what a newer play/Stop would bump.
+		int guardEpoch = restoreEpoch != 0 ? restoreEpoch : entryEpoch;
+		if (guardEpoch != 0)
 		{
-			// The chart audio has been stopped but no queue audio replaced it. Step() only resyncs
-			// _state while Player.Active, so leaving "playing" here would show a silent queue row
-			// with a playing badge. Park the transport and tell the user to start it again. A run
-			// that never owned the player keeps the queue's own playback and state untouched.
+			superseded = !PlayEpochCurrent(guardEpoch);
+		}
+		if (owned && !restored && !superseded)
+		{
 			lock (_lock)
 			{
+				if (!PlayEpochCurrent(guardEpoch))
+				{
+					return;
+				}
+				// The chart audio has been stopped but no queue audio replaced it. Step() only resyncs
+				// _state while Player.Active, so leaving "playing" here would show a silent queue row
+				// with a playing badge. Park the transport and tell the user to start it again. A run
+				// that never owned the player keeps the queue's own playback and state untouched.
 				_state = "paused";
 				_notice = "谱面已结束，队列已暂停，点播放继续";
 				_resumePosition = null;
@@ -4130,9 +4161,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (!ManiaRequestMatches(arg)) break;
 			if (_mania.Session.Phase == "ready")
 			{
+				// Pin the run this handler is completing: a Leave or a newer F7 request during
+				// Player.Start must not be resurrected by the gated writes at the end.
+				string request = _mania.Session.Request;
 				// Save the queue slot before the chart audio below replaces it; without this the
 				// run ends with a silent queue row wearing the queue's title.
-				CaptureQueueForMania();
+				CaptureQueueForMania(request);
 				string media = _mania.Session.Media;
 				double duration = _mania.Session.End / 1000.0;
 				object token = _mania.Session.Token;
@@ -4213,16 +4247,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				// Ownership begins only when chart audio actually took over StreamPlayer. Until
 				// this succeeds the queue still owns the player and teardown must leave it playing.
-				_mania.Session.PlayerOwned = started;
-				if (started)
+				// FinishReady rechecks Phase/Request under the catalog gate: a teardown that won
+				// while Start blocked keeps ownership of the result and gets no "playing" frame.
+				_mania.FinishReady(request, started, ok =>
 				{
-					_mania.SetPlaying(-3000);
-				}
-				else
-				{
-					_mania.SetError();
-					_mania.Notice = "谱面或音频无法读取";
-				}
+					if (ok)
+					{
+						_mania.SetPlaying(-3000);
+					}
+					else
+					{
+						_mania.SetError();
+						_mania.Notice = "谱面或音频无法读取";
+					}
+				});
 			}
 			break;
 		case "keep":
@@ -4861,11 +4899,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 			}
 		}
-		FinishJobs();
-	}
-
-	private void FinishJobs()
-	{
 	}
 
 	/// <summary>Restore the last queue, but never while the mod helper owns the lock or when
@@ -4993,7 +5026,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			int count = _queueTracks.Count;
-			return _accountUid + "|" + _currentListId + "|" + _index + "|" + _trackFirst + "|" + count
+			return _accountUid + "|" + _currentListId + "|" + _index + "|" + _queueRevision + "|" + _trackFirst + "|" + count
 				+ "|" + (count == 0 ? "" : _queueTracks[0].Id + "|" + _queueTracks[count - 1].Id);
 		}
 	}
@@ -5249,8 +5282,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			// SnapshotRoom runs after this lock is released and still needs to know whether the
 			// helper owns playback, so the flag is copied out while it is cheap to read.
 			lockedOut = _lockedOut;
-			double num = ((Player != null) ? Player.Status.Pos : 0.0);
-			double num2 = ((Player != null) ? Player.Status.Dur : 0.0);
+			PlaybackStatus playerStatus = (Player != null) ? Player.StatusSnapshot() : null;
+			double num = playerStatus == null ? 0.0 : playerStatus.Pos;
+			double num2 = playerStatus == null ? 0.0 : playerStatus.Dur;
 			Track track = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index] : null);
 			ManiaSession maniaNow = _mania != null && (_mania.Session.Phase == "playing" || _mania.Session.Phase == "ready")
 				? _mania.Session : null;
@@ -7181,10 +7215,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void ResetMix()
 	{
-		_mixTask = null;
-		_mixGame = null;
-		_mixMarker = null;
-		_mixAttempt = "";
+		// UpdateMix reads and revalidates these on the state loop. Clear them under the same
+		// lock, but keep CancelNext outside: it can join the prefetch reader and must never
+		// hold up state readers waiting on _lock.
+		lock (_lock)
+		{
+			_mixTask = null;
+			_mixGame = null;
+			_mixMarker = null;
+			_mixAttempt = "";
+		}
 		if (Player != null)
 		{
 			Player.CancelNext();
@@ -7195,7 +7235,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		if (a != null && b != null && a.Serial == b.Serial && a.List == b.List)
 		{
-			return a.Index == b.Index;
+			return a.Index == b.Index && string.Equals(a.TrackId, b.TrackId, StringComparison.Ordinal);
 		}
 		return false;
 	}
@@ -7211,7 +7251,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
-				if (mixMarker.Serial == _seekSerial && mixMarker.List == _currentListId && mixMarker.Index >= 0 && mixMarker.Index < _queueTracks.Count)
+				if (mixMarker.Serial == _seekSerial && mixMarker.List == _currentListId && mixMarker.Index >= 0 && mixMarker.Index < _queueTracks.Count
+					&& string.Equals(_queueTracks[mixMarker.Index].Id, mixMarker.TrackId, StringComparison.Ordinal))
 				{
 					RecordPosition(mixMarker.Index);
 					_index = mixMarker.Index;
@@ -7248,15 +7289,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 		}
 		object token = Player.GameWatch.Token;
-		if (_mixTask != null && _mixTask.IsCompleted)
+		if (_automix && _mixTask != null && _mixTask.IsCompleted)
 		{
-			Task<string> mixTask = _mixTask;
-			object mixGame = _mixGame;
-			MixMarker mixMarker2 = _mixMarker;
-			_mixTask = null;
-			_mixGame = null;
-			_mixMarker = null;
-			if (mixGame == token && mixMarker2 != null)
+			Task<string> mixTask;
+			object mixGame;
+			MixMarker mixMarker2;
+			lock (_lock)
+			{
+				// ResetMix clears these under this same lock. Consume the completed task, but
+				// leave _mixMarker in place as the identity of this handoff: a queue edit or
+				// automix off clears/replaces it, and the check below must be able to see that.
+				mixTask = _mixTask;
+				mixGame = _mixGame;
+				mixMarker2 = _mixMarker;
+				_mixTask = null;
+				_mixGame = null;
+			}
+			if (mixGame == token && mixMarker2 != null && mixTask != null)
 			{
 				string text = null;
 				try
@@ -7268,27 +7317,30 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				if (!string.IsNullOrEmpty(text))
 				{
-					MixMarker b;
 					lock (_lock)
 					{
-						b = new MixMarker
+						int nextAt = NextPosition(manual: false);
+						MixMarker b = new MixMarker
 						{
 							Serial = _seekSerial,
 							List = _currentListId,
-							Index = NextPosition(manual: false)
+							Index = nextAt,
+							TrackId = (nextAt >= 0 && nextAt < _queueTracks.Count) ? _queueTracks[nextAt].Id : ""
 						};
-					}
-					if (SameMarker(mixMarker2, b))
-					{
-						double duration = 0.0;
-						lock (_lock)
+						// SetAutomix(false) can land between the task completing and this handoff.
+						// Re-read _automix, the marker identity and the row id under the lock
+						// ResetMix uses, then hand the prefetch over while still holding it:
+						// PrepareNext only starts a decoder/reader (CancelNext is the one that
+						// joins), so a reset cannot slip between the check and the handoff.
+						if (_automix && SameMarker(_mixMarker, mixMarker2) && SameMarker(mixMarker2, b))
 						{
+							double duration = 0.0;
 							if (mixMarker2.Index >= 0 && mixMarker2.Index < _queueTracks.Count)
 							{
 								duration = _queueTracks[mixMarker2.Index].Duration;
 							}
+							Player.PrepareNext(text, token, mixMarker2, duration);
 						}
-						Player.PrepareNext(text, token, mixMarker2, duration);
 					}
 				}
 			}
@@ -7331,18 +7383,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			Serial = seekSerial,
 			List = currentListId,
-			Index = num
+			Index = num,
+			TrackId = songId
 		};
 		string text2 = mixMarker3.ToString();
 		bool flag = ((duration2 > 0.0) ? (duration2 - pos <= 35.0) : (pos >= 4.0));
-		if (_mixTask == null && _mixAttempt != text2 && flag)
+		lock (_lock)
 		{
-			_mixAttempt = text2;
-			_mixMarker = mixMarker3;
-			_mixGame = token;
-			string quality = _quality;
-			Dictionary<string, string> cookies = Api.Session.Cookies;
-			_mixTask = Task.Run(() => Api.PreferredStream(songId, quality, cookies));
+			if (_mixTask == null && _mixAttempt != text2 && flag)
+			{
+				_mixAttempt = text2;
+				_mixMarker = mixMarker3;
+				_mixGame = token;
+				string quality = _quality;
+				Dictionary<string, string> cookies = Api.Session.Cookies;
+				_mixTask = Task.Run(() => Api.PreferredStream(songId, quality, cookies));
+			}
 		}
 	}
 
@@ -7420,7 +7476,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// and when the queue runs out it keeps the last twenty and appends the next one. Copy
 	/// that here instead of replacing the queue with a single song and stopping.
 	/// </summary>
-	void RefillFm(bool keepResumeAttempts, bool playImmediately = true)
+	void RefillFm(bool keepResumeAttempts)
 	{
 		int epoch = CurrentPlayEpoch();
 		if (_fmRefilling)
@@ -7430,7 +7486,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_fmRefilling = true;
 		try
 		{
-			if (playImmediately && !PlayEpochCurrent(epoch))
+			if (!PlayEpochCurrent(epoch))
 			{
 				return;
 			}
@@ -7439,6 +7495,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if ((DateTime.UtcNow - _fmLastFetch).TotalSeconds < FmFetchIntervalSeconds)
 			{
 				Util.Log("fm refill skipped: within interval");
+				lock (_lock)
+				{
+					if (PlayEpochCurrent(epoch))
+					{
+						// Result() closed the exhausted stream and Step() only resyncs _state
+						// while the player is active: leaving "playing" here keeps a silent row
+						// with a playing badge until a later skip opens the refill window.
+						_state = "finished";
+						_notice = "暂时无法获取歌曲，请稍后重试";
+					}
+				}
 				return;
 			}
 			_fmLastFetch = DateTime.UtcNow;
@@ -7446,19 +7513,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				Util.Log("fm refill at idx=" + _index + " of " + _queueTracks.Count);
 			}
-			Util.Log("fm refill requested play=" + playImmediately);
-			// a background top-up must not repaint the console: the song is still playing
-			if (playImmediately)
+			Util.Log("fm refill requested");
+			lock (_lock)
 			{
-				lock (_lock)
+				if (!PlayEpochCurrent(epoch))
 				{
-					if (!PlayEpochCurrent(epoch))
-					{
-						return;
-					}
-					_state = "loading";
-					_notice = "正在获取私人 FM…";
+					return;
 				}
+				_state = "loading";
+				_notice = "正在获取私人 FM…";
 			}
 			List<Track> fresh = null;
 			try
@@ -7468,21 +7531,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			catch (Exception ex)
 			{
 				Util.Log("fm refill error: " + ex.Message);
-				if (playImmediately)
+				lock (_lock)
 				{
-					lock (_lock)
+					if (PlayEpochCurrent(epoch))
 					{
-						if (PlayEpochCurrent(epoch))
-						{
-							_notice = "获取失败：" + ex.Message;
-						}
+						_notice = "获取失败：" + ex.Message;
 					}
 				}
 			}
 			int first = -1;
 			lock (_lock)
 			{
-				if (playImmediately && !PlayEpochCurrent(epoch))
+				if (!PlayEpochCurrent(epoch))
 				{
 					return;
 				}
@@ -7504,32 +7564,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			Util.Log("fm refill got " + (fresh == null ? 0 : fresh.Count) + " tracks");
 			if (first < 0)
 			{
-				if (playImmediately)
+				lock (_lock)
 				{
-					lock (_lock)
+					if (PlayEpochCurrent(epoch))
 					{
-						if (PlayEpochCurrent(epoch))
-						{
-							_state = "finished";
-							_notice = "暂时无法获取歌曲，请稍后重试";
-						}
+						_state = "finished";
+						_notice = "暂时无法获取歌曲，请稍后重试";
 					}
 				}
 				return;
 			}
-			if (playImmediately)
+			if (!PlayEpochCurrent(epoch))
 			{
-				if (!PlayEpochCurrent(epoch))
-				{
-					return;
-				}
-				// The retry flag belongs to the failed FM row that triggered this refill; a fresh
-				// row from PersonalizedTracks is a real new play and must be counted.
-				WithScheduledPlayEpoch(epoch, delegate
-				{
-					StartPlayAt(first, 0.0);
-				});
+				return;
 			}
+			// The retry flag belongs to the failed FM row that triggered this refill; a fresh
+			// row from PersonalizedTracks is a real new play and must be counted.
+			WithScheduledPlayEpoch(epoch, delegate
+			{
+				StartPlayAt(first, 0.0);
+			});
 		}
 		finally
 		{
@@ -7795,43 +7849,60 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return positions.ToArray();
 	}
 
-	/// <summary>Rewrite the queue and every position that points into it.</summary>
+	/// <summary>Rewrite the queue and every position that points into it, cancelling any
+	/// prefetch only after _lock is released (CancelNext can join the prefetch reader).</summary>
 	private void ApplyQueueEdit(int index, string operation)
 	{
+		bool changed;
 		lock (_lock)
 		{
-			int[] order = QueueOrder(_queueTracks.Count, index, _index, operation);
-			if (order == null)
-			{
-				return;
-			}
-			Dictionary<int, int> remap = new Dictionary<int, int>(order.Length);
-			List<Track> rows = new List<Track>(order.Length);
-			for (int i = 0; i < order.Length; i++)
-			{
-				remap[order[i]] = i;
-				rows.Add(_queueTracks[order[i]]);
-			}
-			_queueTracks.Clear();
-			_queueTracks.AddRange(rows);
-			int moved;
-			_index = remap.TryGetValue(_index, out moved) ? moved : -1;
-			List<int> history = new List<int>();
-			foreach (int old in _shuffleHistory)
-			{
-				if (remap.TryGetValue(old, out moved))
-				{
-					history.Add(moved);
-				}
-			}
-			_shuffleHistory.Clear();
-			_shuffleHistory.AddRange(history);
-			int priority = remap.TryGetValue(index, out moved) ? moved : -1;
-			_priorityNext = (operation == "next" && priority >= 0) ? priority
-				: ((_priorityNext.HasValue && remap.TryGetValue(_priorityNext.Value, out moved)) ? moved : (int?)null);
-			_trackFirst = Math.Min(_trackFirst, Math.Max(1, _queueTracks.Count - 4));
-			_queueRevision++;
+			changed = ApplyQueueEditLocked(index, operation);
 		}
+		if (changed)
+		{
+			// The row order moved under any prefetch already handed to the player: its marker
+			// still names the old index, so cancel that transition before EOF can crossfade into
+			// a song that is no longer the row on screen. Outside _lock because CancelNext can
+			// join the prefetch reader, which must not hold up state readers.
+			ResetMix();
+		}
+	}
+
+	/// <summary>Do the actual rewrite; the caller holds _lock.</summary>
+	private bool ApplyQueueEditLocked(int index, string operation)
+	{
+		int[] order = QueueOrder(_queueTracks.Count, index, _index, operation);
+		if (order == null)
+		{
+			return false;
+		}
+		Dictionary<int, int> remap = new Dictionary<int, int>(order.Length);
+		List<Track> rows = new List<Track>(order.Length);
+		for (int i = 0; i < order.Length; i++)
+		{
+			remap[order[i]] = i;
+			rows.Add(_queueTracks[order[i]]);
+		}
+		_queueTracks.Clear();
+		_queueTracks.AddRange(rows);
+		int moved;
+		_index = remap.TryGetValue(_index, out moved) ? moved : -1;
+		List<int> history = new List<int>();
+		foreach (int old in _shuffleHistory)
+		{
+			if (remap.TryGetValue(old, out moved))
+			{
+				history.Add(moved);
+			}
+		}
+		_shuffleHistory.Clear();
+		_shuffleHistory.AddRange(history);
+		int priority = remap.TryGetValue(index, out moved) ? moved : -1;
+		_priorityNext = (operation == "next" && priority >= 0) ? priority
+			: ((_priorityNext.HasValue && remap.TryGetValue(_priorityNext.Value, out moved)) ? moved : (int?)null);
+		_trackFirst = Math.Min(_trackFirst, Math.Max(1, _queueTracks.Count - 4));
+		_queueRevision++;
+		return true;
 	}
 
 	/// <summary>Move, drop or promote a queue row. The playing row is off limits: the decoder is
@@ -7853,7 +7924,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	}
 
 	/// <summary>Send a search hit to the front of the queue without interrupting the current song;
-	/// with nothing queued it seeds the list and takes the first slot.</summary>
+	/// with nothing queued it seeds the list and takes the first slot. Validate, append and reorder
+	/// in one _lock scope so a refill cannot slip in between and strand the hit on the new list;
+	/// CancelNext still runs after the lock is released.</summary>
 	public void SearchEnqueue(int index)
 	{
 		if (_lockedOut)
@@ -7867,6 +7940,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				+ " " + (index + 1).ToString(CultureInfo.InvariantCulture));
 			return;
 		}
+		bool changed = false;
 		lock (_lock)
 		{
 			if (index < 0 || index >= _searchResults.Count || _state == "loading")
@@ -7874,19 +7948,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return;
 			}
 			Track track = _searchResults[index];
-			if (_queueTracks.Count > 0)
+			if (_queueTracks.Count == 0)
 			{
 				_queueTracks.Add(track);
-				ApplyQueueEdit(_queueTracks.Count - 1, "next");
+				_currentListId = "search-" + _searchSerial.ToString(CultureInfo.InvariantCulture);
+				_currentList = "搜索结果";
+				_trackFirst = 1;
+				_shuffleHistory.Clear();
+				_priorityNext = 0;
+				_queueRevision++;
 				return;
 			}
+			// Append and reorder before releasing the lock: a concurrent LoadPlaylist/FM refill
+			// must not be able to replace the queue with the hit still unapplied.
+			int added = _queueTracks.Count;
 			_queueTracks.Add(track);
-			_currentListId = "search-" + _searchSerial.ToString(CultureInfo.InvariantCulture);
-			_currentList = "搜索结果";
-			_trackFirst = 1;
-			_shuffleHistory.Clear();
-			_priorityNext = 0;
-			_queueRevision++;
+			changed = ApplyQueueEditLocked(added, "next");
+		}
+		if (changed)
+		{
+			ResetMix();
 		}
 	}
 
@@ -8458,7 +8539,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
-	public void Seek(double position)
+	/// <summary>A user seek restarts the decoder on the same stream and must invalidate any
+	/// Recover queued for the old break point, even when some other thread happens to be inside
+	/// WithScheduledPlayEpoch. Room drift seeks pass carriedEpoch: true to keep the stream intent
+	/// their cue published; the default false covers every user-facing caller.</summary>
+	public void Seek(double position, bool carriedEpoch = false)
 	{
 		if (_lockedOut)
 		{
@@ -8487,6 +8572,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				ApplyAudioDevice();
 				if (Player.Seek(position))
 				{
+					// A user seek restarts this decoder at a new position but keeps the same stream.
+					// Give it a fresh play intent and republish the epoch that owns the stream, so a
+					// Recover queued for the pre-seek break point fails PlayEpochCurrent instead of
+					// restarting at the old position or marking the seeked song unplayable. Use the
+					// explicit caller flag, not the process-wide _hasCarriedPlayEpoch: another
+					// thread's scheduled work must not suppress this user seek's intent. Keep the
+					// local name distinct: StartPlayAt's pinned writes use exactly
+					// "Volatile.Write(ref _streamEpoch, epoch)".
+					if (!carriedEpoch)
+					{
+						int seekEpoch = BeginPlayIntent();
+						Volatile.Write(ref _streamEpoch, seekEpoch);
+					}
 					_seekSerial++;
 					_seeking = true;
 				}
@@ -9133,6 +9231,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			_automix = enabled;
+		}
+		if (!enabled)
+		{
+			// Gating new prefetches is not enough: a transition prepared before the untick would
+			// still crossfade at EOF. Drop it now, outside _lock because CancelNext can join the
+			// prefetch reader.
+			ResetMix();
 		}
 		WriteSetting("ncm_automix.txt", enabled ? "1" : "0");
 	}
@@ -9902,11 +10007,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			if (Player != null)
 			{
+				PlaybackStatus playerStatus = Player.StatusSnapshot();
 				num3 = Player.Volume;
-				num = Player.Status.Pos;
+				num = playerStatus.Pos;
 				if (num2 <= 0.0)
 				{
-					num2 = Player.Status.Dur;
+					num2 = playerStatus.Dur;
 				}
 				flag = Player.Active && !Player.AwaitingPlay && !_seeking && TrackDuration() > 0.0;
 			}
@@ -10416,8 +10522,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("search=" + _searchState + " results=" + _searchResults.Count + " more=" + (_searchMore.Length == 0 ? "-" : _searchMore));
 			if (Player != null)
 			{
+				PlaybackStatus status = Player.StatusSnapshot();
 				list.Add("decoder=active:" + (Player.Active ? "yes" : "no") + " awaiting:" + (Player.AwaitingPlay ? "yes" : "no")
-					+ " state:" + Player.Status.State + " pos:" + Number(Player.Status.Pos) + " dur:" + Number(Player.Status.Dur)
+					+ " state:" + status.State + " pos:" + Number(status.Pos) + " dur:" + Number(status.Dur)
 					+ " outcome:" + (Player.Outcome.HasValue ? Player.Outcome.Value.ToString(CultureInfo.InvariantCulture) : "-"));
 				list.Add("audio_error=" + Util.Clean(Player.LastError) + " output_error=" + (Player.OutputError ? "yes" : "no")
 					+ " decoder_exit=" + (Player.LastDecoderExit.HasValue ? Player.LastDecoderExit.Value.ToString(CultureInfo.InvariantCulture) : "-")
