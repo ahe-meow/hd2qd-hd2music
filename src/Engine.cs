@@ -2600,6 +2600,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_index = index;
 			_currentListId = "local";
 			_currentList = I18n.Text("本地音乐");
+			_priorityNext = null;
 			ResetShuffleLocked();
 			_queueRevision++;
 			_localPlaying = true;
@@ -2827,6 +2828,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					_localGroup = arg;
 					_localFirst = 1;
+					_localUiFirst = 0;
 				}
 			}
 			break;
@@ -3170,6 +3172,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_queueTracks.AddRange(tracks);
 				_currentListId = Util.Str(_historyCheckpoint, "list_id");
 				_currentList = Util.Str(_historyCheckpoint, "name");
+				_priorityNext = null;
 				ResetShuffleLocked();
 				_queueRevision++;
 			}
@@ -3558,9 +3561,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				rows.Add(row);
 			}
 		}
-		foreach (var device in WaveOut.Devices())
+		foreach (string device in DeviceRows())
 		{
-			rows.Add("audio_device_row=" + device.Key + "\t" + Util.Clean(device.Value));
+			rows.Add("audio_device_row=" + device);
 		}
 		foreach (RecentEntry recent in _recent.Take(40))
 		{
@@ -5285,6 +5288,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			_queueTracks.Clear();
+			_priorityNext = null;
 			ResetShuffleLocked();
 			_index = -1;
 			_currentList = "";
@@ -6342,6 +6346,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.Clear();
 			_queueTracks.AddRange(copy);
 			_queueRevision++;
+			_priorityNext = null;
 			ResetShuffleLocked();
 			_currentList = _previewName;
 			_currentListId = _previewId;
@@ -6409,6 +6414,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueRevision++;
 			_notice = "已设为下一首：最近一次选择优先，随机模式也先播这首，播完恢复原播放模式";
 		}
+		// The insert moves every row from _index + 1 on down one: a prefetch armed for the old
+		// next row still carries that row's index/id and would crossfade into it at EOF. Cancel it
+		// outside _lock, since CancelNext can join the prefetch reader.
+		ResetMix();
 	}
 
 	/// <summary>Reads a playlist into the queue without starting it, so the player can choose a
@@ -10471,9 +10480,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				list8.Add(row);
 			}
 		}
-		foreach (var device in WaveOut.Devices())
+		foreach (string device in DeviceRows())
 		{
-			list8.Add("audio_device_row=" + device.Key + "\t" + Util.Clean(device.Value));
+			list8.Add("audio_device_row=" + device);
 		}
 		if (string.IsNullOrEmpty(blocked) && lyricsEnabled && index >= 0)
 		{

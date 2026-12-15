@@ -757,6 +757,18 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("shuffle insert check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckPriorityNextResetOnQueueSwitch(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("priority next check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckPlayNextResetsMixPrefetch(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("play-next mix check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckUiStateWriteLock(asm);
             CheckCoverFailureRetry(asm);
             Check156F7Contract(asm);
@@ -824,6 +836,8 @@ namespace Hd2Qd.HD2Music.Verify
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
             gate("shuffle history on queue switch", () => CheckShuffleHistoryResetOnQueueSwitch(asm));
             gate("shuffle history on queue insert", () => CheckShuffleHistoryRemapOnInsert(asm));
+            gate("priority next on queue switch", () => CheckPriorityNextResetOnQueueSwitch(asm));
+            gate("play-next resets automix prefetch", () => CheckPlayNextResetsMixPrefetch(asm));
             gate("UI state write lock", () => CheckUiStateWriteLock(asm));
             gate("local root probe outside lock", () => CheckLocalRootProbeOutsideLock(asm));
             gate("cover failure retry", () => CheckCoverFailureRetry(asm));
@@ -6180,9 +6194,10 @@ namespace Hd2Qd.HD2Music.Verify
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
             Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
             FieldInfo cache = engineType.GetField("_deviceRows", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo shown = stateType.GetField("AudioDeviceRows");
-            if (cache == null || shown == null)
+            if (cache == null || shown == null || playerType == null)
             {
                 Fail("Engine._deviceRows or UiState.AudioDeviceRows is missing");
                 return;
@@ -6193,6 +6208,11 @@ namespace Hd2Qd.HD2Music.Verify
             engineType.GetField("Root").SetValue(engine, root);
             try
             {
+                // Publish reads Player.GameWatch.Beat for the deployment row: attach the same
+                // StreamPlayer seam the other Publish checks use.
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
                 MethodInfo snapshot = engineType.GetMethod("Snapshot");
                 var first = (System.Collections.IList)shown.GetValue(snapshot.Invoke(engine, null));
                 object cached = cache.GetValue(engine);
@@ -6214,13 +6234,52 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("mutating a snapshot's device rows changed the engine's cache");
                     return;
                 }
+                // The state loop and the F7 browser file must read the same cached rows, not
+                // re-enumerate WaveOut.Devices() on every tick: seed a sentinel cache entry that
+                // stays valid for the next minute and republish both files.
+                FieldInfo devicesAt = engineType.GetField("_devicesAt", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo browserAt = engineType.GetField("_browserAt", BindingFlags.Instance | BindingFlags.NonPublic);
+                MethodInfo publish = engineType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic);
+                MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (devicesAt == null || browserAt == null || publish == null || publishBrowser == null)
+                {
+                    Fail("Snapshot caching: Publish/PublishBrowser device cache seams are missing");
+                    return;
+                }
+                const string sentinel = "sentinelkey\tSentinel Device";
+                cache.SetValue(engine, new List<string> { sentinel });
+                devicesAt.SetValue(engine, DateTime.UtcNow.AddSeconds(60.0));
+                browserAt.SetValue(engine, DateTime.MinValue);
+                try
+                {
+                    publish.Invoke(engine, null);
+                    publishBrowser.Invoke(engine, null);
+                }
+                catch (Exception e)
+                {
+                    Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e;
+                    Fail("Snapshot caching: Publish/PublishBrowser threw " + cause.GetType().Name + ": " + cause.Message);
+                    return;
+                }
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                string browserFile = Path.Combine(root, "ncm_browser.txt");
+                string stateBody = File.Exists(stateFile) ? File.ReadAllText(stateFile) : "";
+                string browserBody = File.Exists(browserFile) ? File.ReadAllText(browserFile) : "";
+                if (!stateBody.Contains("audio_device_row=" + sentinel)
+                    || !browserBody.Contains("audio_device_row=" + sentinel))
+                {
+                    Fail("Publish/AppendLocalBrowseRows re-enumerated audio devices instead of using the DeviceRows cache (state has row="
+                        + stateBody.Contains("audio_device_row=") + ", browser has row="
+                        + browserBody.Contains("audio_device_row=") + ")");
+                    return;
+                }
+                Pass("Snapshot publishes private device rows while state and browser files reuse the engine's cache");
             }
             finally
             {
                 try { ((IDisposable)engine).Dispose(); } catch { }
                 try { Directory.Delete(root, true); } catch { }
             }
-            Pass("Snapshot publishes private device rows while reusing the engine's cache");
         }
 
         static void CheckRawTextSurvivesI18n(Assembly asm)
@@ -7368,6 +7427,379 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
+        /// <summary>_priorityNext is a row index into the queue that was playing when 下一首播放
+        /// was clicked. Every path that replaces or clears the queue must drop it, and a room
+        /// enqueue-next inserting at _index + 1 must shift a pending row past the insert so it
+        /// still names the chosen track; otherwise Next plays a wrong/out-of-range row or ends
+        /// in a false "finished" state.</summary>
+        static void CheckPriorityNextResetOnQueueSwitch(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type cueType = asm.GetType("Hd2Qd.HD2Music.RoomCue", true);
+            Type hostType = asm.GetType("Hd2Qd.HD2Music.IRoomHost", true);
+            Type localTrackType = engineType.GetNestedType("LocalTrack", BindingFlags.NonPublic);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo priority = engineType.GetField("_priorityNext", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo state = engineType.GetField("_state", f);
+            FieldInfo preview = engineType.GetField("_previewTracks", f);
+            FieldInfo previewId = engineType.GetField("_previewId", f);
+            FieldInfo previewName = engineType.GetField("_previewName", f);
+            FieldInfo locals = engineType.GetField("_localTracks", f);
+            FieldInfo queueItems = engineType.GetField("_queue", f);
+            FieldInfo lookup = engineType.GetField("RoomTrackLookup", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo playPreview = engineType.GetMethod("PlayPreview", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo localPlay = engineType.GetMethod("LocalPlay", f);
+            MethodInfo clearQueue = engineType.GetMethod("ClearQueue", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo enqueue = hostType?.GetMethod("Enqueue");
+            MethodInfo follow = hostType?.GetMethod("Follow");
+            if (priority == null || queue == null || index == null || state == null || preview == null
+                || previewId == null || previewName == null || locals == null || queueItems == null
+                || lookup == null || playerField == null || playPreview == null || localPlay == null
+                || clearQueue == null || command == null || enqueue == null || follow == null
+                || trackType == null || playerType == null || cueType == null || localTrackType == null)
+            {
+                Fail("priority next: engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-priority-next-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                playerField.SetValue(engine, player);
+                var rows = (System.Collections.IList)queue.GetValue(engine);
+                var pending = (BlockingCollection<Action>)queueItems.GetValue(engine);
+                Action posted;
+                Action<string> resetRows = delegate(string prefix)
+                {
+                    rows.Clear();
+                    for (int i = 0; i < 4; i++)
+                    {
+                        rows.Add(CreateRow(trackType, "Id", prefix + i, "Title", "T" + i, "Artist", "歌手"));
+                    }
+                    index.SetValue(engine, 1);
+                    state.SetValue(engine, "playing");
+                };
+                Func<string> priorityNow = () =>
+                {
+                    object value = priority.GetValue(engine);
+                    return value == null ? "null" : value.ToString();
+                };
+
+                // 1. LocalPlay replaces the queue with the local library.
+                resetRows("old");
+                var localRows = (System.Collections.IList)locals.GetValue(engine);
+                for (int i = 0; i < 3; i++)
+                {
+                    localRows.Add(CreateRow(localTrackType, "Id", "loc" + i, "Path", "", "Title", "本地" + i,
+                        "Artist", "歌手", "Album", "", "Duration", 120.0, "CoverStamp", ""));
+                }
+                priority.SetValue(engine, 3);
+                localPlay.Invoke(engine, new object[] { "loc0" });
+                if (priority.GetValue(engine) != null || rows.Count != 3)
+                {
+                    Fail("priority next: LocalPlay kept the old queue's _priorityNext (got " + priorityNow()
+                        + ", rows=" + rows.Count + ")");
+                    return;
+                }
+
+                // 2. PlayPreview (全部播放) replaces the queue with the browsed list.
+                resetRows("old");
+                var previewList = (System.Collections.IList)preview.GetValue(engine);
+                for (int i = 0; i < 3; i++)
+                {
+                    previewList.Add(CreateRow(trackType, "Id", "pv" + i, "Title", "P" + i, "Artist", "歌手"));
+                }
+                previewId.SetValue(engine, "list-p");
+                previewName.SetValue(engine, "推荐");
+                priority.SetValue(engine, 2);
+                playPreview.Invoke(engine, null);
+                if (priority.GetValue(engine) != null || rows.Count != 3)
+                {
+                    Fail("priority next: PlayPreview kept the old queue's _priorityNext (got " + priorityNow()
+                        + ", rows=" + rows.Count + ")");
+                    return;
+                }
+
+                // 3. Continuing a history checkpoint replaces the queue.
+                resetRows("old");
+                File.WriteAllText(Path.Combine(root, "ncm_playback_history.json"),
+                    "{\"version\":1,\"checkpoint\":{\"list_id\":\"local\",\"name\":\"历史\",\"index\":0,\"position\":0.0,"
+                    + "\"tracks\":[{\"id\":\"c0\",\"title\":\"历史一\",\"artist\":\"歌手\",\"path\":\"\",\"cover\":\"x\"},"
+                    + "{\"id\":\"c1\",\"title\":\"历史二\",\"artist\":\"歌手\",\"path\":\"\",\"cover\":\"x\"}]},\"recent\":[]}");
+                priority.SetValue(engine, 1);
+                command.Invoke(engine, new object[] { "history_continue", 0.0 });
+                if (priority.GetValue(engine) != null || rows.Count != 2)
+                {
+                    Fail("priority next: history continue kept the old queue's _priorityNext (got " + priorityNow()
+                        + ", rows=" + rows.Count + ")");
+                    return;
+                }
+
+                // 4. ClearQueue drops the queue and the pending play-next row with it.
+                resetRows("old");
+                priority.SetValue(engine, 1);
+                clearQueue.Invoke(engine, new object[] { false });
+                if (priority.GetValue(engine) != null || rows.Count != 0)
+                {
+                    Fail("priority next: ClearQueue kept _priorityNext (got " + priorityNow()
+                        + ", rows=" + rows.Count + ")");
+                    return;
+                }
+
+                // 5. A room follow replaces the queue with the room track.
+                resetRows("old");
+                priority.SetValue(engine, 2);
+                object roomTrack = CreateRow(trackType, "Id", "roomSong", "Title", "房间歌", "Artist", "歌手");
+                lookup.SetValue(null, new Func<string, object>(id => string.Equals(id, "roomSong", StringComparison.Ordinal) ? roomTrack : null));
+                object cue = Activator.CreateInstance(cueType);
+                cueType.GetField("Song").SetValue(cue, "roomSong");
+                cueType.GetField("Title").SetValue(cue, "房间歌");
+                cueType.GetField("Playing").SetValue(cue, false);
+                cueType.GetField("PositionMs").SetValue(cue, 0L);
+                while (pending.TryTake(out posted, 0)) { }
+                follow.Invoke(engine, new object[] { cue });
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("priority next: IRoomHost.Follow posted no work to run");
+                    return;
+                }
+                posted();
+                if (priority.GetValue(engine) != null || rows.Count != 1)
+                {
+                    Fail("priority next: room follow kept the old queue's _priorityNext (got " + priorityNow()
+                        + ", rows=" + rows.Count + ")");
+                    return;
+                }
+
+                // 6. A room enqueue-next inserting at _index + 1 shifts a pending play-next row
+                // that sat at or after the insert, so it still names the chosen track.
+                resetRows("a");
+                index.SetValue(engine, 1);
+                state.SetValue(engine, "playing");
+                priority.SetValue(engine, 2);
+                lookup.SetValue(null, new Func<string, object>(id => CreateRow(trackType, "Id", id, "Title", "房间点歌", "Artist", "歌手")));
+                while (pending.TryTake(out posted, 0)) { }
+                enqueue.Invoke(engine, new object[] { "roomNext", "房间点歌", true });
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("priority next: IRoomHost.Enqueue posted no work to run");
+                    return;
+                }
+                posted();
+                object shifted = priority.GetValue(engine);
+                string shiftedId = rows.Count > 3 ? (string)trackType.GetField("Id").GetValue(rows[3]) : null;
+                if (rows.Count != 5 || (int)index.GetValue(engine) != 1
+                    || !(shifted is int) || (int)shifted != 3 || shiftedId != "a2")
+                {
+                    Fail("priority next: room enqueue-next did not shift _priorityNext past the insert (got "
+                        + priorityNow() + ", row3=" + (shiftedId ?? "-") + ", rows=" + rows.Count + ")");
+                    return;
+                }
+                // A pending play-next row before the insert is not moved.
+                resetRows("b");
+                index.SetValue(engine, 1);
+                state.SetValue(engine, "playing");
+                priority.SetValue(engine, 0);
+                while (pending.TryTake(out posted, 0)) { }
+                enqueue.Invoke(engine, new object[] { "roomNext2", "房间点歌", true });
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("priority next: IRoomHost.Enqueue posted no work to run (second insert)");
+                    return;
+                }
+                posted();
+                object kept = priority.GetValue(engine);
+                if (!(kept is int) || (int)kept != 0)
+                {
+                    Fail("priority next: room enqueue-next shifted a play-next row that sat before the insert (got "
+                        + priorityNow() + ")");
+                    return;
+                }
+                Pass("priority next drops on queue replacement and shifts past room enqueue-next");
+            }
+            finally
+            {
+                lookup.SetValue(null, null);
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Near the end of a song UpdateMix hands a prefetched decoder for the next row
+        /// to StreamPlayer with a {Index, TrackId} marker. A 下一首播放 insert or a room
+        /// enqueue-next inserting at _index + 1 moves the rows under that prefetch: the armed
+        /// transition must be cancelled and the engine mix state reset, or EOF crossfades into
+        /// the old next song and leaves _index/title desynced from the audio.</summary>
+        static void CheckPlayNextResetsMixPrefetch(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type hostType = asm.GetType("Hd2Qd.HD2Music.IRoomHost", true);
+            Type mixMarkerType = engineType.GetNestedType("MixMarker", BindingFlags.NonPublic);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo mixTask = engineType.GetField("_mixTask", f);
+            FieldInfo mixGame = engineType.GetField("_mixGame", f);
+            FieldInfo mixMarker = engineType.GetField("_mixMarker", f);
+            FieldInfo mixAttempt = engineType.GetField("_mixAttempt", f);
+            FieldInfo priority = engineType.GetField("_priorityNext", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo state = engineType.GetField("_state", f);
+            FieldInfo queueItems = engineType.GetField("_queue", f);
+            FieldInfo lookup = engineType.GetField("RoomTrackLookup", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo prefetchField = playerType.GetField("_prefetch", f);
+            FieldInfo activeField = playerType.GetField("Active");
+            FieldInfo playbackGameField = playerType.GetField("PlaybackGame");
+            FieldInfo watchField = playerType.GetField("GameWatch");
+            MethodInfo playNext = engineType.GetMethod("PlayNextTrack", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo enqueue = hostType?.GetMethod("Enqueue");
+            MethodInfo prepareNext = playerType.GetMethod("PrepareNext");
+            MethodInfo cancelNext = playerType.GetMethod("CancelNext");
+            if (mixTask == null || mixGame == null || mixMarker == null || mixAttempt == null
+                || priority == null || queue == null || index == null || state == null
+                || queueItems == null || lookup == null || playerField == null || prefetchField == null
+                || activeField == null || playbackGameField == null || watchField == null
+                || playNext == null || enqueue == null || prepareNext == null || cancelNext == null
+                || trackType == null || playerType == null || hostType == null || mixMarkerType == null)
+            {
+                Fail("play-next mix: engine/prefetch seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-playnext-mix-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object player = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                playerField.SetValue(engine, player);
+                object watch = watchField.GetValue(player);
+                object token = watch.GetType().GetProperty("Token").GetValue(watch, null);
+                var rows = (System.Collections.IList)queue.GetValue(engine);
+                var pending = (BlockingCollection<Action>)queueItems.GetValue(engine);
+                Action<string> resetRows = delegate(string prefix)
+                {
+                    rows.Clear();
+                    for (int i = 0; i < 6; i++)
+                    {
+                        rows.Add(CreateRow(trackType, "Id", prefix + i, "Title", "T" + i, "Artist", "歌手"));
+                    }
+                    index.SetValue(engine, 1);
+                    state.SetValue(engine, "playing");
+                };
+                Func<int, string, object, bool> arm = delegate(int markerIndex, string markerId, object marker)
+                {
+                    mixMarkerType.GetField("Serial").SetValue(marker, 7);
+                    mixMarkerType.GetField("List").SetValue(marker, "local");
+                    mixMarkerType.GetField("Index").SetValue(marker, markerIndex);
+                    mixMarkerType.GetField("TrackId").SetValue(marker, markerId);
+                    activeField.SetValue(player, true);
+                    playbackGameField.SetValue(player, token);
+                    mixTask.SetValue(engine, System.Threading.Tasks.Task.FromResult(Path.Combine(root, "next.mp3")));
+                    mixGame.SetValue(engine, token);
+                    mixMarker.SetValue(engine, marker);
+                    mixAttempt.SetValue(engine, "pending");
+                    bool armed = (bool)prepareNext.Invoke(player,
+                        new object[] { Path.Combine(root, "missing.mp3"), token, marker, 120.0 });
+                    return armed && prefetchField.GetValue(player) != null;
+                };
+                Func<string, string, bool> cleared = delegate(string where, string what)
+                {
+                    object task = mixTask.GetValue(engine);
+                    object game = mixGame.GetValue(engine);
+                    object markerNow = mixMarker.GetValue(engine);
+                    string attempt = (string)mixAttempt.GetValue(engine) ?? "";
+                    bool prefetch = prefetchField.GetValue(player) != null;
+                    if (task != null || game != null || markerNow != null || attempt.Length != 0 || prefetch)
+                    {
+                        Fail("play-next mix: " + where + " left the " + what
+                            + " armed automix prefetch or mix marker in place (prefetch=" + prefetch
+                            + ", marker=" + (markerNow != null) + ", task=" + (task != null)
+                            + ", game=" + (game != null) + ", attempt=\"" + attempt + "\")");
+                        return false;
+                    }
+                    return true;
+                };
+
+                // 下一首播放 inserts at _index + 1 while a prefetch for the old next row is armed.
+                resetRows("s");
+                object marker = Activator.CreateInstance(mixMarkerType);
+                if (!arm(2, "s2", marker))
+                {
+                    Fail("play-next mix: could not arm the StreamPlayer prefetch for PlayNextTrack");
+                    return;
+                }
+                playNext.Invoke(engine, new[] { CreateRow(trackType, "Id", "chosen", "Title", "下一首", "Artist", "歌手") });
+                string chosenId = rows.Count > 2 ? (string)trackType.GetField("Id").GetValue(rows[2]) : null;
+                if (chosenId != "chosen" || !(priority.GetValue(engine) is int) || (int)priority.GetValue(engine) != 2)
+                {
+                    Fail("play-next mix: PlayNextTrack did not insert the chosen row at _index + 1 (row2="
+                        + (chosenId ?? "-") + ", priority=" + (priority.GetValue(engine) ?? "null") + ")");
+                    return;
+                }
+                if (!cleared("PlayNextTrack", "chosen row"))
+                {
+                    return;
+                }
+
+                // A room enqueue-next inserts at the same index while a prefetch is armed.
+                resetRows("t");
+                object marker2 = Activator.CreateInstance(mixMarkerType);
+                if (!arm(2, "t2", marker2))
+                {
+                    Fail("play-next mix: could not arm the StreamPlayer prefetch for room enqueue-next");
+                    return;
+                }
+                lookup.SetValue(null, new Func<string, object>(id => string.Equals(id, "roomNext", StringComparison.Ordinal)
+                    ? CreateRow(trackType, "Id", "roomNext", "Title", "房间点歌", "Artist", "歌手") : null));
+                Action posted;
+                while (pending.TryTake(out posted, 0)) { }
+                enqueue.Invoke(engine, new object[] { "roomNext", "房间点歌", true });
+                if (!pending.TryTake(out posted, 2000) || posted == null)
+                {
+                    Fail("play-next mix: IRoomHost.Enqueue posted no work to run");
+                    return;
+                }
+                posted();
+                string roomId = rows.Count > 2 ? (string)trackType.GetField("Id").GetValue(rows[2]) : null;
+                if (roomId != "roomNext")
+                {
+                    Fail("play-next mix: room enqueue-next did not insert at _index + 1 (row2="
+                        + (roomId ?? "-") + ")");
+                    return;
+                }
+                if (!cleared("IRoomHost.Enqueue(next)", "room"))
+                {
+                    return;
+                }
+                Pass("play-next and room enqueue-next cancel an armed automix prefetch and reset the mix");
+            }
+            finally
+            {
+                lookup.SetValue(null, null);
+                if (player != null)
+                {
+                    try { cancelNext.Invoke(player, null); } catch { }
+                }
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         /// <summary>The state loop snapshots rows and reads ui_rev under _lock. A plugin-window
         /// local/queue command must take that same lock around its state write + bump, and Publish
         /// must snapshot the local/queue rows inside the _lock block before reading ui_rev, or a
@@ -8159,7 +8591,18 @@ namespace Hd2Qd.HD2Music.Verify
                         + (int)engineType.GetField("_localUiFirst", f).GetValue(engine));
                     return;
                 }
-                Pass("local_music folder/next/page/search commands drive the engine");
+                // Drilling into one artist/album restarts the narrowed list at its first row: the
+                // F7 local page offset must follow, or a short group page starts past its rows.
+                command.Invoke(engine, new object[] { "local_music page 2", 0.0 });
+                command.Invoke(engine, new object[] { "local_music group 甲", 0.0 });
+                if ((string)engineType.GetField("_localGroup", f).GetValue(engine) != "甲"
+                    || (int)engineType.GetField("_localUiFirst", f).GetValue(engine) != 0)
+                {
+                    Fail("local browser commands: local_music group left the F7 local page offset at "
+                        + (int)engineType.GetField("_localUiFirst", f).GetValue(engine));
+                    return;
+                }
+                Pass("local_music folder/next/page/search/group commands drive the engine");
             }
             finally
             {

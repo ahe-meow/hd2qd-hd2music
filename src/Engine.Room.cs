@@ -419,6 +419,7 @@ public sealed partial class Engine
 							_queueTracks.Clear();
 							_queueTracks.Add(track);
 							_index = 0;
+							_priorityNext = null;
 							ResetShuffleLocked();
 							_queueRevision++;
 						}
@@ -526,6 +527,7 @@ public sealed partial class Engine
 					return;
 				}
 			}
+			bool insertedNext = false;
 			lock (_lock)
 			{
 				if (_queueTracks.Count == 0)
@@ -539,12 +541,24 @@ public sealed partial class Engine
 					int at = Math.Min(_queueTracks.Count, Math.Max(0, _index + 1));
 					_queueTracks.Insert(at, track);
 					ShiftShuffleHistoryLocked(at);
+					if (_priorityNext.HasValue && _priorityNext.Value >= at)
+					{
+						_priorityNext = _priorityNext.Value + 1;
+					}
+					insertedNext = at == _index + 1;
 				}
 				else
 				{
 					_queueTracks.Add(track);
 				}
 				_queueRevision++;
+			}
+			if (insertedNext)
+			{
+				// The insert moved the old next row down one: cancel any prefetch armed for it so
+				// EOF cannot crossfade into that row. Outside _lock because CancelNext can join
+				// the prefetch reader, which must not hold up state readers.
+				ResetMix();
 			}
 		});
 	}
