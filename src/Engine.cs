@@ -95,6 +95,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private int _artRunning;
 
+	private readonly Dictionary<string, double> _artRetryAt = new Dictionary<string, double>(StringComparer.Ordinal);
+
+	private readonly Dictionary<string, double> _artRetryDelay = new Dictionary<string, double>(StringComparer.Ordinal);
+
 	private bool _artCleanupDone;
 
 	private string _coverUrl = "";
@@ -171,6 +175,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	/// <summary>Test seam for room-follow track lookup; null uses the live NetEase API.</summary>
 	internal static Func<string, object> RoomTrackLookup;
+
+	/// <summary>Test seam for remote cover downloads; null uses CoverService.Load.</summary>
+	internal static Func<string, int, bool, object> ArtLoadSource;
 
 	/// <summary>Test seam for clipboard-backed commands; null reads the real clipboard.</summary>
 	internal static Func<string> ClipboardText = null;
@@ -781,7 +788,31 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		string key = url + "|" + size + "|" + (thumbnail ? "t" : "f");
 		string ffmpeg = FfmpegPath;
-		return GetArtCore(key, delegate { return CoverService.Load(url, ffmpeg, size, thumbnail); }, thumbnail ? 2 : 7, thumbnail);
+		return GetArtCore(key, delegate
+		{
+			if (ArtLoadSource != null)
+			{
+				return (CoverArt)ArtLoadSource(url, size, thumbnail);
+			}
+			return CoverService.Load(url, ffmpeg, size, thumbnail);
+		}, thumbnail ? 2 : 7, thumbnail, true);
+	}
+
+	private static bool IsEmptyArt(CoverArt art)
+	{
+		return art == null || (string.IsNullOrEmpty(art.Tiles) && (art.Texture == null || art.Texture.Length == 0));
+	}
+
+	void ScheduleArtRetryLocked(string key)
+	{
+		if (_artRetryAt.Count > 256 && !_artRetryAt.ContainsKey(key))
+		{
+			_artRetryAt.Clear();
+			_artRetryDelay.Clear();
+		}
+		double delay = _artRetryDelay.TryGetValue(key, out double previous) ? Math.Min(8.0, previous * 2.0) : 1.0;
+		_artRetryDelay[key] = delay;
+		_artRetryAt[key] = Now() + delay;
 	}
 
 	/// <summary>Content hash of the embedded bytes so a retag/rescan invalidates the cached image
@@ -904,13 +935,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	private CoverArt GetArtCore(string key, Func<CoverArt> load, int maxParallel, bool thumbnail)
+	private CoverArt GetArtCore(string key, Func<CoverArt> load, int maxParallel, bool thumbnail, bool retryable = false)
 	{
 		lock (_lock)
 		{
 			if (_artCache.TryGet(key, thumbnail, out var value))
 			{
+				if (retryable)
+				{
+					_artRetryAt.Remove(key);
+					_artRetryDelay.Remove(key);
+				}
 				return value;
+			}
+			if (retryable && _artRetryAt.TryGetValue(key, out double retryAt))
+			{
+				if (Now() < retryAt)
+				{
+					return CoverArt.Empty;
+				}
+				_artRetryAt.Remove(key);
 			}
 			if (_artTasks.TryGetValue(key, out var value2))
 			{
@@ -926,8 +970,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					value = CoverArt.Empty;
 				}
-				_artCache.Set(key, value, thumbnail);
 				_artTasks.Remove(key);
+				if (retryable && IsEmptyArt(value))
+				{
+					ScheduleArtRetryLocked(key);
+					return CoverArt.Empty;
+				}
+				_artCache.Set(key, value, thumbnail);
+				if (retryable)
+				{
+					_artRetryAt.Remove(key);
+					_artRetryDelay.Remove(key);
+				}
 				return value;
 			}
 			if (_artRunning >= maxParallel)
@@ -949,8 +1003,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				lock (_lock)
 				{
 					_artRunning--;
-					_artCache.Set(key, coverArt, thumbnail);
 					_artTasks.Remove(key);
+					if (retryable && IsEmptyArt(coverArt))
+					{
+						ScheduleArtRetryLocked(key);
+					}
+					else
+					{
+						_artCache.Set(key, coverArt, thumbnail);
+						if (retryable)
+						{
+							_artRetryAt.Remove(key);
+							_artRetryDelay.Remove(key);
+						}
+					}
 					return coverArt;
 				}
 			});
@@ -6620,6 +6686,34 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		StartStation("fm");
 	}
 
+	void ResetStationOrder(string kind)
+	{
+		if (kind != "fm")
+		{
+			return;
+		}
+		bool changed = false;
+		lock (_lock)
+		{
+			if (_order == "repeat" || _order == "loop")
+			{
+				_order = "order";
+				_shufflePlan = null;
+				_shuffleHistory.Clear();
+				if (_index >= 0)
+				{
+					RecordPosition(_index);
+				}
+				changed = true;
+			}
+		}
+		if (changed)
+		{
+			ResetMix();
+			WriteSetting("ncm_order.txt", "order");
+		}
+	}
+
 	private void StartStation(string kind)
 	{
 		if (!Api.Session.LoggedIn)
@@ -6630,6 +6724,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return;
 			}
 		}
+		ResetStationOrder(kind);
 		lock (_lock)
 		{
 			_notice = ((kind == "daily") ? "正在获取每日推荐…" : "正在获取私人 FM…");
@@ -8375,7 +8470,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return _priorityNext.Value;
 			}
 			// FM is a stream: always walk forward to the end so RefillFm can fetch the next
-			if (!manual && _currentListId == "fm")
+			if (_currentListId == "fm")
 			{
 				return _index + 1;
 			}

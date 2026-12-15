@@ -743,6 +743,8 @@ namespace Hd2Qd.HD2Music.Verify
             Check156Handshake(asm);
             CheckF7BrowserRevisionSync(asm);
             CheckCoverLoadingState(asm);
+            CheckFmResetsLoopOrder(asm);
+            CheckCoverFailureRetry(asm);
             CheckPinnedDigestGuard(asm);
             CheckPlayEpochGuard(asm);
             CheckPlayIntentFollowUp(asm);
@@ -804,6 +806,8 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.6 handshake", () => Check156Handshake(asm));
             gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
             gate("cover loading state", () => CheckCoverLoadingState(asm));
+            gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
+            gate("cover failure retry", () => CheckCoverFailureRetry(asm));
             gate("pinned digest", () => CheckPinnedDigestGuard(asm));
             gate("play epoch", () => CheckPlayEpochGuard(asm));
             gate("play intent follow-up", () => CheckPlayIntentFollowUp(asm));
@@ -6810,6 +6814,217 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.6 resets the other queue's single-track loop when switching to private FM
+        /// and the plugin also resets list loop; manual Next on FM must walk forward to the refill
+        /// boundary instead of wrapping to the old kept tracks.</summary>
+        static void CheckFmResetsLoopOrder(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo reset = engineType.GetMethod("ResetStationOrder", f);
+            MethodInfo next = engineType.GetMethod("NextPosition", f);
+            FieldInfo order = engineType.GetField("_order", f);
+            FieldInfo listId = engineType.GetField("_currentListId", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            if (reset == null || next == null || order == null || listId == null || index == null || queue == null || trackType == null)
+            {
+                Fail("FM resets loop order: ResetStationOrder/NextPosition seams are missing");
+                return;
+            }
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            if (!engineSource.Contains("ResetStationOrder(kind)"))
+            {
+                Fail("FM resets loop order: StartStation must reset the station order");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-fm-order-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                var tracks = (System.Collections.IList)queue.GetValue(engine);
+                tracks.Add(CreateRow(trackType, "Id", "1", "Title", "甲", "Artist", "歌手"));
+                tracks.Add(CreateRow(trackType, "Id", "2", "Title", "乙", "Artist", "歌手"));
+                index.SetValue(engine, 1);
+                foreach (string mode in new[] { "repeat", "loop" })
+                {
+                    order.SetValue(engine, mode);
+                    reset.Invoke(engine, new object[] { "fm" });
+                    if ((string)order.GetValue(engine) != "order")
+                    {
+                        Fail("FM resets loop order: " + mode + " was not reset to order when entering FM");
+                        return;
+                    }
+                    string file = Path.Combine(root, "ncm_order.txt");
+                    if (!File.Exists(file) || File.ReadAllText(file).Trim() != "order")
+                    {
+                        Fail("FM resets loop order: ncm_order.txt did not persist order after " + mode);
+                        return;
+                    }
+                }
+                order.SetValue(engine, "shuffle");
+                reset.Invoke(engine, new object[] { "fm" });
+                if ((string)order.GetValue(engine) != "shuffle")
+                {
+                    Fail("FM resets loop order: shuffle must not be rewritten by FM");
+                    return;
+                }
+                // Manual Next on FM walks forward (index + 1) so StartPlayAt can refill.
+                listId.SetValue(engine, "fm");
+                foreach (string mode in new[] { "order", "loop", "repeat" })
+                {
+                    order.SetValue(engine, mode);
+                    int result = (int)next.Invoke(engine, new object[] { true, false, int.MinValue });
+                    if (result != 2)
+                    {
+                        Fail("FM resets loop order: manual Next under " + mode + " returned " + result + " instead of the refill index 2");
+                        return;
+                    }
+                }
+                Pass("FM resets repeat/loop to order on entry and manual Next walks to the refill boundary");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.6 keeps retrying a failed cover in the background with a backoff instead
+        /// of leaving the card blank for the URL's lifetime. A failed download must not be cached
+        /// as a permanent Empty, must not be requested again before the backoff elapses, and a
+        /// later success must clear the retry schedule and publish the texture.</summary>
+        static void CheckCoverFailureRetry(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", f);
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo nowMethod = engineType.GetMethod("Now", f);
+            FieldInfo artTasks = engineType.GetField("_artTasks", f);
+            FieldInfo artCache = engineType.GetField("_artCache", f);
+            FieldInfo retryAt = engineType.GetField("_artRetryAt", f);
+            FieldInfo retryDelay = engineType.GetField("_artRetryDelay", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo source = engineType.GetField("ArtLoadSource", sf);
+            if (updateCovers == null || publish == null || command == null || nowMethod == null || artTasks == null
+                || artCache == null || retryAt == null || retryDelay == null || queue == null || index == null
+                || source == null || trackType == null || coverArtType == null)
+            {
+                Fail("cover failure retry: engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-cover-retry-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            Func<string, int, bool, object> loader = null;
+            object previous = source.GetValue(null);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                string url = "https://p1.music.126.net/cover-retry.jpg";
+                string key = url + "|160|f";
+                object track = CreateRow(trackType, "Id", "7002", "Title", "重试歌", "Artist", "歌手", "CoverUrl", url);
+                ((System.Collections.IList)queue.GetValue(engine)).Add(track);
+                index.SetValue(engine, 0);
+                int calls = 0;
+                loader = (u, size, thumb) =>
+                {
+                    int n = System.Threading.Interlocked.Increment(ref calls);
+                    object art = Activator.CreateInstance(coverArtType);
+                    if (n > 1)
+                    {
+                        coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(new string('r', 96)));
+                        coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
+                        coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
+                    }
+                    return art;
+                };
+                source.SetValue(null, loader);
+                Func<Func<bool>, bool> wait = check =>
+                {
+                    DateTime until = DateTime.UtcNow.AddSeconds(5);
+                    while (DateTime.UtcNow < until)
+                    {
+                        try { if (check()) return true; } catch { }
+                        System.Threading.Thread.Sleep(10);
+                    }
+                    return false;
+                };
+                updateCovers.Invoke(engine, null);
+                var retryMap = (System.Collections.IDictionary)retryAt.GetValue(engine);
+                var delayMap = (System.Collections.IDictionary)retryDelay.GetValue(engine);
+                if (!wait(() => retryMap.Contains(key)))
+                {
+                    Fail("cover failure retry: a failed download did not schedule a retry");
+                    return;
+                }
+                if (Math.Abs(Convert.ToDouble(delayMap[key]) - 1.0) > 0.001)
+                {
+                    Fail("cover failure retry: the first backoff must be 1s, got " + delayMap[key]);
+                    return;
+                }
+                // While the backoff runs, neither an explicit tick nor Publish retries the URL.
+                updateCovers.Invoke(engine, null);
+                updateCovers.Invoke(engine, null);
+                if (calls != 1)
+                {
+                    Fail("cover failure retry: the URL was retried before the backoff elapsed, calls=" + calls);
+                    return;
+                }
+                publish.Invoke(engine, null);
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                if (!File.ReadAllText(stateFile).Contains("cover_loading=0"))
+                {
+                    Fail("cover failure retry: waiting for a retry must not keep cover_loading=1");
+                    return;
+                }
+                double now = (double)nowMethod.Invoke(engine, null);
+                retryMap[key] = now - 1.0;
+                updateCovers.Invoke(engine, null);
+                MethodInfo cacheTryGet = artCache.FieldType.GetMethod("TryGet");
+                if (!wait(() =>
+                {
+                    object[] args = { key, false, null };
+                    return (bool)cacheTryGet.Invoke(artCache.GetValue(engine), args);
+                }))
+                {
+                    Fail("cover failure retry: the URL was not retried after the backoff elapsed, calls=" + calls);
+                    return;
+                }
+                updateCovers.Invoke(engine, null);
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(stateFile);
+                if (calls != 2 || !state.Contains("cover_loading=0")
+                    || !System.Text.RegularExpressions.Regex.IsMatch(state, @"(?m)^cover_texture_key=r{64}$")
+                    || retryMap.Contains(key) || delayMap.Contains(key))
+                {
+                    Fail("cover failure retry: a successful retry must clear the schedule and publish the cover: calls=" + calls + "\n" + state);
+                    return;
+                }
+                Pass("failed covers back off, are not re-requested while waiting, and publish on a later retry");
+            }
+            finally
+            {
+                source.SetValue(null, previous);
                 try { Directory.Delete(root, true); } catch { }
             }
         }
@@ -21733,7 +21948,7 @@ namespace Hd2Qd.HD2Music.Verify
                     System.Linq.Expressions.Expression.Constant(empty, artType));
                 Delegate load = System.Linq.Expressions.Expression.Lambda(funcType, body).Compile();
                 var watch = Stopwatch.StartNew();
-                getArt.Invoke(engine, new object[] { "stalled-cover-probe", load, 1, false });
+                getArt.Invoke(engine, new object[] { "stalled-cover-probe", load, 1, false, false });
                 bool enteredRead = entered.Wait(15000);
                 gate.Set();
                 bool released = false;
