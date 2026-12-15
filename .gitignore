@@ -6,3 +6,9 @@ release/
 .analysis/
 .workbuddy/
 .worktrees/
+.scratch/
+
+# Transient superpowers execution docs for the 1.5.3 follow-up / 1.5.4 alignment cycle
+docs/superpowers/plans/2026-12-14-hd2music-153-follow-up.md
+docs/superpowers/plans/2026-12-15-hd2music-153-f7-alignment-fixes.md
+docs/superpowers/specs/2026-12-14-hd2music-153-follow-up-design.md
