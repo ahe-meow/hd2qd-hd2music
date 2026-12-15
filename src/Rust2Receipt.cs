@@ -5,19 +5,23 @@ using System.Text;
 
 namespace Hd2Qd.HD2Music
 {
-	/// <summary>1.5.0 and 1.5.3 deliver the unlock in an RFC 8439 ChaCha20-Poly1305 receipt. The
-	/// channel key is pinned by the game shell for each handshake session; the unlock itself comes
-	/// from the user-selected ZIP. 1.5.3 keeps this envelope and only changes the channel key —
-	/// the extended per-module HChaCha20 derivation is entirely game-side.</summary>
+	/// <summary>1.5.0, 1.5.3 and 1.5.4 deliver the unlock in an RFC 8439 ChaCha20-Poly1305 receipt.
+	/// The channel key is pinned by the game shell for each handshake session; the unlock itself
+	/// comes from the user-selected ZIP. 1.5.4 keeps the 1.5.3 extended shell and rotates only
+	/// this channel key — the extended per-module HChaCha20 derivation is entirely game-side.</summary>
 	internal static class Rust2Receipt
 	{
 		public const string ChannelKeyHex = "acd6a048fe56b55d777751a60f0d43cb3272d0415398b5b4fd6828da5e13a1f3";
 
 		public const string ExtendedChannelKeyHex = "43573ae5afa5a0b8e0793050663ed8c59e2b87733b678fc9703f62111abecaa9";
 
+		public const string Extended154ChannelKeyHex = "1bc005f83a868e1a1e325a88b7de087b69db4fb121d6d7b510834ae83907407e";
+
 		static readonly byte[] ChannelKey = Hex(ChannelKeyHex);
 
 		static readonly byte[] ExtendedChannelKey = Hex(ExtendedChannelKeyHex);
+
+		static readonly byte[] Extended154ChannelKey = Hex(Extended154ChannelKeyHex);
 
 		static readonly BigInteger Prime = (BigInteger.One << 130) - 5;
 
@@ -61,6 +65,15 @@ namespace Hd2Qd.HD2Music
 			return receipt;
 		}
 
+		/// <summary>True only for the three pinned channel keys (case-insensitive). A stored row
+		/// carrying any other 64-hex value cannot be sealed.</summary>
+		public static bool IsKnownChannelKey(string channelKeyHex)
+		{
+			return string.Equals(channelKeyHex, ChannelKeyHex, StringComparison.OrdinalIgnoreCase)
+				|| string.Equals(channelKeyHex, ExtendedChannelKeyHex, StringComparison.OrdinalIgnoreCase)
+				|| string.Equals(channelKeyHex, Extended154ChannelKeyHex, StringComparison.OrdinalIgnoreCase);
+		}
+
 		static byte[] KeyFor(string channelKeyHex)
 		{
 			if (string.Equals(channelKeyHex, ChannelKeyHex, StringComparison.OrdinalIgnoreCase))
@@ -70,6 +83,10 @@ namespace Hd2Qd.HD2Music
 			if (string.Equals(channelKeyHex, ExtendedChannelKeyHex, StringComparison.OrdinalIgnoreCase))
 			{
 				return ExtendedChannelKey;
+			}
+			if (string.Equals(channelKeyHex, Extended154ChannelKeyHex, StringComparison.OrdinalIgnoreCase))
+			{
+				return Extended154ChannelKey;
 			}
 			throw new ArgumentException("unknown Rust2 channel key");
 		}

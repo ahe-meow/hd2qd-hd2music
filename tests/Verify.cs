@@ -117,10 +117,16 @@ namespace Hd2Qd.HD2Music.Verify
             string lockRoot = Path.Combine(Path.GetTempPath(), "hd2qd-verify-locks-" + Guid.NewGuid().ToString("N"));
             string legacyLockRoot = Path.Combine(lockRoot, "legacy");
             string rustLockRoot = Path.Combine(lockRoot, "rust");
+            string rustDataRoot = Path.Combine(lockRoot, "rust-data");
+            string rustModRoot = Path.Combine(lockRoot, "rust-mod");
             Directory.CreateDirectory(legacyLockRoot);
             Directory.CreateDirectory(rustLockRoot);
+            Directory.CreateDirectory(rustDataRoot);
+            Directory.CreateDirectory(rustModRoot);
             verifyEngine.GetField("LockRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, legacyLockRoot);
             verifyEngine.GetField("RustLockRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, rustLockRoot);
+            verifyEngine.GetField("RustDataRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, rustDataRoot);
+            verifyEngine.GetField("RustModRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, rustModRoot);
 
             if (ciOnly)
             {
@@ -281,7 +287,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRecentLimitAndRemove(asm);
             CheckRecentRemoveButtonWiring(asm);
             CheckPlayInfoQueueLabel(asm);
-            CheckModStopIgnored(asm);
+            CheckStopOnGameExit(asm);
             CheckSettingsChoicesPersist(asm);
             CheckExternalQualityGate(asm);
             CheckSyncDoesNotWritePick(asm);
@@ -726,6 +732,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckUpstreamGapFinalGate(asm);
             CheckManiaCouplingFinalGate(asm);
             Check153Handshake(asm);
+            Check154Handshake(asm);
+            CheckPinnedDigestGuard(asm);
+            CheckPlayEpochGuard(asm);
+            CheckPlayIntentFollowUp(asm);
+            CheckRust2ChannelKeyAndImportGuards(asm);
+            CheckAuditionLyricSource(asm);
             CheckPlayTicket(asm);
             CheckLyricPreview(asm);
             CheckMusicStats(asm);
@@ -774,6 +786,13 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
             gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
             gate("1.5.3 handshake", () => Check153Handshake(asm));
+            gate("1.5.4 handshake", () => Check154Handshake(asm));
+            gate("pinned digest", () => CheckPinnedDigestGuard(asm));
+            gate("play epoch", () => CheckPlayEpochGuard(asm));
+            gate("play intent follow-up", () => CheckPlayIntentFollowUp(asm));
+            gate("rust2 key/import guards", () => CheckRust2ChannelKeyAndImportGuards(asm));
+            gate("audition lyric", () => CheckAuditionLyricSource(asm));
+            gate("stop on game exit", () => CheckStopOnGameExit(asm));
             gate("rust2 receipt", () => CheckRust2Receipt(asm));
             gate("rust import", () => CheckRustImport(asm));
             gate("import exe scan", () => CheckImportExeScan(asm));
@@ -1274,7 +1293,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("no payload pins the unlock header the helper writes into data.dat");
                 return;
             }
-            foreach (string expected in new[] { "1.2.6", "1.2.7", "1.2.9", "1.3.0", "1.3.5", "1.3.7", "1.3.9", "1.4.0" })
+            foreach (string expected in new[] { "1.2.6", "1.2.7", "1.2.9", "1.3.0", "1.3.5", "1.3.7", "1.3.9", "1.4.0", "1.5.4" })
             {
                 if (!versions.Contains(expected))
                 {
@@ -5038,7 +5057,8 @@ namespace Hd2Qd.HD2Music.Verify
                 engineType.GetField("_order", nf).SetValue(engine, "shuffle");
                 engineType.GetField("_shufflePlan", nf).SetValue(engine, null);
                 engineType.GetField("_queueRevision", nf).SetValue(engine, 0);
-                MethodInfo next = engineType.GetMethod("NextPosition", nf);
+                MethodInfo next = engineType.GetMethod("NextPosition", nf, null,
+                    new[] { typeof(bool), typeof(bool), typeof(int) }, null);
                 Func<object, List<int>> upcomingOf = delegate(object snap)
                 {
                     return (List<int>)stateType.GetField("Upcoming").GetValue(snap);
@@ -5052,8 +5072,8 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 // The automix prefetch asks for the next row on every tick: two peeks before a
                 // start must name the same row.
-                int peeked = (int)next.Invoke(engine, new object[] { true, false });
-                int peekedAgain = (int)next.Invoke(engine, new object[] { true, false });
+                int peeked = (int)next.Invoke(engine, new object[] { true, false, int.MinValue });
+                int peekedAgain = (int)next.Invoke(engine, new object[] { true, false, int.MinValue });
                 if (peeked != peekedAgain)
                 {
                     Fail("asking for the next track twice changed it: " + peeked + " then " + peekedAgain);
@@ -5094,7 +5114,7 @@ namespace Hd2Qd.HD2Music.Verify
                         return;
                     }
                 }
-                int refetchedNext = (int)next.Invoke(engine, new object[] { true, false });
+                int refetchedNext = (int)next.Invoke(engine, new object[] { true, false, int.MinValue });
                 if (!refetchedUpcoming.Contains(refetchedNext))
                 {
                     Fail("after the re-fetch NextPosition " + refetchedNext + " is not in the preview");
@@ -5167,7 +5187,7 @@ namespace Hd2Qd.HD2Music.Verify
                         }
                     }
                 }
-                int afterStart = (int)next.Invoke(engine, new object[] { true, false });
+                int afterStart = (int)next.Invoke(engine, new object[] { true, false, int.MinValue });
                 if (afterStart == target)
                 {
                     Fail("Next after a manual start played the same shuffle row again");
@@ -5191,7 +5211,7 @@ namespace Hd2Qd.HD2Music.Verify
                 setup(4, 0, "shuffle");
                 engineType.GetMethod("Snapshot").Invoke(engine, null);
                 engineType.GetField("_priorityNext", nf).SetValue(engine, 2);
-                int priority = (int)next.Invoke(engine, new object[] { true, false });
+                int priority = (int)next.Invoke(engine, new object[] { true, false, int.MinValue });
                 if (priority != 2)
                 {
                     Fail("a queued play-next row did not win over shuffle: " + priority);
@@ -5219,7 +5239,7 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("a single-row shuffle still published upcoming rows");
                     return;
                 }
-                int single = (int)next.Invoke(engine, new object[] { true, false });
+                int single = (int)next.Invoke(engine, new object[] { true, false, int.MinValue });
                 if (single != 1)
                 {
                     Fail("a single-row shuffle did not end after its only row: " + single);
@@ -5232,7 +5252,7 @@ namespace Hd2Qd.HD2Music.Verify
                     var sentinel = (System.Collections.IList)Activator.CreateInstance(planField.FieldType);
                     sentinel.Add(NewTrack(trackType, 1));
                     planField.SetValue(engine, sentinel);
-                    int end = (int)next.Invoke(engine, new object[] { false, false });
+                    int end = (int)next.Invoke(engine, new object[] { false, false, int.MinValue });
                     int expected = order == "loop" ? 0 : 2;
                     if (end != expected)
                     {
@@ -5262,40 +5282,404 @@ namespace Hd2Qd.HD2Music.Verify
             return track;
         }
 
-        static void CheckModStopIgnored(Assembly asm)
+        /// <summary>1.5.4's F7 adds a "退出游戏时停止播放" switch that reads the helper's
+        /// stop_on_game_exit state row and sends "stop_on_game_exit 0|1". The plugin must publish
+        /// the row (default ON), persist the choice across restarts, stop playback when the game
+        /// exits only while enabled, and expose the same choice in its own settings sheet.</summary>
+        static void CheckStopOnGameExit(Assembly asm)
         {
             const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const string pickName = "ncm_stop_on_game_exit_pick.txt";
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
             Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
-            string root = Path.Combine(Path.GetTempPath(), "hd2qd-stop-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(root);
-            object engine = engineOf(asm);
-            engineType.GetField("Root").SetValue(engine, root);
-            try
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type statsType = asm.GetType("Hd2Qd.HD2Music.MusicStats");
+            Type wordsType = asm.GetType("Hd2Qd.HD2Music.Words");
+            MethodInfo wordsGet = wordsType?.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo noticeField = engineType.GetField("_notice", nf);
+            FieldInfo indexField = engineType.GetField("_index", nf);
+            FieldInfo pidSeenField = engineType.GetField("_gamePidSeen", nf);
+            FieldInfo statsRoot = statsType?.GetField("RootOverride", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            MethodInfo loadSettings = engineType.GetMethod("LoadSettings", nf);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            MethodInfo publish = engineType.GetMethod("Publish", nf);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo detectExit = engineType.GetMethod("DetectGameExit", nf);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", nf);
+            MethodInfo setStop = engineType.GetMethod("SetStopOnGameExit", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo browserAt = engineType.GetField("_browserAt", nf);
+            FieldInfo stopFlag = engineType.GetField("_stopOnGameExit", nf);
+            FieldInfo stateStopFlag = stateType.GetField("StopOnGameExit");
+            FieldInfo rustDataOverride = engineType.GetField("RustDataRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            if (rootField == null || playerField == null || lockedOut == null || stateField == null || noticeField == null
+                || indexField == null || pidSeenField == null || statsRoot == null || loadSettings == null
+                || snapshot == null || publish == null || command == null || detectExit == null || stopFlag == null
+                || stateStopFlag == null || stateStopFlag.FieldType != typeof(bool)
+                || wordsGet == null || publishBrowser == null || setStop == null || browserAt == null
+                || rustDataOverride == null || rustModOverride == null)
             {
-                var queue = (System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine);
-                queue.Clear();
-                queue.Add(NewTrack(trackType, 1));
-                engineType.GetField("_index", nf).SetValue(engine, 0);
-                engineType.GetField("_state", nf).SetValue(engine, "playing");
-                engineType.GetField("_notice", nf).SetValue(engine, "playing now");
-                MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
-                // The mod sends "stop" from its on_disable when the game closes; playback
-                // deliberately outlives the game. A regression that routes it to StopPlayback
-                // would flip the state and drop the queue.
-                command.Invoke(engine, new object[] { "stop", 0.0 });
-                if ((string)engineType.GetField("_state", nf).GetValue(engine) != "playing"
-                    || (string)engineType.GetField("_notice", nf).GetValue(engine) != "playing now"
-                    || queue.Count != 1)
+                Fail("stop on exit: Engine/UiState/MusicStats seams for the 1.5.4 switch are missing");
+                return;
+            }
+            string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string viewSource = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            if (!engineSource.Contains("\"stop_on_game_exit=\"")
+                || !engineSource.Contains("ncm_stop_on_game_exit_pick.txt")
+                || !engineSource.Contains("\"stop_on_game_exit.txt\"")
+                || !engineSource.Contains("SendCommand(\"stop_on_game_exit \"")
+                || !engineSource.Contains("obj.StopOnGameExit = Value(state, \"stop_on_game_exit\") != \"0\"")
+                || !engineSource.Contains("case 17:")
+                || !viewSource.Contains("退出游戏时停止播放")
+                || !viewSource.Contains("_engine.SetStopOnGameExit("))
+            {
+                Fail("stop on exit: Engine must publish/parse stop_on_game_exit and PlayerView must expose the switch");
+                return;
+            }
+            foreach (string key in new[] { "退出游戏时停止播放", "退出播放" })
+            {
+                string zh = (string)wordsGet.Invoke(null, new object[] { "zh-CN", key });
+                string en = (string)wordsGet.Invoke(null, new object[] { "en", key });
+                if (zh != key || string.IsNullOrEmpty(en) || en == key)
                 {
-                    Fail("the mod's on_disable stop changed playback state or the queue");
+                    Fail("stop on exit: visible key \"" + key + "\" is not bilingual: zh=\"" + zh + "\" en=\"" + en + "\"");
                     return;
                 }
-                Pass("the game's exit stop command no longer ends playback");
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-stopexit-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string rustDataRoot = Path.Combine(root, "rust-data");
+            string rustModRoot = Path.Combine(root, "rust-mod");
+            Directory.CreateDirectory(rustDataRoot);
+            Directory.CreateDirectory(rustModRoot);
+            string savedStatsRoot = statsRoot.GetValue(null) as string;
+            string savedRustData = rustDataOverride.GetValue(null) as string;
+            string savedRustMod = rustModOverride.GetValue(null) as string;
+            object engine = null;
+            object second = null;
+            try
+            {
+                statsRoot.SetValue(null, root);
+                rustDataOverride.SetValue(null, rustDataRoot);
+                rustModOverride.SetValue(null, rustModRoot);
+                engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                object player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                playerField.SetValue(engine, player);
+                loadSettings.Invoke(engine, null);
+                var queue = (System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(engine);
+                Action setupPlaying = delegate
+                {
+                    queue.Clear();
+                    queue.Add(NewTrack(trackType, 1));
+                    indexField.SetValue(engine, 0);
+                    stateField.SetValue(engine, "playing");
+                    noticeField.SetValue(engine, "playing now");
+                };
+                setupPlaying();
+                publish.Invoke(engine, null);
+                string state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (!state.Contains("stop_on_game_exit=1\n")
+                    || !(bool)stateStopFlag.GetValue(snapshot.Invoke(engine, null))
+                    || File.Exists(Path.Combine(root, pickName)))
+                {
+                    Fail("stop on exit: default must publish stop_on_game_exit=1 without manufacturing a pick file");
+                    return;
+                }
+                string sharedPath = Path.Combine(root, "stop_on_game_exit.txt");
+                if (!File.Exists(sharedPath) || File.ReadAllText(sharedPath).Trim() != "1")
+                {
+                    Fail("stop on exit: unlocked LoadSettings must mirror the default ON into stop_on_game_exit.txt");
+                    return;
+                }
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                string browser = File.Exists(Path.Combine(root, "ncm_browser.txt"))
+                    ? File.ReadAllText(Path.Combine(root, "ncm_browser.txt")) : "";
+                if (!browser.Contains("stop_on_game_exit=1\n"))
+                {
+                    Fail("stop on exit: ncm_browser.txt must publish stop_on_game_exit=1 for F7:\n" + browser);
+                    return;
+                }
+
+                // Default ON: the mod's on_disable stop ends playback, like the 1.5.4 helper.
+                command.Invoke(engine, new object[] { "stop", 0.0 });
+                if ((string)stateField.GetValue(engine) != "idle")
+                {
+                    Fail("stop on exit: default-ON stop command did not stop playback");
+                    return;
+                }
+                // F7 flips the switch; it must persist and publish the OFF row.
+                setupPlaying();
+                command.Invoke(engine, new object[] { "stop_on_game_exit 0", 0.0 });
+                string pick = File.Exists(Path.Combine(root, pickName))
+                    ? File.ReadAllText(Path.Combine(root, pickName)).Trim() : "";
+                if (pick != "0" || (bool)stateStopFlag.GetValue(snapshot.Invoke(engine, null)))
+                {
+                    Fail("stop on exit: stop_on_game_exit 0 must persist " + pickName + "=0 (got \"" + pick + "\")");
+                    return;
+                }
+                publish.Invoke(engine, null);
+                state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                if (!state.Contains("stop_on_game_exit=0\n"))
+                {
+                    Fail("stop on exit: ncm_state.txt must publish stop_on_game_exit=0 after F7 disables it");
+                    return;
+                }
+                if (File.ReadAllText(sharedPath).Trim() != "0")
+                {
+                    Fail("stop on exit: unlocked SetStopOnGameExit must mirror OFF into stop_on_game_exit.txt");
+                    return;
+                }
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                browser = File.ReadAllText(Path.Combine(root, "ncm_browser.txt"));
+                if (!browser.Contains("stop_on_game_exit=0\n"))
+                {
+                    Fail("stop on exit: ncm_browser.txt must publish stop_on_game_exit=0 after F7 disables it:\n" + browser);
+                    return;
+                }
+                // OFF: the same on_disable stop must leave playback and queue untouched.
+                command.Invoke(engine, new object[] { "stop", 0.0 });
+                if ((string)stateField.GetValue(engine) != "playing"
+                    || (string)noticeField.GetValue(engine) != "playing now" || queue.Count != 1)
+                {
+                    Fail("stop on exit: disabled switch must keep playback and queue after the game sends stop");
+                    return;
+                }
+                // SMTC follow also has to advertise the switch so F7 can flip it there.
+                engineType.GetField("_smtcFollow", nf).SetValue(engine, true);
+                engineType.GetField("_smtcSnapshot", nf).SetValue(engine,
+                    Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.SmtcSnapshot", true)));
+                publish.Invoke(engine, null);
+                state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                bool smtc = state.Contains("source=smtc\n") && state.Contains("stop_on_game_exit=0\n");
+                engineType.GetField("_smtcFollow", nf).SetValue(engine, false);
+                engineType.GetField("_smtcSnapshot", nf).SetValue(engine, null);
+                if (!smtc)
+                {
+                    Fail("stop on exit: SMTC state rows must carry stop_on_game_exit so F7 still works while following");
+                    return;
+                }
+
+                // A fresh Engine restores the persisted OFF choice.
+                lockedOut.SetValue(engine, true);
+                playerField.SetValue(engine, null);
+                ((IDisposable)engine).Dispose();
+                engine = null;
+                second = engineOf(asm);
+                rootField.SetValue(second, root);
+                object secondPlayer = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                playerField.SetValue(second, secondPlayer);
+                loadSettings.Invoke(second, null);
+                if ((bool)stateStopFlag.GetValue(snapshot.Invoke(second, null)))
+                {
+                    Fail("stop on exit: a fresh Engine did not restore the persisted OFF choice");
+                    return;
+                }
+                // Re-enabling persists and makes both the command and a process disappearance stop.
+                command.Invoke(second, new object[] { "stop_on_game_exit 1", 0.0 });
+                if (File.ReadAllText(Path.Combine(root, pickName)).Trim() != "1"
+                    || !(bool)stateStopFlag.GetValue(snapshot.Invoke(second, null)))
+                {
+                    Fail("stop on exit: stop_on_game_exit 1 must persist and re-enable the choice");
+                    return;
+                }
+                var queue2 = (System.Collections.IList)engineType.GetField("_queueTracks", nf).GetValue(second);
+                queue2.Clear();
+                queue2.Add(NewTrack(trackType, 1));
+                indexField.SetValue(second, 0);
+                stateField.SetValue(second, "playing");
+                noticeField.SetValue(second, "playing now");
+                object watch = playerType.GetField("GameWatch").GetValue(secondPlayer);
+                Type watchType = watch.GetType();
+                watchType.GetField("_pid", nf).SetValue(watch, 0);
+                pidSeenField.SetValue(second, 4242);
+                detectExit.Invoke(second, null);
+                if ((string)stateField.GetValue(second) != "idle")
+                {
+                    Fail("stop on exit: the game process disappearing must stop playback while the switch is ON");
+                    return;
+                }
+
+                // Shared stop_on_game_exit.txt is the fallback when no pick file exists, and the
+                // pick file wins over the shared file. Unlocked LoadSettings mirrors the result.
+                string fallbackRoot = Path.Combine(root, "fallback");
+                Func<string, string, bool, bool> checkLoad = (shared, pick, expected) =>
+                {
+                    string caseRoot = Path.Combine(fallbackRoot, Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(caseRoot);
+                    string caseShared = Path.Combine(caseRoot, "stop_on_game_exit.txt");
+                    if (shared != null) File.WriteAllText(caseShared, shared + "\n", Encoding.ASCII);
+                    if (pick != null) File.WriteAllText(Path.Combine(caseRoot, pickName), pick + "\n", Encoding.ASCII);
+                    object probe = engineOf(asm);
+                    object probePlayer = null;
+                    try
+                    {
+                        rootField.SetValue(probe, caseRoot);
+                        probePlayer = Activator.CreateInstance(playerType,
+                            Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(caseRoot, "ncm_game_alive.txt"));
+                        playerField.SetValue(probe, probePlayer);
+                        loadSettings.Invoke(probe, null);
+                        bool got = (bool)stateStopFlag.GetValue(snapshot.Invoke(probe, null));
+                        if (got != expected)
+                        {
+                            Fail("stop on exit: shared=\"" + (shared ?? "<none>") + "\" pick=\"" + (pick ?? "<none>")
+                                + "\" loaded " + got + ", expected " + expected);
+                            return false;
+                        }
+                        string mirrored = File.Exists(caseShared) ? File.ReadAllText(caseShared).Trim() : "";
+                        if (mirrored != (expected ? "1" : "0"))
+                        {
+                            Fail("stop on exit: LoadSettings must mirror the resolved choice into stop_on_game_exit.txt (got \""
+                                + mirrored + "\")");
+                            return false;
+                        }
+                        string casePick = Path.Combine(caseRoot, pickName);
+                        if (pick == null && File.Exists(casePick))
+                        {
+                            Fail("stop on exit: LoadSettings must not manufacture a pick file");
+                            return false;
+                        }
+                        if (pick != null && File.ReadAllText(casePick).Trim() != pick)
+                        {
+                            Fail("stop on exit: LoadSettings rewrote the pick file");
+                            return false;
+                        }
+                        return true;
+                    }
+                    finally
+                    {
+                        lockedOut.SetValue(probe, true);
+                        playerField.SetValue(probe, null);
+                        try { ((IDisposable)probe).Dispose(); } catch { }
+                        if (probePlayer != null) { try { playerType.GetMethod("Close").Invoke(probePlayer, null); } catch { } }
+                    }
+                };
+                if (!checkLoad(null, null, true) || !checkLoad("0", null, false)
+                    || !checkLoad("1", null, true) || !checkLoad("0", "1", true)
+                    || !checkLoad("1", "0", false))
+                {
+                    return;
+                }
+
+                // While locked out the helper owns the shared switch: the listener's pick is
+                // still saved, the change is forwarded as a command file, and the helper's state
+                // row is mirrored back into UiState.StopOnGameExit.
+                string lockedRoot = Path.Combine(root, "locked");
+                Directory.CreateDirectory(lockedRoot);
+                object locked = engineOf(asm);
+                try
+                {
+                    rootField.SetValue(locked, lockedRoot);
+                    lockedOut.SetValue(locked, true);
+                    setStop.Invoke(locked, new object[] { false });
+                    string lockedShared = Path.Combine(lockedRoot, "stop_on_game_exit.txt");
+                    if ((bool)stopFlag.GetValue(locked)
+                        || File.ReadAllText(Path.Combine(lockedRoot, pickName)).Trim() != "0"
+                        || File.Exists(lockedShared))
+                    {
+                        Fail("stop on exit: locked-out SetStopOnGameExit must persist the pick and leave the shared file to the helper");
+                        return;
+                    }
+                    string[] cmdFiles = Directory.GetFiles(lockedRoot, "ncm_cmd_hd2qd_*.txt");
+                    bool forwardedOff = cmdFiles.Any(f => File.ReadAllText(f).Trim() == "stop_on_game_exit 0");
+                    if (!forwardedOff)
+                    {
+                        Fail("stop on exit: locked-out SetStopOnGameExit(false) must forward \"stop_on_game_exit 0\"");
+                        return;
+                    }
+                    setStop.Invoke(locked, new object[] { true });
+                    cmdFiles = Directory.GetFiles(lockedRoot, "ncm_cmd_hd2qd_*.txt");
+                    if (!cmdFiles.Any(f => File.ReadAllText(f).Trim() == "stop_on_game_exit 1"))
+                    {
+                        Fail("stop on exit: locked-out SetStopOnGameExit(true) must forward \"stop_on_game_exit 1\"");
+                        return;
+                    }
+                    string mirrorPath = Path.Combine(lockedRoot, "ncm_state.txt");
+                    foreach (var pair in new[]
+                    {
+                        new { Text = "state=playing\nstop_on_game_exit=0\n", Expected = false },
+                        new { Text = "state=playing\nstop_on_game_exit=1\n", Expected = true },
+                        new { Text = "state=playing\n", Expected = true }
+                    })
+                    {
+                        File.WriteAllText(mirrorPath, pair.Text, Encoding.ASCII);
+                        object mirrored = snapshot.Invoke(locked, null);
+                        bool seen = (bool)stateStopFlag.GetValue(mirrored);
+                        if (seen != pair.Expected)
+                        {
+                            Fail("stop on exit: MirrorHelper must map helper stop_on_game_exit to UiState.StopOnGameExit ("
+                                + pair.Text.Replace("\n", "\\n") + " -> " + seen + ", expected " + pair.Expected + ")");
+                            return;
+                        }
+                    }
+                }
+                finally
+                {
+                    lockedOut.SetValue(locked, true);
+                    try { ((IDisposable)locked).Dispose(); } catch { }
+                }
+
+                // A fresh helper state in the overridden RustModRoot (HD2Music) owns the
+                // command contract, not the legacy root or the plugin Root.
+                string freshHelperState = "time="
+                    + ((long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds)
+                        .ToString(CultureInfo.InvariantCulture)
+                    + "\nstate=playing\nstop_on_game_exit=0\n";
+                File.WriteAllText(Path.Combine(rustModRoot, "ncm_state.txt"), freshHelperState, Encoding.ASCII);
+                int rootCommandsBefore = Directory.GetFiles(lockedRoot, "ncm_cmd_hd2qd_*.txt").Length;
+                object freshHelper = engineOf(asm);
+                try
+                {
+                    rootField.SetValue(freshHelper, lockedRoot);
+                    lockedOut.SetValue(freshHelper, true);
+                    setStop.Invoke(freshHelper, new object[] { true });
+                    string[] forwarded = Directory.GetFiles(rustModRoot, "ncm_cmd_hd2qd_*.txt");
+                    if (!forwarded.Any(f => File.ReadAllText(f).Trim() == "stop_on_game_exit 1"))
+                    {
+                        Fail("stop on exit: a locked-out command must land in the overridden RustModRoot that owns the fresh ncm_state.txt");
+                        return;
+                    }
+                    if (Directory.GetFiles(lockedRoot, "ncm_cmd_hd2qd_*.txt").Length != rootCommandsBefore)
+                    {
+                        Fail("stop on exit: the fresh helper root must take the command instead of the plugin Root");
+                        return;
+                    }
+                }
+                finally
+                {
+                    lockedOut.SetValue(freshHelper, true);
+                    try { ((IDisposable)freshHelper).Dispose(); } catch { }
+                    try { File.Delete(Path.Combine(rustModRoot, "ncm_state.txt")); } catch { }
+                }
+                Pass("1.5.4 stop-on-game-exit: row, F7 command, persistence, SMTC row and process-exit stop are wired");
             }
             finally
             {
-                try { ((IDisposable)engine).Dispose(); } catch { }
+                if (engine != null)
+                {
+                    lockedOut.SetValue(engine, true);
+                    playerField.SetValue(engine, null);
+                    try { ((IDisposable)engine).Dispose(); } catch { }
+                }
+                if (second != null)
+                {
+                    lockedOut.SetValue(second, true);
+                    playerField.SetValue(second, null);
+                    try { ((IDisposable)second).Dispose(); } catch { }
+                }
+                rustDataOverride.SetValue(null, savedRustData);
+                rustModOverride.SetValue(null, savedRustMod);
+                statsRoot.SetValue(null, savedStatsRoot);
                 try { Directory.Delete(root, true); } catch { }
             }
         }
@@ -7226,6 +7610,19 @@ namespace Hd2Qd.HD2Music.Verify
         /// the selected key. A bare count (applies >= starts) still passes when one start loses its
         /// apply, so check each call site actually has an ApplyAudioDevice() just before it.
         /// Used for both Player.Start (new track) and Player.Seek (decoder restart mid-track).</summary>
+        /// <summary>Lines the play gate inserts between ApplyAudioDevice() and the decoder call
+        /// (lock, epoch check, early return) do not count toward the proximity window.</summary>
+        static bool IsPlayGateLine(string line)
+        {
+            string text = line.Trim();
+            if (text.Length == 0 || text == "{" || text == "}" || text.StartsWith("//", StringComparison.Ordinal))
+            {
+                return true;
+            }
+            return text.Contains("lock (_playGate)") || text.Contains("PlayEpochCurrent(")
+                || text == "bool started;" || text == "return;";
+        }
+
         static bool ApplyBeforeEach(string source, string call, int window, out string problem)
         {
             problem = "";
@@ -7239,8 +7636,14 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 found++;
                 bool applied = false;
-                for (int j = Math.Max(0, i - window); j < i; j++)
+                int looked = 0;
+                for (int j = i - 1; j >= 0 && looked < window; j--)
                 {
+                    if (IsPlayGateLine(lines[j]))
+                    {
+                        continue;
+                    }
+                    looked++;
                     if (lines[j].Contains("ApplyAudioDevice();"))
                     {
                         applied = true;
@@ -8444,9 +8847,12 @@ namespace Hd2Qd.HD2Music.Verify
                 }
 
                 command.Invoke(engine, new object[] { "mania ready", 0.0 });
-                if ((string)value("Phase") != "playing" || (int)value("Position") != -3000)
+                int epochAfterReady = (int)engineType.GetField("_playEpoch", f).GetValue(engine);
+                if ((string)value("Phase") != "playing" || (int)value("Position") != -3000
+                    || epochAfterReady != 1
+                    || (int)engineType.GetField("_streamEpoch", f).GetValue(engine) != epochAfterReady)
                 {
-                    Fail("Task 1: mania ready must switch to playing at position -3000");
+                    Fail("Task 1: mania ready must switch to playing at position -3000 under a fresh play intent and publish _streamEpoch");
                     return;
                 }
                 object player = Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true),
@@ -8511,9 +8917,10 @@ namespace Hd2Qd.HD2Music.Verify
             if (end == null || snapshot == null || publish == null || sessionType == null || trackType == null
                 || sessionType.GetField("QueueMedia") == null || sessionType.GetField("QueueToken") == null
                 || sessionType.GetField("QueuePosition") == null || sessionType.GetField("QueueState") == null
-                || sessionType.GetField("PlayerOwned") == null)
+                || sessionType.GetField("PlayerOwned") == null
+                || engineType.GetField("_playEpoch", nf) == null || engineType.GetField("_streamEpoch", nf) == null)
             {
-                Fail("mania lifecycle: EndManiaRun or saved-queue session seams are missing");
+                Fail("mania lifecycle: EndManiaRun, saved-queue or play-epoch session seams are missing");
                 return;
             }
             object engine = engineOf(asm);
@@ -8567,8 +8974,16 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
 
+                int epochBeforeEnd = (int)engineType.GetField("_playEpoch", nf).GetValue(engine);
                 end.Invoke(engine, new object[] { true });
 
+                int epochAfterEnd = (int)engineType.GetField("_playEpoch", nf).GetValue(engine);
+                if (epochAfterEnd != epochBeforeEnd + 1
+                    || (int)engineType.GetField("_streamEpoch", nf).GetValue(engine) != epochAfterEnd)
+                {
+                    Fail("mania lifecycle: EndManiaRun restore must open a fresh play intent and publish it as _streamEpoch");
+                    return;
+                }
                 if (!string.IsNullOrEmpty((string)sessionType.GetField("Phase").GetValue(session)))
                 {
                     Fail("mania lifecycle: EndManiaRun did not clear the chart phase");
@@ -9360,17 +9775,35 @@ namespace Hd2Qd.HD2Music.Verify
 
             // (4) The helper mirror collapses repeated keys in HelperState(); read the lines.
             engineType.GetField("_lockedOut", f).SetValue(engine, true);
-            File.WriteAllText(Path.Combine(root, "ncm_state.txt"), "state=playing\n"
-                + "mania_result=11\tOne\tA\tMap\nmania_result=22\tTwo\tB\tMap\nmania_result=33\tThree\tC\tMap\n");
-            object state = snapshot.Invoke(engine, null);
-            var rows = (System.Collections.IList)state.GetType().GetField("ManiaOnlineRows").GetValue(state);
-            if (rows == null || rows.Count != 3)
+            FieldInfo rustDataOverride = engineType.GetField("RustDataRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            string savedRustData = rustDataOverride?.GetValue(null) as string;
+            string savedRustMod = rustModOverride?.GetValue(null) as string;
+            string mirrorData = Path.Combine(root, "rust-data");
+            string mirrorMod = Path.Combine(root, "rust-mod");
+            Directory.CreateDirectory(mirrorData);
+            Directory.CreateDirectory(mirrorMod);
+            try
             {
-                Fail("Task 1 fix: helper-locked mirror kept " + (rows == null ? "null" : rows.Count.ToString())
-                    + " mania_result rows, expected 3");
+                rustDataOverride?.SetValue(null, mirrorData);
+                rustModOverride?.SetValue(null, mirrorMod);
+                File.WriteAllText(Path.Combine(root, "ncm_state.txt"), "state=playing\n"
+                    + "mania_result=11\tOne\tA\tMap\nmania_result=22\tTwo\tB\tMap\nmania_result=33\tThree\tC\tMap\n");
+                object state = snapshot.Invoke(engine, null);
+                var rows = (System.Collections.IList)state.GetType().GetField("ManiaOnlineRows").GetValue(state);
+                if (rows == null || rows.Count != 3)
+                {
+                    Fail("Task 1 fix: helper-locked mirror kept " + (rows == null ? "null" : rows.Count.ToString())
+                        + " mania_result rows, expected 3");
+                }
             }
-            engineType.GetField("_lockedOut", f).SetValue(engine, lockedBefore);
-            try { Directory.Delete(root, true); } catch { }
+            finally
+            {
+                rustDataOverride?.SetValue(null, savedRustData);
+                rustModOverride?.SetValue(null, savedRustMod);
+                engineType.GetField("_lockedOut", f).SetValue(engine, lockedBefore);
+                try { Directory.Delete(root, true); } catch { }
+            }
 
             // (2) A raw bilingual key per mode state and a raw tooltip key survive I18n.Apply.
             foreach (string key in new[] { "演奏模式 · 手动", "演奏模式 · 自动" })
@@ -9670,10 +10103,11 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo uiOpenField = engineType.GetField("_uiOpen", nf);
             FieldInfo workerField = engineType.GetField("_queue", nf);
             FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            PropertyInfo stopOnExitField = engineType.GetProperty("StopOnGameExit");
             if (command == null || i18nText == null || sessionField == null || phaseField == null
                 || indexField == null || seekSerialField == null || noticeField == null || stateField == null
                 || queueField == null || listField == null || uiOpenField == null || workerField == null
-                || playerField == null || playerType == null || trackType == null)
+                || playerField == null || playerType == null || trackType == null || stopOnExitField == null)
             {
                 Fail("Task 6: mania transport gate seams are missing");
                 return;
@@ -9717,7 +10151,7 @@ namespace Hd2Qd.HD2Music.Verify
                 PropertyInfo count = worker.GetType().GetProperty("Count");
                 Func<int> posted = () => (int)count.GetValue(worker);
 
-                foreach (string cmd in new[] { "next", "toggle", "seek list6 1 7 30" })
+                foreach (string cmd in new[] { "next", "toggle", "prev", "seek list6 1 7 30", "playlist list6", "track_play list6 1" })
                 {
                     // Each command starts from the same live-chart queue slot so one blocked
                     // command cannot hide another's mutation.
@@ -9852,6 +10286,39 @@ namespace Hd2Qd.HD2Music.Verify
                     if (posted() != beforePosts)
                         Fail("Task 6: " + cmd + " queued transport actions during a chart");
                 }
+
+                // 1.5.4: the mod sends stop_on_game_exit from F7 toggles and stop from its
+                // on_disable on game exit. Both must pass the chart gate, otherwise F7 cannot
+                // flip the switch and the keep deadline can restore the chart's queue song.
+                string pickPath = Path.Combine(root, "ncm_stop_on_game_exit_pick.txt");
+                noticeField.SetValue(engine, "");
+                command.Invoke(engine, new object[] { "stop_on_game_exit 0", 0.0 });
+                if (string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal)
+                    || (bool)stopOnExitField.GetValue(engine)
+                    || !File.Exists(pickPath)
+                    || !string.Equals(File.ReadAllText(pickPath).Trim(), "0", StringComparison.Ordinal))
+                    Fail("Task 6: stop_on_game_exit 0 must pass the chart gate and persist the listener choice");
+                noticeField.SetValue(engine, "");
+                command.Invoke(engine, new object[] { "stop_on_game_exit 1", 0.0 });
+                if (string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal)
+                    || !(bool)stopOnExitField.GetValue(engine)
+                    || !string.Equals(File.ReadAllText(pickPath).Trim(), "1", StringComparison.Ordinal))
+                    Fail("Task 6: stop_on_game_exit 1 must pass the chart gate and persist the listener choice");
+
+                stateField.SetValue(engine, "playing");
+                noticeField.SetValue(engine, "");
+                int stopPosts = posted();
+                command.Invoke(engine, new object[] { "stop", 0.0 });
+                if (string.Equals((string)noticeField.GetValue(engine), expected, StringComparison.Ordinal))
+                    Fail("Task 6: stop must pass the chart gate and reach HandleGameExit");
+                if (!string.IsNullOrEmpty((string)phaseField.GetValue(session)))
+                    Fail("Task 6: stop during a chart must tear the run down through HandleGameExit before stopping playback");
+                if (!string.Equals((string)stateField.GetValue(engine), "idle", StringComparison.Ordinal))
+                    Fail("Task 6: stop during a chart must reach HandleGameExit and stop queue playback");
+                if (posted() != stopPosts)
+                    Fail("Task 6: stop queued transport actions during a chart");
+                // Re-arm the chart phase so the mania leave check below still exercises an owned run.
+                phaseField.SetValue(session, "playing");
 
                 // Chart lifecycle still works: leave ends the run and clears the gate's phase.
                 command.Invoke(engine, new object[] { "mania leave", 0.0 });
@@ -13191,26 +13658,36 @@ namespace Hd2Qd.HD2Music.Verify
             Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
             Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
             MethodInfo text = i18n.GetMethod("Text", BindingFlags.Public | BindingFlags.Static);
-            object engine = engineOf(asm);
             string root = Path.Combine(Path.GetTempPath(), "hd2qd-locked-quality-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
-            engineType.GetField("Root").SetValue(engine, root);
-            string stateFile = Path.Combine(root, "ncm_state.txt");
-            engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, true);
-            File.WriteAllText(stateFile, "state=playing\nquality=standard\n");
-            object view = Activator.CreateInstance(playerType, engine);
-            var button = (System.Windows.Controls.Button)playerType
-                .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
-            Action pump = delegate
-            {
-                var frame = new System.Windows.Threading.DispatcherFrame();
-                using (var timer = new Timer(delegate { frame.Continue = false; }, null, 1100, Timeout.Infinite))
-                {
-                    System.Windows.Threading.Dispatcher.PushFrame(frame);
-                }
-            };
+            string rustData = Path.Combine(root, "rust-data");
+            string rustMod = Path.Combine(root, "rust-mod");
+            Directory.CreateDirectory(rustData);
+            Directory.CreateDirectory(rustMod);
+            FieldInfo rustDataOverride = engineType.GetField("RustDataRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            string savedData = rustDataOverride?.GetValue(null) as string;
+            string savedMod = rustModOverride?.GetValue(null) as string;
             try
             {
+                rustDataOverride?.SetValue(null, rustData);
+                rustModOverride?.SetValue(null, rustMod);
+                object engine = engineOf(asm);
+                engineType.GetField("Root").SetValue(engine, root);
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                engineType.GetField("_lockedOut", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(engine, true);
+                File.WriteAllText(stateFile, "state=playing\nquality=standard\n");
+                object view = Activator.CreateInstance(playerType, engine);
+                var button = (System.Windows.Controls.Button)playerType
+                    .GetField("_qualityButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                Action pump = delegate
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    using (var timer = new Timer(delegate { frame.Continue = false; }, null, 1100, Timeout.Infinite))
+                    {
+                        System.Windows.Threading.Dispatcher.PushFrame(frame);
+                    }
+                };
                 pump();
                 string initial = button.Content as string;
                 File.WriteAllText(stateFile, "state=playing\nquality=hires\n");
@@ -13227,6 +13704,8 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                rustDataOverride?.SetValue(null, savedData);
+                rustModOverride?.SetValue(null, savedMod);
                 try { Directory.Delete(root, true); } catch { }
             }
         }
@@ -16239,6 +16718,7 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 // PlayerView: dock tooltips, library page, settings sheet
                 "静音", "取消静音 (", "音质 · 点击切换", "音质 · ", "播放顺序 · ", "列表循环",
+                "退出游戏时停止播放", "退出播放",
                 "← 返回歌单", "搜索歌名或歌手", "全部播放", "（0）", "（", "）", "：",
                 "放大歌词", "缩小歌词", "试听", "系统解码器 Media Foundation",
                 " 首   ·   单击结果开始播放，⇢ 插到当前歌曲之后",
@@ -17286,7 +17766,7 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo quality = engineType?.GetField("_playbackQuality", BindingFlags.Instance | BindingFlags.NonPublic);
             FieldInfo error = engineType?.GetField("_playbackError", BindingFlags.Instance | BindingFlags.NonPublic);
             MethodInfo next = engineType?.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
-                .FirstOrDefault(m => m.Name == "NextPosition" && m.GetParameters().Length == 2);
+                .FirstOrDefault(m => m.Name == "NextPosition" && m.GetParameters().Length == 3);
             if (unavailable == null || quality == null || error == null || next == null || trackType == null)
             {
                 Fail("Engine is missing the unavailable set, playback quality/error or skip-aware NextPosition");
@@ -17303,8 +17783,8 @@ namespace Hd2Qd.HD2Music.Verify
             engineType.GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(sample, 0);
             engineType.GetField("_order", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(sample, "order");
             ((HashSet<string>)unavailable.GetValue(sample)).Add("2");
-            int skipped = (int)next.Invoke(sample, new object[] { false, true });
-            int normal = (int)next.Invoke(sample, new object[] { false, false });
+            int skipped = (int)next.Invoke(sample, new object[] { false, true, int.MinValue });
+            int normal = (int)next.Invoke(sample, new object[] { false, false, int.MinValue });
             if (skipped != 2 || normal != 1)
             {
                 Fail("NextPosition skip=" + skipped + " normal=" + normal + ", expected 2 and 1");
@@ -19419,9 +19899,19 @@ namespace Hd2Qd.HD2Music.Verify
             string mirrorRoot = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-" + Guid.NewGuid().ToString("N"));
             object mirrorEngine = engineOf(asm);
             engineType.GetField("Root").SetValue(mirrorEngine, mirrorRoot);
+            FieldInfo mirrorDataOverride = engineType.GetField("RustDataRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo mirrorModOverride = engineType.GetField("RustModRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            string savedMirrorData = mirrorDataOverride.GetValue(null) as string;
+            string savedMirrorMod = mirrorModOverride.GetValue(null) as string;
+            string mirrorData = Path.Combine(mirrorRoot, "rust-data");
+            string mirrorMod = Path.Combine(mirrorRoot, "rust-mod");
             try
             {
                 Directory.CreateDirectory(mirrorRoot);
+                Directory.CreateDirectory(mirrorData);
+                Directory.CreateDirectory(mirrorMod);
+                mirrorDataOverride.SetValue(null, mirrorData);
+                mirrorModOverride.SetValue(null, mirrorMod);
                 File.WriteAllText(Path.Combine(mirrorRoot, "ncm_state.txt"),
                     "time=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + "\nroom_role=host\nroom_notice=镜像\nroom_member=host\t1\t\n");
                 engineType.GetField("_lockedOut", priv).SetValue(mirrorEngine, true);
@@ -19439,6 +19929,8 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                mirrorDataOverride.SetValue(null, savedMirrorData);
+                mirrorModOverride.SetValue(null, savedMirrorMod);
                 try { Directory.Delete(mirrorRoot, true); } catch { }
             }
         }
@@ -20773,6 +21265,14 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("import exe scan: entry streams must be disposed, each exe read at most once, and pass-1 manifests kept for pass 2");
                 return;
             }
+            int cancelBeforeLoop = code.IndexOf("ThrowIfImportCancelled(token);", StringComparison.Ordinal);
+            int firstExeLoop = code.IndexOf("for (int i = 0; i < exeEntries.Count; i++)", StringComparison.Ordinal);
+            if (cancelBeforeLoop < 0 || firstExeLoop < 0 || cancelBeforeLoop > firstExeLoop
+                || Regex.Matches(code, "ThrowIfImportCancelled\\(token\\);").Count < 4)
+            {
+                Fail("import exe scan: cancellation must be checked before the exe loops and on each candidate");
+                return;
+            }
             int digest = code.IndexOf("IndexAscii(bytes, \"unlock_digest\")", StringComparison.Ordinal);
             int fallback = code.IndexOf("if (manifest == null)", StringComparison.Ordinal);
             if (digest < 0 || fallback < 0 || digest > fallback)
@@ -21005,14 +21505,14 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.8.3"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.3</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.3"))
+            if (version == null || version.ToString(3) != "2.8.4"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.4</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.4"))
             {
-                Fail("upstream gap final gate: release version is not 2.8.3 in the assembly, project file and status bar");
+                Fail("upstream gap final gate: release version is not 2.8.4 in the assembly, project file and status bar");
                 return;
             }
-            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.3 are in place");
+            Pass("upstream gap final gate: diagnostics, scope guards, bilingual notes and version 2.8.4 are in place");
         }
 
         /// <summary>Final gate for the mania 1.5.0 coupling-fix branch. Pins the six production
@@ -21042,11 +21542,11 @@ namespace Hd2Qd.HD2Music.Verify
 
             // The release bump is part of the gate: assembly, project file and status bar must agree.
             Version version = asm.GetName().Version;
-            if (version == null || version.ToString(3) != "2.8.3"
-                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.3</Version>")
-                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.3"))
+            if (version == null || version.ToString(3) != "2.8.4"
+                || !File.ReadAllText(SourceOf("src", "HD2QD.HD2Music.csproj")).Contains("<Version>2.8.4</Version>")
+                || !File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("HD2 MOD QUICK DEPLOY · API 2 · v2.8.4"))
             {
-                Fail("mania coupling final gate: release version is not 2.8.3 in the assembly, project file and status bar");
+                Fail("mania coupling final gate: release version is not 2.8.4 in the assembly, project file and status bar");
                 return;
             }
 
@@ -21100,7 +21600,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
 
-            Pass("mania coupling final gate: six seams, version 2.8.3 and research verdicts are in place");
+            Pass("mania coupling final gate: six seams, version 2.8.4 and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
@@ -21553,6 +22053,16 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("the 1.5.3 channel key must produce a distinct 65-byte HD2R2 receipt");
                 return;
             }
+            object key154 = type.GetField("Extended154ChannelKeyHex", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+            byte[] receipt154 = (byte[])sealExtended.Invoke(null, new object[] { unlock, request, nonce, key154 });
+            const string expected154 = "48443252320102030405060708090a0b0c17b3c8a6f4a428c1b8aad81ba435b4dc566c5a1c1c0d8ea795624be539181680de518a3766bd6a4c8ff33568ac7f3514";
+            if (key154 == null || receipt154.Length != 65
+                || !Same(Encoding.ASCII.GetString(receipt154, 0, 5), "HD2R2")
+                || !Same(BitConverter.ToString(receipt154).Replace("-", "").ToLowerInvariant(), expected154))
+            {
+                Fail("the 1.5.4 channel key must produce the verified 65-byte HD2R2 receipt vector");
+                return;
+            }
             byte[] a = (byte[])random.Invoke(null, null);
             byte[] b = (byte[])random.Invoke(null, null);
             if (a == null || b == null || a.Length != 12 || b.Length != 12 || Same(BitConverter.ToString(a), BitConverter.ToString(b)))
@@ -21560,7 +22070,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Rust2 receipt nonce must be 12 fresh random bytes");
                 return;
             }
-            Pass("Rust2 receipt matches the fixed HD2R2 vector and uses a fresh 12-byte nonce");
+            Pass("Rust2 receipt matches the fixed HD2R2 vectors and uses a fresh 12-byte nonce");
         }
 
         /// <summary>1.5.3 keeps every older Known row intact and seals the unlock with its own
@@ -21599,9 +22109,11 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             string row153 = rowOf(v153Session);
-            if (!row153.Contains("Extended = true") || !row153.Contains("Size = 354386L"))
+            if (!row153.Contains("Extended = true") || !row153.Contains("Size = 354386L")
+                || !row153.Contains("ChannelKeyHex = Rust2Receipt.ExtendedChannelKeyHex")
+                || !row153.Contains("UnlockDigest = \"" + v153UnlockDigest + "\""))
             {
-                Fail("the 1.5.3 row must set Extended = true and pin size 354386");
+                Fail("the 1.5.3 row must set Extended = true, pin size 354386, its unlock_digest and carry its channel key");
                 return;
             }
             if (!Regex.IsMatch(v153StreamDigest, "^[0-9a-f]{64}$")
@@ -21622,7 +22134,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             string row150 = rowOf(v150Session);
             if (!row150.Contains("Size = 348069L") || row150.Contains("Extended = true")
-                || row150.Contains("Unlock = new byte[]"))
+                || row150.Contains("ChannelKeyHex") || row150.Contains("Unlock = new byte[]"))
             {
                 Fail("the 1.5.0 row must keep its 348069 pin, stay unextended and rely on the imported store");
                 return;
@@ -21635,10 +22147,10 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
             }
-            if (!hub.Contains("DeliverRust2(string request, byte[] unlock, bool extended)")
+            if (!hub.Contains("DeliverRust2(string request, byte[] unlock, string channelKeyHex)")
                 || !receipt.Contains("Seal(byte[] unlock, byte[] request, byte[] nonce, string channelKeyHex)"))
             {
-                Fail("1.5.3 handshake must route the row's extended flag into a channel-key Seal overload");
+                Fail("1.5.x handshake must route the row's channel key into a channel-key Seal overload");
                 return;
             }
 
@@ -21737,6 +22249,1620 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(temp, true); } catch { }
             }
             Pass("1.5.3 handshake row pins its exact built-in unlock, both channel keys and delivery without an import");
+        }
+
+        /// <summary>1.5.4 ships a new body, session and receipt channel key while keeping the
+        /// extended shell mode. Pin the exact helper manifest constants, recover the unlock through
+        /// sha256(unlock_digest), and drive the real Tick()/FindMedia()/DeliverRust2 path so a
+        /// swapped session/key or an older receipt cannot silently break the game-side loader.</summary>
+        static void Check154Handshake(Assembly asm)
+        {
+            const string session = "17ffad3ac90cc79762e20042";
+            const string streamDigest = "08aeaea961f68cc690734cf1984645b2125e2dd8f9c9a3b9a629c567ca8e0407";
+            const string unlockDigest = "94f72c6b8c846b6557884e6be93a555353bee408f86f066281d41a6f69ce466f";
+            const string unlockHex = "94552cd69c9a84469c966a47cc73554360e58326256e3ca871ca40fba9918e06";
+            const string key154 = "1bc005f83a868e1a1e325a88b7de087b69db4fb121d6d7b510834ae83907407e";
+            const string key153 = "43573ae5afa5a0b8e0793050663ed8c59e2b87733b678fc9703f62111abecaa9";
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Array rows = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array;
+            object row = null;
+            if (rows != null)
+            {
+                foreach (object candidate in rows)
+                {
+                    if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), session))
+                    {
+                        row = candidate;
+                        break;
+                    }
+                }
+            }
+            if (row == null)
+            {
+                Fail("DataHub does not pin the 1.5.4 handshake payload");
+                return;
+            }
+            Type payload = row.GetType();
+            string version = (string)payload.GetField("Version").GetValue(row);
+            long size = (long)payload.GetField("Size").GetValue(row);
+            string digest = (string)payload.GetField("Digest").GetValue(row);
+            string unlockDigestRow = (string)payload.GetField("UnlockDigest").GetValue(row);
+            byte[] unlock = payload.GetField("Unlock").GetValue(row) as byte[];
+            FieldInfo channelField = payload.GetField("ChannelKeyHex");
+            string channelKey = channelField == null ? null : channelField.GetValue(row) as string;
+            Func<byte[], string> hexOf = bytes => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+            Func<byte[], string> shaOf = bytes => hexOf(
+                System.Security.Cryptography.SHA256.Create().ComputeHash(bytes));
+            if (version != "1.5.4" || size != 380382L
+                || !Same(digest, streamDigest)
+                || !Same(unlockDigestRow, unlockDigest)
+                || !(bool)payload.GetField("Rust2").GetValue(row)
+                || !(bool)payload.GetField("Extended").GetValue(row)
+                || unlock == null || unlock.Length != 32
+                || !Same(hexOf(unlock), unlockHex)
+                || !Same(shaOf(unlock), unlockDigest)
+                || !Same(channelKey, key154))
+            {
+                Fail("DataHub's 1.5.4 row must pin its exact session, size, digest, unlock, unlock_digest and channel key");
+                return;
+            }
+            string receiptSource = File.ReadAllText(SourceOf("src", "Rust2Receipt.cs"));
+            if (!receiptSource.Contains(key154) || !receiptSource.Contains(key153))
+            {
+                Fail("Rust2Receipt.cs must keep both 1.5.3 and 1.5.4 channel-key literals");
+                return;
+            }
+
+            // Imported 1.5.4 release rows need the same extended flag and receipt channel key.
+            MethodInfo create = hubType.GetMethod("CreateRustRow", BindingFlags.NonPublic | BindingFlags.Static);
+            Type manifestType = asm.GetType("Hd2Qd.HD2Music.RustManifest", true);
+            MethodInfo fromStored = hubType.GetMethod("FromStored", BindingFlags.NonPublic | BindingFlags.Static);
+            if (create == null || manifestType == null || fromStored == null)
+            {
+                Fail("1.5.4 handshake: CreateRustRow, RustManifest or FromStored is missing");
+                return;
+            }
+            object manifest = Activator.CreateInstance(manifestType, true);
+            manifestType.GetField("Session").SetValue(manifest, session);
+            manifestType.GetField("Size").SetValue(manifest, 380382L);
+            manifestType.GetField("Digest").SetValue(manifest, streamDigest);
+            manifestType.GetField("UnlockDigest").SetValue(manifest, unlockDigest);
+            manifestType.GetField("Unlock").SetValue(manifest, unlock);
+            object imported = create.Invoke(null, new object[] { manifest, "1.5.4" });
+            if (imported == null
+                || !(bool)payload.GetField("Extended").GetValue(imported)
+                || !Same((string)payload.GetField("ChannelKeyHex")?.GetValue(imported), key154))
+            {
+                Fail("an imported 1.5.4 release row must keep Extended = true and its channel key");
+                return;
+            }
+            Type storedType = hubType.GetNestedType("StoredRow", BindingFlags.NonPublic);
+            PropertyInfo storedKey = storedType?.GetProperty("ChannelKeyHex");
+            if (storedType == null || storedKey == null)
+            {
+                Fail("DataHub.StoredRow is missing the ChannelKeyHex persistence field");
+                return;
+            }
+            object stored = Activator.CreateInstance(storedType, true);
+            storedType.GetProperty("Session").SetValue(stored, session);
+            storedType.GetProperty("Version").SetValue(stored, "1.5.4");
+            storedType.GetProperty("Size").SetValue(stored, 380382L);
+            storedType.GetProperty("Digest").SetValue(stored, streamDigest);
+            storedType.GetProperty("Unlock").SetValue(stored, unlockHex);
+            storedType.GetProperty("UnlockDigest").SetValue(stored, unlockDigest);
+            storedType.GetProperty("Rust2").SetValue(stored, true);
+            storedType.GetProperty("Extended").SetValue(stored, true);
+            storedKey.SetValue(stored, key154);
+            object restored = fromStored.Invoke(null, new object[] { stored });
+            if (restored == null || !Same((string)payload.GetField("ChannelKeyHex")?.GetValue(restored), key154))
+            {
+                Fail("a persisted 1.5.4 row must restore its receipt channel key");
+                return;
+            }
+
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo seal = asm.GetType("Hd2Qd.HD2Music.Rust2Receipt", true)
+                .GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                    new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]), typeof(string) }, null);
+            if (ctor == null || tick == null || seal == null)
+            {
+                Fail("1.5.4 handshake: DataHub constructor/Tick or Rust2Receipt.Seal is missing");
+                return;
+            }
+            FieldInfo digestField = payload.GetField("Digest");
+            string savedDigest = (string)digestField.GetValue(row);
+            FieldInfo importedField = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            object savedImported = importedField?.GetValue(null);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-verify-154-" + Guid.NewGuid().ToString("N"));
+            string legacy = Path.Combine(temp, "legacy");
+            string rust = Path.Combine(temp, "rust");
+            string mod = Path.Combine(temp, "mod");
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rust);
+            Directory.CreateDirectory(mod);
+            try
+            {
+                if (importedField != null)
+                {
+                    importedField.SetValue(null, Activator.CreateInstance(typeof(List<>).MakeGenericType(payload)));
+                }
+                byte[] stream = new byte[380382];
+                for (int i = 0; i < stream.Length; i++)
+                {
+                    stream[i] = (byte)(i * 41 + 13);
+                }
+                digestField.SetValue(row, shaOf(stream));
+                File.WriteAllBytes(Path.Combine(legacy, "hd2_music_stream.bin"), stream);
+                string request = session + ":1765600000:0x55aa\n";
+                File.WriteAllText(Path.Combine(rust, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object hub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                hubType.GetField("_nextScan", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .SetValue(hub, DateTime.MinValue);
+                tick.Invoke(hub, null);
+                string note = (string)hubType.GetProperty("Note").GetValue(hub);
+                string visible = (string)hubType.GetProperty("ModVersion").GetValue(hub);
+                string data = Path.Combine(rust, "hd2_music_data.dat");
+                string ready = Path.Combine(rust, "hd2_music_ready.dat");
+                if (note == "未知版本，需要导入发布 ZIP" || visible != "1.5.4"
+                    || !(bool)hubType.GetProperty("Handshaked").GetValue(hub)
+                    || !File.Exists(ready) || !File.Exists(data))
+                {
+                    Fail("1.5.4 handshake must deliver without an import: note=" + note + " version=" + visible);
+                    return;
+                }
+                byte[] delivered = File.ReadAllBytes(data);
+                bool zeroed = true;
+                for (int i = 8; i < 40; i++)
+                {
+                    zeroed &= delivered[i] == 0;
+                }
+                bool sameOutside = delivered.Length == stream.Length;
+                if (sameOutside)
+                {
+                    for (int i = 0; i < stream.Length; i++)
+                    {
+                        if (i >= 8 && i < 40) continue;
+                        if (delivered[i] != stream[i]) { sameOutside = false; break; }
+                    }
+                }
+                byte[] receipt = File.ReadAllBytes(ready);
+                byte[] nonce = new byte[12];
+                if (receipt.Length >= 65)
+                {
+                    Buffer.BlockCopy(receipt, 5, nonce, 0, 12);
+                }
+                byte[] expected = (byte[])seal.Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce, key154 });
+                byte[] wrong = (byte[])seal.Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce, key153 });
+                if (!zeroed || !sameOutside || receipt.Length != 65
+                    || !Same(Encoding.ASCII.GetString(receipt, 0, 5), "HD2R2")
+                    || !Same(BitConverter.ToString(receipt), BitConverter.ToString(expected))
+                    || Same(BitConverter.ToString(receipt), BitConverter.ToString(wrong)))
+                {
+                    Fail("1.5.4 data.dat must zero the unlock slot and ready.dat must be sealed with the 1.5.4 channel key");
+                    return;
+                }
+            }
+            finally
+            {
+                digestField.SetValue(row, savedDigest);
+                if (importedField != null) importedField.SetValue(null, savedImported);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            Pass("1.5.4 handshake row, import persistence, built-in unlock and channel-key receipt are pinned");
+        }
+
+        /// <summary>A persisted unlock row for a pinned 1.5.3/1.5.4 session must not replace the
+        /// Known unlock when its unlock_digest differs, even if sha256(Unlock) matches the row's
+        /// own digest. FromStored rejects it, ApplyKnownRust2 leaves the pinned values untouched,
+        /// and the store loader drops it; 1.5.0 rows without a pinned digest still restore.</summary>
+        static void CheckPinnedDigestGuard(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            FieldInfo knownField = hubType.GetField("Known", sf);
+            FieldInfo importedField = hubType.GetField("_imported", sf);
+            FieldInfo storeOverride = hubType.GetField("StorePathOverride", sf);
+            MethodInfo fromStored = hubType.GetMethod("FromStored", sf);
+            MethodInfo applyKnown = hubType.GetMethod("ApplyKnownRust2", sf);
+            MethodInfo ensureImported = hubType.GetMethod("EnsureImported", BindingFlags.Instance | BindingFlags.NonPublic);
+            Type storedType = hubType.GetNestedType("StoredRow", BindingFlags.NonPublic);
+            Type storeType = hubType.GetNestedType("Store", BindingFlags.NonPublic);
+            if (knownField == null || importedField == null || storeOverride == null || fromStored == null
+                || applyKnown == null || ensureImported == null || storedType == null || storeType == null)
+            {
+                Fail("pinned digest: DataHub Known/_imported/StorePathOverride/FromStored/ApplyKnownRust2/EnsureImported seams are missing");
+                return;
+            }
+            Array known = knownField.GetValue(null) as Array;
+            Func<string, object> knownOf = prefix =>
+            {
+                if (known == null) return null;
+                foreach (object candidate in known)
+                {
+                    string session = (string)candidate.GetType().GetField("Session").GetValue(candidate) ?? "";
+                    if (session.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return candidate;
+                    }
+                }
+                return null;
+            };
+            object row153 = knownOf("f3e2d492cac28f23");
+            object row154 = knownOf("17ffad3ac90cc79762e20042");
+            if (row153 == null || row154 == null)
+            {
+                Fail("pinned digest: DataHub lacks the 1.5.3 or 1.5.4 Known row");
+                return;
+            }
+            Type payload = row153.GetType();
+            Func<byte[], string> shaHex = bytes => BitConverter.ToString(
+                System.Security.Cryptography.SHA256.Create().ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+            byte[] otherUnlock = new byte[32];
+            for (int i = 0; i < otherUnlock.Length; i++)
+            {
+                otherUnlock[i] = (byte)(i * 7 + 3);
+            }
+            string otherUnlockHex = BitConverter.ToString(otherUnlock).Replace("-", "").ToLowerInvariant();
+            string otherDigest = shaHex(otherUnlock);
+            string pinned153 = (string)payload.GetField("UnlockDigest").GetValue(row153) ?? "";
+            string pinned154 = (string)payload.GetField("UnlockDigest").GetValue(row154) ?? "";
+            if (string.IsNullOrEmpty(pinned153) || string.IsNullOrEmpty(pinned154)
+                || Same(otherDigest, pinned153) || Same(otherDigest, pinned154)
+                || !Same(shaHex(otherUnlock), otherDigest))
+            {
+                Fail("pinned digest: the fixture unlock must hash to its own digest and differ from both Known digests");
+                return;
+            }
+            object savedImported = importedField.GetValue(null);
+            object savedStore = storeOverride.GetValue(null);
+            string tempRoot = Path.Combine(Path.GetTempPath(), "hd2qd-pindigest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+            try
+            {
+                var cases = new[]
+                {
+                    new
+                    {
+                        Version = "1.5.3",
+                        Session = "f3e2d492cac28f23693bd91d",
+                        Known = row153,
+                        Size = (long)payload.GetField("Size").GetValue(row153),
+                        Digest = (string)payload.GetField("Digest").GetValue(row153),
+                        PinnedDigest = pinned153
+                    },
+                    new
+                    {
+                        Version = "1.5.4",
+                        Session = "17ffad3ac90cc79762e20042",
+                        Known = row154,
+                        Size = (long)payload.GetField("Size").GetValue(row154),
+                        Digest = (string)payload.GetField("Digest").GetValue(row154),
+                        PinnedDigest = pinned154
+                    }
+                };
+                object mismatchedStored = null;
+                foreach (var c in cases)
+                {
+                    object stored = Activator.CreateInstance(storedType, true);
+                    storedType.GetProperty("Session").SetValue(stored, c.Session);
+                    storedType.GetProperty("Version").SetValue(stored, c.Version);
+                    storedType.GetProperty("Size").SetValue(stored, c.Size);
+                    storedType.GetProperty("Digest").SetValue(stored, c.Digest);
+                    storedType.GetProperty("Unlock").SetValue(stored, otherUnlockHex);
+                    storedType.GetProperty("UnlockDigest").SetValue(stored, otherDigest);
+                    storedType.GetProperty("Rust2").SetValue(stored, true);
+                    storedType.GetProperty("Extended").SetValue(stored, true);
+                    if (fromStored.Invoke(null, new object[] { stored }) != null)
+                    {
+                        Fail("pinned digest: a stored " + c.Version + " row with a foreign unlock_digest must be rejected");
+                        return;
+                    }
+                    if (mismatchedStored == null) mismatchedStored = stored;
+                    byte[] savedUnlock = (byte[])payload.GetField("Unlock").GetValue(c.Known);
+                    string savedDigest = (string)payload.GetField("UnlockDigest").GetValue(c.Known);
+                    object fake = Activator.CreateInstance(payload, true);
+                    payload.GetField("Session").SetValue(fake, c.Session);
+                    payload.GetField("Version").SetValue(fake, c.Version);
+                    payload.GetField("Rust2").SetValue(fake, true);
+                    payload.GetField("Unlock").SetValue(fake, otherUnlock);
+                    payload.GetField("UnlockDigest").SetValue(fake, otherDigest);
+                    applyKnown.Invoke(null, new object[] { fake });
+                    byte[] afterUnlock = (byte[])payload.GetField("Unlock").GetValue(c.Known);
+                    string afterDigest = (string)payload.GetField("UnlockDigest").GetValue(c.Known);
+                    if (afterUnlock == null || !Same(BitConverter.ToString(afterUnlock), BitConverter.ToString(savedUnlock))
+                        || !Same(afterDigest, savedDigest))
+                    {
+                        Fail("pinned digest: ApplyKnownRust2 overwrote the pinned " + c.Version + " unlock with a foreign digest");
+                        return;
+                    }
+                }
+                // The store loader must drop the mismatched row and leave the pinned unlock intact.
+                string storeFile = Path.Combine(tempRoot, "hd2_music_unlocks.json");
+                var rowList = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(storedType));
+                rowList.Add(mismatchedStored);
+                object store = Activator.CreateInstance(storeType, true);
+                storeType.GetProperty("V").SetValue(store, 1);
+                storeType.GetProperty("Rows").SetValue(store, rowList);
+                File.WriteAllText(storeFile,
+                    new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(store), Encoding.UTF8);
+                storeOverride.SetValue(null, storeFile);
+                importedField.SetValue(null, null);
+                object hub = Activator.CreateInstance(hubType, new object[] { tempRoot, (Func<int>)(() => 0) });
+                ensureImported.Invoke(hub, null);
+                var loaded = importedField.GetValue(null) as System.Collections.IList;
+                byte[] unchanged153 = (byte[])payload.GetField("Unlock").GetValue(row153);
+                if (loaded == null || loaded.Count != 0
+                    || unchanged153 == null || !Same(shaHex(unchanged153), pinned153))
+                {
+                    Fail("pinned digest: the store loader must drop a stored row whose digest disagrees with Known");
+                    return;
+                }
+                // Positive control: a stored 1.5.4 row carrying the pinned digest still restores.
+                object goodStore = Activator.CreateInstance(storedType, true);
+                storedType.GetProperty("Session").SetValue(goodStore, cases[1].Session);
+                storedType.GetProperty("Version").SetValue(goodStore, "1.5.4");
+                storedType.GetProperty("Size").SetValue(goodStore, cases[1].Size);
+                storedType.GetProperty("Digest").SetValue(goodStore, cases[1].Digest);
+                byte[] pinnedUnlock154 = (byte[])payload.GetField("Unlock").GetValue(row154);
+                storedType.GetProperty("Unlock").SetValue(goodStore, BitConverter.ToString(pinnedUnlock154).Replace("-", "").ToLowerInvariant());
+                storedType.GetProperty("UnlockDigest").SetValue(goodStore, cases[1].PinnedDigest);
+                storedType.GetProperty("Rust2").SetValue(goodStore, true);
+                storedType.GetProperty("Extended").SetValue(goodStore, true);
+                storedType.GetProperty("ChannelKeyHex").SetValue(goodStore,
+                    (string)payload.GetField("ChannelKeyHex").GetValue(row154));
+                var goodList = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(storedType));
+                goodList.Add(goodStore);
+                object goodContainer = Activator.CreateInstance(storeType, true);
+                storeType.GetProperty("V").SetValue(goodContainer, 1);
+                storeType.GetProperty("Rows").SetValue(goodContainer, goodList);
+                File.WriteAllText(storeFile,
+                    new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(goodContainer), Encoding.UTF8);
+                importedField.SetValue(null, null);
+                object hubGood = Activator.CreateInstance(hubType, new object[] { tempRoot, (Func<int>)(() => 0) });
+                ensureImported.Invoke(hubGood, null);
+                var loadedGood = importedField.GetValue(null) as System.Collections.IList;
+                if (loadedGood == null || loadedGood.Count != 1)
+                {
+                    Fail("pinned digest: a matching 1.5.4 stored row must still load");
+                    return;
+                }
+            }
+            finally
+            {
+                importedField.SetValue(null, savedImported);
+                storeOverride.SetValue(null, savedStore);
+                try { Directory.Delete(tempRoot, true); } catch { }
+            }
+            Pass("pinned digest: foreign unlock_digest rows are rejected for 1.5.3/1.5.4 while matching rows restore");
+        }
+
+        /// <summary>The play epoch cancels work queued under an older play intent: Post captures
+        /// the epoch at enqueue time, StopPlayback bumps it, and a queued action still carries the
+        /// old epoch so PlayEpochCurrent rejects it. Nested intents inside a posted action carry
+        /// the new epoch forward.</summary>
+        static void CheckPlayEpochGuard(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string postBody = WithoutComments(MethodBody(engine, "public void Post(Action action)") ?? "");
+            string stopBody = WithoutComments(MethodBody(engine, "public void StopPlayback()") ?? "");
+            string startBody = WithoutComments(MethodBody(engine, "private void StartPlayAt(int index, double position, bool keepResumeAttempts = false)") ?? "");
+            string recoverBody = WithoutComments(MethodBody(engine, "private void Recover()") ?? "");
+            string beginBody = WithoutComments(MethodBody(engine, "private int BeginPlayIntent()") ?? "");
+            if (!postBody.Contains("int epoch = CurrentPlayEpoch();")
+                || !postBody.Contains("WithScheduledPlayEpoch(epoch, action);")
+                || !stopBody.Contains("lock (_playGate)")
+                || !stopBody.Contains("Interlocked.Increment(ref _playEpoch);")
+                || !startBody.Contains("int epoch = CurrentPlayEpoch();")
+                || !startBody.Contains("lock (_playGate)")
+                || !startBody.Contains("if (!PlayEpochCurrent(epoch))")
+                || !recoverBody.Contains("int epoch = CurrentPlayEpoch();")
+                || !recoverBody.Contains("if (!PlayEpochCurrent(epoch))")
+                || !beginBody.Contains("Interlocked.Increment(ref _playEpoch);")
+                || !beginBody.Contains("_carriedPlayEpoch = epoch;"))
+            {
+                Fail("play epoch: Post/StopPlayback/StartPlayAt/Recover/BeginPlayIntent epoch seams changed");
+                return;
+            }
+            MethodInfo stopPlayback = engineType.GetMethod("StopPlayback", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo post = engineType.GetMethod("Post", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo currentEpoch = engineType.GetMethod("CurrentPlayEpoch", nf);
+            MethodInfo epochCurrent = engineType.GetMethod("PlayEpochCurrent", nf);
+            MethodInfo beginIntent = engineType.GetMethod("BeginPlayIntent", nf);
+            MethodInfo withEpoch = engineType.GetMethod("WithScheduledPlayEpoch", nf);
+            MethodInfo startAt = engineType.GetMethod("StartPlayAt", nf);
+            FieldInfo epochField = engineType.GetField("_playEpoch", nf);
+            FieldInfo queueField = engineType.GetField("_queue", nf);
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo seekField = engineType.GetField("_seekSerial", nf);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            if (stopPlayback == null || post == null || currentEpoch == null || epochCurrent == null
+                || beginIntent == null || withEpoch == null || startAt == null || epochField == null
+                || queueField == null || stateField == null || seekField == null || lockedOut == null || playerField == null)
+            {
+                Fail("play epoch: Engine epoch reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-playepoch-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object probe = engineOf(asm);
+            try
+            {
+                engineType.GetField("Root").SetValue(probe, root);
+                var queue = (BlockingCollection<Action>)queueField.GetValue(probe);
+                int before = (int)epochField.GetValue(probe);
+                int observedEpoch = -1;
+                bool observedCurrent = true;
+                post.Invoke(probe, new object[] { (Action)(() =>
+                {
+                    observedEpoch = (int)currentEpoch.Invoke(probe, null);
+                    observedCurrent = (bool)epochCurrent.Invoke(probe, new object[] { observedEpoch });
+                }) });
+                Action stale;
+                if (!queue.TryTake(out stale) || stale == null)
+                {
+                    Fail("play epoch: Post did not enqueue a wrapped action");
+                    return;
+                }
+                stopPlayback.Invoke(probe, null);
+                int afterStop = (int)epochField.GetValue(probe);
+                if (afterStop != before + 1)
+                {
+                    Fail("play epoch: StopPlayback must increment _playEpoch by exactly 1 (before "
+                        + before + ", after " + afterStop + ")");
+                    return;
+                }
+                stale();
+                if (observedEpoch != before || observedCurrent)
+                {
+                    Fail("play epoch: a queued Post action must carry the old epoch and be rejected after Stop (epoch="
+                        + observedEpoch + ", current=" + observedCurrent + ", now=" + afterStop + ")");
+                    return;
+                }
+                if ((int)currentEpoch.Invoke(probe, null) != afterStop)
+                {
+                    Fail("play epoch: the carried epoch must be restored after a scheduled action");
+                    return;
+                }
+                int afterBegin = -1;
+                int nestedEpoch = -1;
+                bool nestedCurrent = false;
+                post.Invoke(probe, new object[] { (Action)(() =>
+                {
+                    afterBegin = (int)beginIntent.Invoke(probe, null);
+                    post.Invoke(probe, new object[] { (Action)(() =>
+                    {
+                        nestedEpoch = (int)currentEpoch.Invoke(probe, null);
+                        nestedCurrent = (bool)epochCurrent.Invoke(probe, new object[] { nestedEpoch });
+                    }) });
+                }) });
+                Action outer;
+                if (!queue.TryTake(out outer) || outer == null)
+                {
+                    Fail("play epoch: nested Post did not enqueue the outer action");
+                    return;
+                }
+                outer();
+                Action nested;
+                if (!queue.TryTake(out nested) || nested == null)
+                {
+                    Fail("play epoch: a new play intent inside a posted action did not enqueue its follow-up");
+                    return;
+                }
+                nested();
+                if (afterBegin != afterStop + 1 || nestedEpoch != afterBegin || !nestedCurrent)
+                {
+                    Fail("play epoch: BeginPlayIntent inside a posted action must carry the new epoch forward (begin="
+                        + afterBegin + ", nested=" + nestedEpoch + ", current=" + nestedCurrent + ")");
+                    return;
+                }
+                // A stale intent handed to StartPlayAt must abort before it touches playback state.
+                stateField.SetValue(probe, "playing");
+                int seekBefore = (int)seekField.GetValue(probe);
+                Exception thrown = null;
+                withEpoch.Invoke(probe, new object[] { before, (Action)(() =>
+                {
+                    try { startAt.Invoke(probe, new object[] { 0, 0.0, false }); }
+                    catch (Exception e) { thrown = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e; }
+                }) });
+                if (thrown != null || (string)stateField.GetValue(probe) != "playing"
+                    || (int)seekField.GetValue(probe) != seekBefore)
+                {
+                    Fail("play epoch: StartPlayAt under a stale epoch must abort before changing state (thrown="
+                        + (thrown == null ? "none" : thrown.GetType().Name) + ", state=" + stateField.GetValue(probe)
+                        + ", seekSerial=" + seekField.GetValue(probe) + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                playerField.SetValue(probe, null);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("play epoch: Stop bumps the epoch, queued actions carry the old epoch and stale starts are rejected");
+        }
+
+        /// <summary>PlayerView.AuditionCurrentLyric selects the last non-empty line that has
+        /// started at the current position shifted by LyricOffsetMs (+50 ms tolerance), falls back
+        /// to the first non-empty timed line, and auditions the span shifted by the same offset:
+        /// start clamped at 0 and the end shifted by the offset but never shorter than 0.45 s
+        /// from start, taken from the next non-null line with a +3 s fallback. A live audition needs a decoded stream (Engine.Audition calls
+        /// Player.Seek), so pin the selection and span logic at the source, plus the single
+        /// Refresh() definition.</summary>
+        static void CheckAuditionLyricSource(Assembly asm)
+        {
+            string view = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            string body = MethodBody(view, "void AuditionCurrentLyric()");
+            if (body == null)
+            {
+                Fail("audition lyric: PlayerView.AuditionCurrentLyric body not found");
+                return;
+            }
+            string code = Regex.Replace(WithoutComments(body), @"\s+", " ");
+            int startAt = code.IndexOf("double start = Math.Max(0.0, row.At - offset);", StringComparison.Ordinal);
+            int callAt = code.IndexOf("_engine.Audition(start, Math.Max(start + 0.45, end - offset));", StringComparison.Ordinal);
+            if (!code.Contains("if (rows == null || rows.Count == 0) { return; }")
+                || !code.Contains("double offset = current.LyricOffsetMs / 1000.0;")
+                || !code.Contains("double at = current.Position + offset;")
+                || !code.Contains("rows.LastOrDefault(x => x != null && !string.IsNullOrWhiteSpace(x.Text) && x.At <= at + 0.05)")
+                || !code.Contains("if (row == null) { row = rows.FirstOrDefault(x => x != null && !string.IsNullOrWhiteSpace(x.Text)); }")
+                || !code.Contains("if (row == null) { return; }")
+                || !code.Contains("rows.SkipWhile(x => x != row).Skip(1)")
+                || !code.Contains(".Where(x => x != null && x.At > row.At)")
+                || !code.Contains(".DefaultIfEmpty(row.At + 3.0).First();")
+                || startAt < 0 || callAt < startAt
+                || code.Contains("_engine.Audition(start, end - offset)")
+                || code.Contains("_engine.Audition(row.At, end)")
+                || code.Contains("current.Position + current.LyricOffsetMs / 1000.0")
+                || code.Contains("x.At > 0")
+                || code.Contains("IsNullOrEmpty(x.Text)")
+                || code.Contains("current.Position + 0.05")
+                || code.Contains("?? rows.FirstOrDefault"))
+            {
+                Fail("audition lyric: AuditionCurrentLyric must shift the position and both audition bounds by LyricOffsetMs, skip empty rows for the started pick and its fallback, guard null rows, and audition its offset-adjusted span with at least 0.45 s from start");
+                return;
+            }
+            if (Regex.Matches(view, @"\bvoid Refresh\(\)").Count != 1)
+            {
+                Fail("audition lyric: PlayerView must keep exactly one Refresh() definition");
+                return;
+            }
+            Pass("audition lyric: current line pick uses the offset-shifted last non-empty started row with a non-empty fallback, offset-adjusted audition bounds with a 0.45 s minimum span and one Refresh()");
+        }
+
+        /// <summary>Focused follow-up guards for the 1.5.4 play-intent work: the CAS intent
+        /// helper, epoch capture before slow history/playlist/station/radio work with re-checks
+        /// inside the committing lock, lyric epoch gating, lock-retry stop-on-exit sync, and
+        /// locked-out commands following the fresh helper state root.</summary>
+        static void CheckPlayIntentFollowUp(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string tryBeginBody = WithoutComments(MethodBody(engine, "private bool TryBeginPlayIntent(int observedEpoch, out int epoch)") ?? "");
+            MethodInfo tryBegin = engineType.GetMethod("TryBeginPlayIntent", nf);
+            FieldInfo epochField = engineType.GetField("_playEpoch", nf);
+            if (tryBegin == null || epochField == null || tryBeginBody == null
+                || !tryBeginBody.Contains("Interlocked.CompareExchange(ref _playEpoch, observedEpoch + 1, observedEpoch)")
+                || !tryBeginBody.Contains("if (next != observedEpoch)"))
+            {
+                Fail("play intent: TryBeginPlayIntent must exist and use CompareExchange on _playEpoch");
+                return;
+            }
+            string postAtEpochBody = WithoutComments(MethodBody(engine, "private void PostAtEpoch(int epoch, Action action)") ?? "");
+            MethodInfo postAtEpoch = engineType.GetMethod("PostAtEpoch", nf);
+            MethodInfo currentEpochMethod = engineType.GetMethod("CurrentPlayEpoch", nf);
+            MethodInfo epochCurrentMethod = engineType.GetMethod("PlayEpochCurrent", nf);
+            FieldInfo queueField = engineType.GetField("_queue", nf);
+            FieldInfo streamEpochField = engineType.GetField("_streamEpoch", nf);
+            FieldInfo blockedEpochField = engineType.GetField("_blockedEpoch", nf);
+            if (postAtEpoch == null || postAtEpochBody == null || currentEpochMethod == null
+                || epochCurrentMethod == null || queueField == null
+                || streamEpochField == null || blockedEpochField == null
+                || !postAtEpochBody.Contains("WithScheduledPlayEpoch(epoch, action);")
+                || !postAtEpochBody.Contains("_queue.Add(wrapped);")
+                || postAtEpochBody.Contains("CurrentPlayEpoch()"))
+            {
+                Fail("play intent: PostAtEpoch must enqueue work wrapped with the caller's epoch instead of the current one and _streamEpoch/_blockedEpoch seams must exist");
+                return;
+            }
+            string stepCode = Regex.Replace(WithoutComments(MethodBody(engine, "private void Step()") ?? ""), @"\s+", " ");
+            int stepStream = stepCode.IndexOf("int streamEpoch = Volatile.Read(ref _streamEpoch);", StringComparison.Ordinal);
+            int stepResult = stepCode.IndexOf("Player.Result();", StringComparison.Ordinal);
+            int stepUnchanged = stepCode.IndexOf("Volatile.Read(ref _streamEpoch) == streamEpoch", StringComparison.Ordinal);
+            if (stepCode.Length == 0
+                || stepStream < 0 || stepResult < stepStream || stepUnchanged < stepResult
+                || stepCode.Contains("int epoch = CurrentPlayEpoch();")
+                || stepCode.Contains("PostAtEpoch(epoch")
+                || stepCode.Contains("Post(delegate")
+                || Regex.Matches(stepCode, @"\bPostAtEpoch\(streamEpoch, delegate").Count != 3
+                || Regex.Matches(stepCode, @"PlayEpochCurrent\(streamEpoch\)").Count != 3
+                || !stepCode.Contains("int? num = Player.Result();")
+                || !stepCode.Contains("if (num.HasValue && _state != \"idle\" && Volatile.Read(ref _streamEpoch) == streamEpoch)")
+                || !stepCode.Contains("if (_audition) { if (PlayEpochCurrent(streamEpoch)) { int again; double from; lock (_lock) { again = _index; from = _auditionStart; } PostAtEpoch(streamEpoch, delegate { StartPlayAt(again, from); }); } }")
+                || !stepCode.Contains("else if (PlayEpochCurrent(streamEpoch)) { int next = NextPosition(manual: false, epoch: streamEpoch); if (next >= 0) { PostAtEpoch(streamEpoch, delegate { StartPlay(next); }); } }")
+                || !stepCode.Contains("else if (PlayEpochCurrent(streamEpoch)) { PostAtEpoch(streamEpoch, delegate { Recover(); }); }"))
+            {
+                Fail("play intent: Step must read the owning stream epoch before Player.Result, ignore a superseded stream and post audition repeat/auto-next/Recover at that stream epoch");
+                return;
+            }
+            string blockedCode = Regex.Replace(WithoutComments(MethodBody(engine, "private void AdvanceBlocked()") ?? ""), @"\s+", " ");
+            int bLock = blockedCode.IndexOf("lock (_lock)", StringComparison.Ordinal);
+            int bDue = blockedCode.IndexOf("if (!BlockedDue())", StringComparison.Ordinal);
+            int bCap = blockedCode.IndexOf("epoch = _blockedEpoch;", StringComparison.Ordinal);
+            int bCheck = blockedCode.IndexOf("if (!PlayEpochCurrent(epoch))", StringComparison.Ordinal);
+            int bCall = blockedCode.IndexOf("NextSkippingUnavailable(epoch);", StringComparison.Ordinal);
+            string skipBody = WithoutComments(MethodBody(engine, "private void NextSkippingUnavailable(int epoch)") ?? "");
+            string skipFlat = Regex.Replace(skipBody, @"\s+", " ");
+            string announce = WithoutComments(MethodBody(engine, "private void AnnounceUnplayable(int index, int epoch)") ?? "");
+            int aGate = announce.IndexOf("lock (_playGate)", StringComparison.Ordinal);
+            int aGateCheck = aGate < 0 ? -1 : announce.IndexOf("if (!PlayEpochCurrent(epoch))", aGate + 1, StringComparison.Ordinal);
+            int aLock = aGateCheck < 0 ? -1 : announce.IndexOf("lock (_lock)", aGateCheck + 1, StringComparison.Ordinal);
+            int aLockCheck = aLock < 0 ? -1 : announce.IndexOf("if (!PlayEpochCurrent(epoch))", aLock + 1, StringComparison.Ordinal);
+            int aLine = aLockCheck < 0 ? -1 : announce.IndexOf("_blocked = line;", aLockCheck + 1, StringComparison.Ordinal);
+            int aIndex = aLine < 0 ? -1 : announce.IndexOf("_blockedIndex = index;", aLine + 1, StringComparison.Ordinal);
+            int aEpoch = aIndex < 0 ? -1 : announce.IndexOf("_blockedEpoch = epoch;", aIndex + 1, StringComparison.Ordinal);
+            int aUntil = aEpoch < 0 ? -1 : announce.IndexOf("_blockedUntil = DateTime.UtcNow.AddMilliseconds(AnnounceMs);", aEpoch + 1, StringComparison.Ordinal);
+            int aState = aUntil < 0 ? -1 : announce.IndexOf("_state = \"buffering\";", aUntil + 1, StringComparison.Ordinal);
+            string announceGate = MethodBody(announce, "lock (_playGate)") ?? "";
+            int aGateGuard = announceGate.IndexOf("if (PlayEpochCurrent(epoch) && Player != null)", StringComparison.Ordinal);
+            int aClose = aGateGuard < 0 ? -1 : announceGate.IndexOf("Player.Close();", aGateGuard + 1, StringComparison.Ordinal);
+            if (blockedCode.Length == 0 || bLock < 0 || bDue < bLock || bCap < bDue
+                || bCheck < bCap || bCall < bCheck
+                || blockedCode.Contains("int epoch = CurrentPlayEpoch();")
+                || announce.Length == 0 || aGate < 0 || aGateCheck < aGate || aLock < aGateCheck || aLockCheck < aLock
+                || aLine < aLockCheck || aIndex < aLine
+                || aEpoch < aIndex || aUntil < aEpoch || aState < aUntil
+                || !announceGate.Contains("lock (_lock)")
+                || aGateGuard < 0 || aClose < aGateGuard
+                || Regex.Matches(announce, @"Player\.Close\(\);").Count != 1
+                || Regex.Matches(engine, @"_blockedEpoch\s*=").Count != 1
+                || Regex.Matches(engine, @"AnnounceUnplayable\(index,\s*epoch\);").Count != 2
+                || engine.Contains("AnnounceUnplayable(index)")
+                || !skipFlat.Contains("PostAtEpoch(epoch, delegate")
+                || !skipFlat.Contains("if (!PlayEpochCurrent(CurrentPlayEpoch())) { return; }")
+                || !skipFlat.Contains("int next = NextPosition(manual: true, skipUnavailable: true, epoch: CurrentPlayEpoch());")
+                || !skipFlat.Contains("if (next < 0) { return; }")
+                || !skipFlat.Contains("StartPlayAt(next, 0.0);"))
+            {
+                Fail("play intent: AnnounceUnplayable(index, epoch) must gate state writes and Player.Close inside _playGate on the current epoch, stamp _blockedEpoch, and AdvanceBlocked must capture it, skip a stale epoch and post NextSkippingUnavailable at that epoch");
+                return;
+            }
+            string nextPos = WithoutComments(MethodBody(engine,
+                "private int NextPosition(bool manual, bool skipUnavailable = false, int epoch = int.MinValue)") ?? "");
+            if (!nextPos.Contains("lock (_lock)")
+                || !nextPos.Contains("if (epoch != int.MinValue && !PlayEpochCurrent(epoch))")
+                || !nextPos.Contains("return -1;"))
+            {
+                Fail("play intent: NextPosition must reject a stale epoch inside _lock before touching the shuffle plan");
+                return;
+            }
+            string startPlay = WithoutComments(MethodBody(engine, "public void StartPlay(int index)") ?? "");
+            int spGuard = startPlay.IndexOf("if (_hasCarriedPlayEpoch && !PlayEpochCurrent(CurrentPlayEpoch()))", StringComparison.Ordinal);
+            int spGuardRet = spGuard < 0 ? -1 : startPlay.IndexOf("return;", spGuard, StringComparison.Ordinal);
+            int spSerial = spGuardRet < 0 ? -1 : startPlay.IndexOf("Interlocked.Increment(ref _lyricRequestSerial);", spGuardRet, StringComparison.Ordinal);
+            int spDirect = spSerial < 0 ? -1 : startPlay.IndexOf("if (!_hasCarriedPlayEpoch)", spSerial, StringComparison.Ordinal);
+            int spEpoch = spDirect < 0 ? -1 : startPlay.IndexOf("Interlocked.Increment(ref _playEpoch);", spDirect, StringComparison.Ordinal);
+            int spAudition = spEpoch < 0 ? -1 : startPlay.IndexOf("StopAudition(restorePause: false);", spEpoch, StringComparison.Ordinal);
+            int spStart = spAudition < 0 ? -1 : startPlay.IndexOf("StartPlayAt(index, 0.0);", spAudition, StringComparison.Ordinal);
+            if (startPlay.Length == 0
+                || !startPlay.TrimStart().StartsWith("if (_hasCarriedPlayEpoch && !PlayEpochCurrent(CurrentPlayEpoch()))", StringComparison.Ordinal)
+                || spGuard < 0 || spGuardRet < spGuard || spSerial < spGuardRet || spDirect < spSerial
+                || spEpoch < spDirect || spAudition < spEpoch || spStart < spAudition)
+            {
+                Fail("play intent: StartPlay must begin with the stale-carried-epoch early return before the lyric serial bump, epoch bump, audition stop or StartPlayAt");
+                return;
+            }
+            string nextBody = WithoutComments(MethodBody(engine, "public void Next()") ?? "");
+            int nPost = nextBody.IndexOf("Post(delegate", StringComparison.Ordinal);
+            int nGuard = nPost < 0 ? -1 : nextBody.IndexOf("if (!PlayEpochCurrent(CurrentPlayEpoch()))", nPost, StringComparison.Ordinal);
+            int nRet = nGuard < 0 ? -1 : nextBody.IndexOf("return;", nGuard, StringComparison.Ordinal);
+            int nCall = nRet < 0 ? -1 : nextBody.IndexOf("StartPlayAt(next, 0.0);", nRet, StringComparison.Ordinal);
+            int nPick = nRet < 0 ? -1 : nextBody.IndexOf("int next = NextPosition(manual: true, epoch: CurrentPlayEpoch());", nRet, StringComparison.Ordinal);
+            string prevBody = WithoutComments(MethodBody(engine, "public void Previous()") ?? "");
+            int vPost = prevBody.IndexOf("Post(delegate", StringComparison.Ordinal);
+            int vGuard = vPost < 0 ? -1 : prevBody.IndexOf("if (!PlayEpochCurrent(CurrentPlayEpoch()))", vPost, StringComparison.Ordinal);
+            int vRet = vGuard < 0 ? -1 : prevBody.IndexOf("return;", vGuard, StringComparison.Ordinal);
+            int vPop = vRet < 0 ? -1 : prevBody.IndexOf("_shuffleHistory.RemoveAt(_shuffleHistory.Count - 1);", vRet, StringComparison.Ordinal);
+            int vCall = vPop < 0 ? -1 : prevBody.IndexOf("StartPlayAt(index, 0.0);", vPop, StringComparison.Ordinal);
+            const string StalePostedGuard = @"^Post\(delegate\s*\{\s*if \(!PlayEpochCurrent\(CurrentPlayEpoch\(\)\)\)\s*\{\s*return;\s*\}";
+            if (nextBody.Length == 0 || nPost < 0 || nGuard < 0 || nRet < nGuard || nPick < nRet || nCall < nPick
+                || Regex.Matches(nextBody, @"PlayEpochCurrent\(CurrentPlayEpoch\(\)\)").Count != 1
+                || prevBody.Length == 0 || vPost < 0 || vGuard < 0 || vRet < vGuard || vPop < vRet || vCall < vPop
+                || !Regex.IsMatch(prevBody.Substring(vPost), StalePostedGuard)
+                || Regex.Matches(prevBody, @"PlayEpochCurrent\(CurrentPlayEpoch\(\)\)").Count != 1)
+            {
+                Fail("play intent: posted Next/Previous delegates must begin with the stale-epoch early return before NextPosition or _shuffleHistory/StartPlayAt can mutate a newer intent");
+                return;
+            }
+            string searchPlay = WithoutComments(MethodBody(engine, "public void SearchPlay(int index)") ?? "");
+            int srLocked = searchPlay.IndexOf("if (_lockedOut)", StringComparison.Ordinal);
+            int srDelegate = srLocked < 0 ? -1 : searchPlay.IndexOf("DelegateSearchPlay(index);", srLocked, StringComparison.Ordinal);
+            int srLock = srDelegate < 0 ? -1 : searchPlay.IndexOf("lock (_lock)", srDelegate, StringComparison.Ordinal);
+            int srBounds = srLock < 0 ? -1 : searchPlay.IndexOf("if (index < 0 || index >= _searchResults.Count)", srLock, StringComparison.Ordinal);
+            int srSerial = srBounds < 0 ? -1 : searchPlay.IndexOf("Interlocked.Increment(ref _lyricRequestSerial);", srBounds, StringComparison.Ordinal);
+            int srBegin = srSerial < 0 ? -1 : searchPlay.IndexOf("epoch = BeginPlayIntent();", srSerial, StringComparison.Ordinal);
+            int srClear = srBegin < 0 ? -1 : searchPlay.IndexOf("_queueTracks.Clear();", srBegin, StringComparison.Ordinal);
+            int srSched = srClear < 0 ? -1 : searchPlay.IndexOf("WithScheduledPlayEpoch(epoch, delegate", srClear, StringComparison.Ordinal);
+            int srPost = srSched < 0 ? -1 : searchPlay.IndexOf("StartPlayAt(index, 0.0);", srSched, StringComparison.Ordinal);
+            if (searchPlay.Length == 0 || srLocked < 0 || srDelegate < srLocked || srLock < srDelegate
+                || srBounds < srLock || srSerial < srBounds || srBegin < srSerial || srClear < srBegin
+                || srSched < srClear || srPost < srSched
+                || searchPlay.Contains("TryBeginPlayIntent")
+                || Regex.Matches(searchPlay, @"\bBeginPlayIntent\(\)").Count != 1
+                || Regex.Matches(searchPlay, @"Interlocked\.Increment\(ref _lyricRequestSerial\);").Count != 1
+                || Regex.Matches(searchPlay, @"_queueTracks\.Clear\(\);").Count != 1)
+            {
+                Fail("play intent: SearchPlay must validate the index inside _lock, bump the lyric serial, then BeginPlayIntent and only then replace the queue and schedule StartPlayAt");
+                return;
+            }
+            string toggle = WithoutComments(MethodBody(engine, "public void Toggle()") ?? "");
+            int tLock = toggle.IndexOf("if (_lockedOut)", StringComparison.Ordinal);
+            int tSend = toggle.IndexOf("SendCommand(\"toggle\");", StringComparison.Ordinal);
+            int tObs = toggle.IndexOf("int observedEpoch = CurrentPlayEpoch();", StringComparison.Ordinal);
+            int tStop = tObs < 0 ? -1 : toggle.IndexOf("StopAudition(restorePause: false);", tObs, StringComparison.Ordinal);
+            int tCas = toggle.IndexOf("if (!TryBeginPlayIntent(observedEpoch, out int epoch))", StringComparison.Ordinal);
+            int tSched = toggle.IndexOf("WithScheduledPlayEpoch(epoch, delegate", StringComparison.Ordinal);
+            if (toggle.Length == 0 || tLock < 0 || tSend < tLock || tObs < tSend || tStop < tObs
+                || tCas < tStop || tSched < tCas
+                || Regex.IsMatch(toggle, @"\bBeginPlayIntent\s*\(\s*\)"))
+            {
+                Fail("play intent: Toggle must capture the epoch after the lockedOut early return and CAS it before the play path");
+                return;
+            }
+            string history = WithoutComments(MethodBody(engine, "void HistoryCommand(string text)") ?? "");
+            int contStart = history.IndexOf("if (action == \"continue\")", StringComparison.Ordinal);
+            int contEnd = contStart < 0 ? -1 : history.IndexOf("if (action == \"remove\"", contStart, StringComparison.Ordinal);
+            string cont = contEnd > contStart ? history.Substring(contStart, contEnd - contStart) : "";
+            int cObs = cont.IndexOf("int observedEpoch = CurrentPlayEpoch();", StringComparison.Ordinal);
+            int cSlow = cont.IndexOf("LoadHistory();", StringComparison.Ordinal);
+            int cCas = cont.IndexOf("if (!TryBeginPlayIntent(observedEpoch, out int epoch))", StringComparison.Ordinal);
+            int cSerial = cCas < 0 ? -1 : cont.IndexOf("Interlocked.Increment(ref _lyricRequestSerial);", cCas, StringComparison.Ordinal);
+            int cClear = cSerial < 0 ? -1 : cont.IndexOf("_queueTracks.Clear();", cSerial, StringComparison.Ordinal);
+            int cSched = cClear < 0 ? -1 : cont.IndexOf("WithScheduledPlayEpoch(epoch, delegate", cClear, StringComparison.Ordinal);
+            string play = WithoutComments(MethodBody(engine, "void PlayFromHistory(RecentEntry item)") ?? "");
+            int pObs = play.IndexOf("int observedEpoch = CurrentPlayEpoch();", StringComparison.Ordinal);
+            int pQueue = pObs < 0 ? -1 : play.IndexOf("if (index >= 0)", pObs, StringComparison.Ordinal);
+            int pQCas = pQueue < 0 ? -1 : play.IndexOf("if (!TryBeginPlayIntent(observedEpoch, out int queuedEpoch))", pQueue, StringComparison.Ordinal);
+            int pQSerial = pQCas < 0 ? -1 : play.IndexOf("Interlocked.Increment(ref _lyricRequestSerial);", pQCas, StringComparison.Ordinal);
+            int pQLocal = pQSerial < 0 ? -1 : play.IndexOf("_localPlaying = !string.IsNullOrEmpty(item.Path);", pQSerial, StringComparison.Ordinal);
+            int pQSched = pQLocal < 0 ? -1 : play.IndexOf("WithScheduledPlayEpoch(queuedEpoch, delegate", pQLocal, StringComparison.Ordinal);
+            int pLookup = pObs < 0 ? -1 : play.IndexOf("Api.TrackNames(", pObs, StringComparison.Ordinal);
+            int pCas = pLookup < 0 ? -1 : play.IndexOf("if (!TryBeginPlayIntent(observedEpoch, out int epoch))", pLookup, StringComparison.Ordinal);
+            int pSerial = pCas < 0 ? -1 : play.IndexOf("Interlocked.Increment(ref _lyricRequestSerial);", pCas, StringComparison.Ordinal);
+            int pAdd = pSerial < 0 ? -1 : play.IndexOf("_queueTracks.Add(track);", pSerial, StringComparison.Ordinal);
+            int pSched = pAdd < 0 ? -1 : play.IndexOf("WithScheduledPlayEpoch(epoch, delegate", pAdd, StringComparison.Ordinal);
+            string localPlay = WithoutComments(MethodBody(engine, "void LocalPlay(string id)") ?? "");
+            int lpTrack = localPlay.IndexOf("if (track == null)", StringComparison.Ordinal);
+            int lpSerial = lpTrack < 0 ? -1 : localPlay.IndexOf("Interlocked.Increment(ref _lyricRequestSerial);", lpTrack, StringComparison.Ordinal);
+            int lpBegin = lpSerial < 0 ? -1 : localPlay.IndexOf("int epoch = BeginPlayIntent();", lpSerial, StringComparison.Ordinal);
+            int lpClear = lpBegin < 0 ? -1 : localPlay.IndexOf("_queueTracks.Clear();", lpBegin, StringComparison.Ordinal);
+            int lpSched = lpClear < 0 ? -1 : localPlay.IndexOf("WithScheduledPlayEpoch(epoch, delegate", lpClear, StringComparison.Ordinal);
+            int lpStart = lpSched < 0 ? -1 : localPlay.IndexOf("StartPlayAt(index, 0.0);", lpSched, StringComparison.Ordinal);
+            if (cObs < 0 || cSlow < cObs || cCas < cSlow || cSerial < cCas || cClear < cSerial || cSched < cClear
+                || pObs < 0 || pQueue < pObs || pQCas < pQueue || pQSerial < pQCas || pQLocal < pQSerial || pQSched < pQLocal
+                || pLookup < pQueue || pCas < pLookup || pSerial < pCas || pAdd < pSerial || pSched < pAdd
+                || Regex.Matches(play, @"\bTryBeginPlayIntent\(observedEpoch, out int \w+\)").Count != 2
+                || Regex.Matches(play, @"Interlocked\.Increment\(ref _lyricRequestSerial\);").Count != 2
+                || Regex.IsMatch(play, @"\bBeginPlayIntent\s*\(\s*\)")
+                || !play.Contains("WithScheduledPlayEpoch(queuedEpoch, delegate")
+                || !play.Contains("WithScheduledPlayEpoch(epoch, delegate")
+                || localPlay.Length == 0 || lpTrack < 0 || lpSerial < lpTrack || lpBegin < lpSerial
+                || lpClear < lpBegin || lpSched < lpClear || lpStart < lpSched
+                || Regex.Matches(localPlay, @"Interlocked\.Increment\(ref _lyricRequestSerial\);").Count != 1
+                || Regex.Matches(localPlay, @"\bBeginPlayIntent\(\)").Count != 1
+                || !localPlay.Contains("StartPlayAt(index, 0.0);"))
+            {
+                Fail("play intent: LocalPlay/HistoryCommand(continue)/PlayFromHistory must bump the lyric serial after validation or CAS and before BeginPlayIntent/queue mutations, and CAS both PlayFromHistory branches");
+                return;
+            }
+            Func<string, string, string, bool> guardedInLock = (code, guard, mutation) =>
+            {
+                int m = code.LastIndexOf(mutation, StringComparison.Ordinal);
+                if (m < 0) return false;
+                int g = code.LastIndexOf(guard, m, StringComparison.Ordinal);
+                int l = code.LastIndexOf("lock (_lock)", m, StringComparison.Ordinal);
+                return l >= 0 && g > l;
+            };
+            string playlist = WithoutComments(MethodBody(engine, "void LoadPlaylist(Playlist playlist, bool play)") ?? "");
+            string station = WithoutComments(MethodBody(engine, "private void StartStation(string kind)") ?? "");
+            string radio = WithoutComments(MethodBody(engine, "public void RadioPlay(RadioChannel channel)") ?? "");
+            int firstLock = playlist.IndexOf("lock (_lock)", StringComparison.Ordinal);
+            int playGate = playlist.IndexOf("lock (_playGate)", StringComparison.Ordinal);
+            int closeGuard = playGate < 0 ? -1 : playlist.IndexOf("if (PlayEpochCurrent(epoch) && Player != null)", playGate, StringComparison.Ordinal);
+            int closeCall = closeGuard < 0 ? -1 : playlist.IndexOf("Player.Close();", closeGuard, StringComparison.Ordinal);
+            int initGuard = firstLock < 0 ? -1 : playlist.IndexOf("if (!PlayEpochCurrent(epoch))", firstLock, StringComparison.Ordinal);
+            int initClear = initGuard < 0 ? -1 : playlist.IndexOf("_queueTracks.Clear();", firstLock, StringComparison.Ordinal);
+            int initName = initGuard < 0 ? -1 : playlist.IndexOf("_currentList = playlist.Name;", firstLock, StringComparison.Ordinal);
+            int notPlay = playlist.IndexOf("if (!play)", StringComparison.Ordinal);
+            bool playlistOk = playlist.Contains("int epoch = BeginPlayIntent();")
+                && playlist.Contains("WithScheduledPlayEpoch(epoch, delegate")
+                && playlist.Contains("Post(delegate")
+                && Regex.Matches(playlist, @"if \(!PlayEpochCurrent\(epoch\)\)").Count >= 4
+                && Regex.Matches(playlist, "PlayEpochCurrent\\(epoch\\)").Count >= 6
+                && !playlist.Contains("play && !PlayEpochCurrent(epoch)")
+                && !Regex.IsMatch(playlist, @"\bplay\s*&&\s*!?\s*PlayEpochCurrent|PlayEpochCurrent\(epoch\)\s*&&\s*play\b")
+                && notPlay >= 0 && playGate > notPlay && closeGuard > playGate && closeCall > closeGuard
+                && firstLock > playGate && Regex.Matches(playlist, @"Player\.Close\(\);").Count == 1
+                && initGuard > firstLock && initClear > initGuard && initName > initGuard
+                && guardedInLock(playlist, "if (!PlayEpochCurrent(epoch))", "_queueTracks.Clear();")
+                && Regex.IsMatch(playlist, @"catch\s*\(Exception\s+ex\)\s*\{\s*lock\s*\(_lock\)\s*\{\s*if\s*\(PlayEpochCurrent\(epoch\)\)");
+            bool stationOk = station.Contains("int epoch = BeginPlayIntent();")
+                && station.Contains("WithScheduledPlayEpoch(epoch, delegate")
+                && station.Contains("Post(delegate")
+                && Regex.Matches(station, "PlayEpochCurrent\\(epoch\\)").Count >= 5
+                && guardedInLock(station, "if (!PlayEpochCurrent(epoch))", "_queueTracks.Clear();");
+            bool radioOk = radio.Contains("int epoch = BeginPlayIntent();")
+                && radio.Contains("WithScheduledPlayEpoch(epoch, delegate")
+                && radio.Contains("Post(delegate")
+                && Regex.Matches(radio, "PlayEpochCurrent\\(epoch\\)").Count >= 5
+                && guardedInLock(radio, "if (!PlayEpochCurrent(epoch))", "_queueTracks.Clear();");
+            if (!playlistOk || !stationOk || !radioOk)
+            {
+                Fail("play intent: LoadPlaylist/StartStation/RadioPlay must re-check the epoch inside lock before queue mutations, and LoadPlaylist must keep mode-agnostic guards with a gated Player.Close");
+                return;
+            }
+            string startMethod = WithoutComments(MethodBody(engine, "public void Start()") ?? "");
+            string rootsCode = Regex.Replace(WithoutComments(MethodBody(engine, "string StateRootWithFreshFile()") ?? ""), @"\s+", " ");
+            PropertyInfo effData = engineType.GetProperty("EffectiveRustDataRoot", BindingFlags.Static | BindingFlags.NonPublic);
+            PropertyInfo effMod = engineType.GetProperty("EffectiveRustModRoot", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo rustDataOverrideField = engineType.GetField("RustDataRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo rustModOverrideField = engineType.GetField("RustModRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            if (startMethod.Length == 0 || rootsCode.Length == 0 || effData == null || effMod == null
+                || rustDataOverrideField == null || rustModOverrideField == null
+                || !engine.Contains("static string EffectiveRustDataRoot => string.IsNullOrEmpty(RustDataRootOverride) ? RustDataRoot : RustDataRootOverride;")
+                || !engine.Contains("static string EffectiveRustModRoot => string.IsNullOrEmpty(RustModRootOverride) ? RustModRoot : RustModRootOverride;")
+                || !startMethod.Contains("_dataHub = new DataHub(Root, EffectiveRustDataRoot, EffectiveRustModRoot, delegate")
+                || !rootsCode.Contains("string[] roots = { EffectiveRustDataRoot, EffectiveRustModRoot, Root };"))
+            {
+                Fail("play intent: Start/StateRootWithFreshFile must build the DataHub and roots list from EffectiveRustDataRoot/EffectiveRustModRoot");
+                return;
+            }
+            string startBody = WithoutComments(MethodBody(engine, "private void StartPlayAt(int index, double position, bool keepResumeAttempts = false)") ?? "");
+            int startGate = startBody.LastIndexOf("lock (_playGate)", StringComparison.Ordinal);
+            int playerStart = startGate < 0 ? -1 : startBody.IndexOf("started = Player.Start(text, token, position, paused: false, track.Duration);", startGate, StringComparison.Ordinal);
+            int startStale = playerStart < 0 ? -1 : startBody.IndexOf("if (!PlayEpochCurrent(epoch))", playerStart, StringComparison.Ordinal);
+            int startIf = startStale < 0 ? -1 : startBody.IndexOf("if (started)", startStale, StringComparison.Ordinal);
+            int streamWrite = startBody.IndexOf("Volatile.Write(ref _streamEpoch, epoch);", StringComparison.Ordinal);
+            int announceAt = startBody.IndexOf("AnnounceUnplayable(index, epoch);", StringComparison.Ordinal);
+            int announceCheck = announceAt < 0 ? -1 : startBody.LastIndexOf("if (!PlayEpochCurrent(epoch))", announceAt, StringComparison.Ordinal);
+            int announceEmpty = announceCheck < 0 ? -1 : startBody.LastIndexOf("if (string.IsNullOrEmpty(text))", announceCheck, StringComparison.Ordinal);
+            if (!startBody.Contains("LoadLyrics(track.Id, track.LocalPath, epoch);")
+                || startGate < 0 || playerStart < startGate || startStale < playerStart
+                || startIf < startStale || streamWrite < startIf
+                || announceEmpty < 0 || announceCheck < announceEmpty || announceAt < announceCheck
+                || Regex.Matches(startBody, @"AnnounceUnplayable\(index, epoch\);").Count != 1
+                || Regex.Matches(engine, @"Volatile\.Write\(ref _streamEpoch,\s*epoch\);").Count != 4
+                || Regex.Matches(engine, @"Volatile\.Read\(ref _streamEpoch\)").Count < 2)
+            {
+                Fail("play intent: StartPlayAt must pass the play epoch into LoadLyrics/AnnounceUnplayable and publish _streamEpoch under _playGate only after Player.Start succeeded and the epoch stayed current");
+                return;
+            }
+            string endMania = WithoutComments(MethodBody(engine, "private void EndManiaRun(bool restoreQueue)") ?? "");
+            int emGuard = endMania.IndexOf("if (owned && restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null", StringComparison.Ordinal);
+            int emBegin = emGuard < 0 ? -1 : endMania.IndexOf("int epoch = BeginPlayIntent();", emGuard, StringComparison.Ordinal);
+            int emGate = emBegin < 0 ? -1 : endMania.IndexOf("lock (_playGate)", emBegin, StringComparison.Ordinal);
+            int emGateCheck = emGate < 0 ? -1 : endMania.IndexOf("if (!PlayEpochCurrent(epoch))", emGate, StringComparison.Ordinal);
+            int emStart = emGateCheck < 0 ? -1 : endMania.IndexOf("started = Player.Start(media, token, position, state == \"paused\", duration);", emGateCheck, StringComparison.Ordinal);
+            int emStale = emStart < 0 ? -1 : endMania.IndexOf("if (!PlayEpochCurrent(epoch))", emStart, StringComparison.Ordinal);
+            int emClose = emStale < 0 ? -1 : endMania.IndexOf("Player.Close();", emStale, StringComparison.Ordinal);
+            int emWrite = emClose < 0 ? -1 : endMania.IndexOf("Volatile.Write(ref _streamEpoch, epoch);", emClose, StringComparison.Ordinal);
+            int emRestored = emWrite < 0 ? -1 : endMania.IndexOf("restored = true;", emWrite, StringComparison.Ordinal);
+            string emCode = Regex.Replace(endMania, @"\s+", " ");
+            string ready = WithoutComments(MethodBody(engine, "case \"ready\":") ?? "");
+            int mrBegin = ready.IndexOf("int epoch = BeginPlayIntent();", StringComparison.Ordinal);
+            int mrGate = mrBegin < 0 ? -1 : ready.IndexOf("lock (_playGate)", mrBegin, StringComparison.Ordinal);
+            int mrAudio = mrGate < 0 ? -1 : ready.IndexOf("started = ManiaAudioStart(media, token, duration);", mrGate, StringComparison.Ordinal);
+            int mrAudioStale = mrAudio < 0 ? -1 : ready.IndexOf("if (!PlayEpochCurrent(epoch))", mrAudio, StringComparison.Ordinal);
+            int mrAudioWrite = mrAudioStale < 0 ? -1 : ready.IndexOf("Volatile.Write(ref _streamEpoch, epoch);", mrAudioStale, StringComparison.Ordinal);
+            int mrStart = mrAudioWrite < 0 ? -1 : ready.IndexOf("started = Player.Start(media, token, 0.0, false, duration);", mrAudioWrite, StringComparison.Ordinal);
+            int mrStartStale = mrStart < 0 ? -1 : ready.IndexOf("if (!PlayEpochCurrent(epoch))", mrStart, StringComparison.Ordinal);
+            int mrClose = mrStartStale < 0 ? -1 : ready.IndexOf("Player.Close();", mrStartStale, StringComparison.Ordinal);
+            int mrStartWrite = mrClose < 0 ? -1 : ready.IndexOf("Volatile.Write(ref _streamEpoch, epoch);", mrClose, StringComparison.Ordinal);
+            string mrCode = Regex.Replace(ready, @"\s+", " ");
+            if (endMania.Length == 0 || emGuard < 0 || emBegin < emGuard || emGate < emBegin
+                || emGateCheck < emGate || emStart < emGateCheck || emStale < emStart || emClose < emStale
+                || emWrite < emClose || emRestored < emWrite
+                || Regex.Matches(endMania, @"\bBeginPlayIntent\(\)").Count != 1
+                || Regex.Matches(endMania, @"Volatile\.Write\(ref _streamEpoch,\s*epoch\);").Count != 1
+                || Regex.Matches(endMania, @"Player\.Close\(\);").Count != 1
+                || !emCode.Contains("if (started) { Player.Close(); } return;")
+                || ready.Length == 0 || mrBegin < 0 || mrGate < mrBegin || mrAudio < mrGate || mrAudioStale < mrAudio
+                || mrAudioWrite < mrAudioStale || mrStart < mrAudioWrite || mrStartStale < mrStart || mrClose < mrStartStale
+                || mrStartWrite < mrClose
+                || Regex.Matches(ready, @"\bBeginPlayIntent\(\)").Count != 1
+                || Regex.Matches(ready, @"Volatile\.Write\(ref _streamEpoch,\s*epoch\);").Count != 2
+                || Regex.Matches(ready, @"Player\.Close\(\);").Count != 1
+                || !mrCode.Contains("if (!PlayEpochCurrent(epoch)) { started = false; } else if (started) { Volatile.Write(ref _streamEpoch, epoch); }")
+                || !mrCode.Contains("if (started) { Player.Close(); } started = false; } else if (started || Player.Active) { Volatile.Write(ref _streamEpoch, epoch); }"))
+            {
+                Fail("play intent: EndManiaRun restore and mania ready must bump a fresh intent, run Player.Start/ManiaAudioStart under _playGate with epoch checks, close a superseded start and publish _streamEpoch only when the start succeeded and stayed current");
+                return;
+            }
+            string roomSource = File.ReadAllText(SourceOf("src", "Engine.Room.cs"));
+            string follow = WithoutComments(MethodBody(roomSource, "void IRoomHost.Follow(RoomCue cue)") ?? "");
+            int fIntent = follow.IndexOf("int epoch = BeginPlayIntent();", StringComparison.Ordinal);
+            int fPost = fIntent < 0 ? -1 : follow.IndexOf("PostAtEpoch(epoch, delegate", fIntent, StringComparison.Ordinal);
+            int fFollow = fPost < 0 ? -1 : follow.IndexOf("int followEpoch = epoch;", fPost, StringComparison.Ordinal);
+            int fGuard = fFollow < 0 ? -1 : follow.IndexOf("if (!PlayEpochCurrent(followEpoch))", fFollow, StringComparison.Ordinal);
+            int fCas = fGuard < 0 ? -1 : follow.IndexOf("if (!TryBeginPlayIntent(followEpoch, out int startedEpoch))", fGuard, StringComparison.Ordinal);
+            int fSet = fCas < 0 ? -1 : follow.IndexOf("followEpoch = startedEpoch;", fCas, StringComparison.Ordinal);
+            int fSched = fSet < 0 ? -1 : follow.IndexOf("WithScheduledPlayEpoch(startedEpoch, delegate", fSet, StringComparison.Ordinal);
+            int fLock = fSched < 0 ? -1 : follow.IndexOf("lock (_lock)", fSched, StringComparison.Ordinal);
+            int fLockCheck = fLock < 0 ? -1 : follow.IndexOf("if (!PlayEpochCurrent(startedEpoch))", fLock, StringComparison.Ordinal);
+            int fList = fLockCheck < 0 ? -1 : follow.IndexOf("_currentListId = \"together\";", fLockCheck, StringComparison.Ordinal);
+            int fClear = fList < 0 ? -1 : follow.IndexOf("_queueTracks.Clear();", fList, StringComparison.Ordinal);
+            int fAdd = fClear < 0 ? -1 : follow.IndexOf("_queueTracks.Add(track);", fClear, StringComparison.Ordinal);
+            int fStart = fAdd < 0 ? -1 : follow.IndexOf("StartPlayAt(0, position);", fAdd, StringComparison.Ordinal);
+            int fTail = fStart < 0 ? -1 : follow.IndexOf("if (!PlayEpochCurrent(followEpoch))", fStart, StringComparison.Ordinal);
+            int fPlaying = fTail < 0 ? -1 : follow.IndexOf("if (!cue.Playing)", fTail, StringComparison.Ordinal);
+            if (follow.Length == 0 || fIntent < 0 || fPost < fIntent || fFollow < fPost || fGuard < fFollow
+                || fCas < fGuard || fSet < fCas || fSched < fSet || fLock < fSched || fLockCheck < fLock
+                || fList < fLockCheck || fClear < fList || fAdd < fClear || fStart < fAdd || fTail < fStart || fPlaying < fTail
+                || Regex.Matches(follow, @"\bBeginPlayIntent\(\)").Count != 1
+                || Regex.Matches(follow, @"TryBeginPlayIntent\(followEpoch, out int startedEpoch\)").Count != 1
+                || Regex.Matches(follow, @"WithScheduledPlayEpoch\(startedEpoch, delegate").Count != 1
+                || Regex.Matches(follow, @"PlayEpochCurrent\(CurrentPlayEpoch\(\)\)").Count != 0
+                || !follow.Contains("PostAtEpoch(epoch, delegate"))
+            {
+                Fail("play intent: room Follow must open a per-cue intent at enqueue, carry it with PostAtEpoch, recheck that epoch after the lookup, and CAS a fresh intent before queue mutation/StartPlayAt and pause/resume");
+                return;
+            }
+            string followFlat = Regex.Replace(follow, @"\s+", " ");
+            const string FollowFailureGuard = "if (!PlayEpochCurrent(followEpoch)) { return; } Notice(\"点歌音源不可用，请稍后重试\"); return;";
+            if (Regex.Matches(followFlat, Regex.Escape(FollowFailureGuard)).Count != 2
+                || Regex.Matches(follow, @"Notice\(""点歌音源不可用，请稍后重试""\)").Count != 2
+                || !followFlat.Contains("else { Seek(position); Volatile.Write(ref _streamEpoch, followEpoch); }")
+                || !followFlat.Contains("} else { Volatile.Write(ref _streamEpoch, followEpoch); }"))
+            {
+                Fail("play intent: room Follow must re-check the carried epoch before both unavailable-source notices and republish _streamEpoch after a drift seek or a no-op cue");
+                return;
+            }
+            string exitBody = WithoutComments(MethodBody(engine, "private void HandleGameExit()") ?? "");
+            string exitCode = Regex.Replace(exitBody, @"\s+", " ");
+            int exSwitch = exitCode.IndexOf("if (!StopOnGameExit) { return; }", StringComparison.Ordinal);
+            int exSmtc = exSwitch < 0 ? -1 : exitCode.IndexOf("if (!SmtcFollowEnabled)", exSwitch, StringComparison.Ordinal);
+            string exStopBlock = exitBody.Length == 0 ? "" : (MethodBody(exitBody, "if (!SmtcFollowEnabled)") ?? "");
+            int exMania = exSmtc < 0 ? -1 : exitCode.IndexOf("if (_mania != null && (ManiaOwnsPlayback || _mania.Session.PlayerOwned || !string.IsNullOrEmpty(_mania.Session.QueueMedia)))", exSmtc, StringComparison.Ordinal);
+            int exEnd = exMania < 0 ? -1 : exitCode.IndexOf("EndManiaRun(false);", exMania, StringComparison.Ordinal);
+            int exStop = exEnd < 0 ? -1 : exitCode.IndexOf("StopPlayback();", exEnd, StringComparison.Ordinal);
+            if (exitBody.Length == 0 || exSwitch < 0 || exSmtc < exSwitch || exMania < exSmtc || exEnd < exMania || exStop < exEnd
+                || !exStopBlock.Contains("EndManiaRun(false);")
+                || !exStopBlock.Contains("StopPlayback();")
+                || Regex.Matches(exitBody, @"EndManiaRun\(false\);").Count != 1
+                || Regex.Matches(exitBody, @"StopPlayback\(\);").Count != 1
+                || exStopBlock.IndexOf("EndManiaRun(false);", StringComparison.Ordinal) > exStopBlock.IndexOf("StopPlayback();", StringComparison.Ordinal))
+            {
+                Fail("play intent: HandleGameExit must end a live mania run with EndManiaRun(false) before StopPlayback so the keep deadline cannot restore the chart's queue song after game exit");
+                return;
+            }
+            string loop = WithoutComments(MethodBody(engine, "private void LoopRun()") ?? "");
+            int retry = loop.IndexOf("if (_lockedOut && DateTime.UtcNow >= _nextLockTry)", StringComparison.Ordinal);
+            int lockTry = retry < 0 ? -1 : loop.IndexOf("if (TryLock())", retry, StringComparison.Ordinal);
+            int syncStop = lockTry < 0 ? -1 : loop.IndexOf("SyncStopOnGameExit();", lockTry, StringComparison.Ordinal);
+            int retryLog = syncStop < 0 ? -1 : loop.IndexOf("lock acquired on retry", syncStop, StringComparison.Ordinal);
+            if (retry < 0 || lockTry < 0 || syncStop < 0 || retryLog < 0)
+            {
+                Fail("play intent: LoopRun must call SyncStopOnGameExit right after a successful TryLock retry");
+                return;
+            }
+            string send = WithoutComments(MethodBody(engine, "void SendCommand(string line)") ?? "");
+            if (!send.Contains("string root = StateRootWithFreshFile();")
+                || !send.Contains("Path.Combine(root, \"ncm_cmd_hd2qd_\""))
+            {
+                Fail("play intent: SendCommand must write into StateRootWithFreshFile");
+                return;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-intent-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string savedRustData = rustDataOverrideField.GetValue(null) as string;
+            string savedRustMod = rustModOverrideField.GetValue(null) as string;
+            string effDataProbe = Path.Combine(root, "eff-data");
+            string effModProbe = Path.Combine(root, "eff-mod");
+            try
+            {
+                rustDataOverrideField.SetValue(null, effDataProbe);
+                rustModOverrideField.SetValue(null, effModProbe);
+                if (!string.Equals((string)effData.GetValue(null), effDataProbe, StringComparison.Ordinal)
+                    || !string.Equals((string)effMod.GetValue(null), effModProbe, StringComparison.Ordinal))
+                {
+                    Fail("play intent: EffectiveRustDataRoot/EffectiveRustModRoot must return the test overrides");
+                    return;
+                }
+                rustDataOverrideField.SetValue(null, "");
+                rustModOverrideField.SetValue(null, "");
+                string expectedData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HD2Music-RustPreview", "Data");
+                string expectedMod = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HD2Music");
+                if (!string.Equals((string)effData.GetValue(null), expectedData, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals((string)effMod.GetValue(null), expectedMod, StringComparison.OrdinalIgnoreCase))
+                {
+                    Fail("play intent: EffectiveRustDataRoot/EffectiveRustModRoot must fall back to the production LocalAppData roots on empty overrides");
+                    return;
+                }
+            }
+            finally
+            {
+                rustDataOverrideField.SetValue(null, savedRustData);
+                rustModOverrideField.SetValue(null, savedRustMod);
+            }
+            object probe = engineOf(asm);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            try
+            {
+                engineType.GetField("Root").SetValue(probe, root);
+                int current = (int)epochField.GetValue(probe);
+                object[] staleArgs = new object[] { current - 1, null };
+                bool staleOk = (bool)tryBegin.Invoke(probe, staleArgs);
+                object[] liveArgs = new object[] { current, null };
+                bool liveOk = (bool)tryBegin.Invoke(probe, liveArgs);
+                if (staleOk || (int)epochField.GetValue(probe) != current + 1 || !liveOk
+                    || (int)liveArgs[1] != current + 1 || (int)epochField.GetValue(probe) != current + 1)
+                {
+                    Fail("play intent: TryBeginPlayIntent CAS must reject a stale observed epoch and bump only the current one");
+                    return;
+                }
+                var queue = (BlockingCollection<Action>)queueField.GetValue(probe);
+                int carriedEpoch = -1;
+                bool carriedCurrent = true;
+                postAtEpoch.Invoke(probe, new object[] { current, (Action)(() =>
+                {
+                    carriedEpoch = (int)currentEpochMethod.Invoke(probe, null);
+                    carriedCurrent = (bool)epochCurrentMethod.Invoke(probe, new object[] { carriedEpoch });
+                }) });
+                Action carriedAction;
+                if (queue == null || !queue.TryTake(out carriedAction) || carriedAction == null)
+                {
+                    Fail("play intent: PostAtEpoch must enqueue the wrapped action");
+                    return;
+                }
+                carriedAction();
+                if (carriedEpoch != current || carriedCurrent
+                    || (int)currentEpochMethod.Invoke(probe, null) != current + 1)
+                {
+                    Fail("play intent: PostAtEpoch must carry the declared epoch instead of the current one and restore it after");
+                    return;
+                }
+                Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+                MethodInfo withEpoch = engineType.GetMethod("WithScheduledPlayEpoch", nf);
+                MethodInfo startAt = engineType.GetMethod("StartPlayAt", nf);
+                MethodInfo advanceBlocked = engineType.GetMethod("AdvanceBlocked", nf);
+                MethodInfo announceUnplayable = engineType.GetMethod("AnnounceUnplayable", nf, null, new[] { typeof(int), typeof(int) }, null);
+                MethodInfo startPlayMethod = engineType.GetMethod("StartPlay", new[] { typeof(int) });
+                MethodInfo searchPlayMethod = engineType.GetMethod("SearchPlay", new[] { typeof(int) });
+                MethodInfo localPlayMethod = engineType.GetMethod("LocalPlay", nf);
+                MethodInfo playFromHistoryMethod = engineType.GetMethod("PlayFromHistory", nf);
+                Type recentType = engineType.GetNestedType("RecentEntry", BindingFlags.NonPublic);
+                FieldInfo stateField = engineType.GetField("_state", nf);
+                FieldInfo seekField = engineType.GetField("_seekSerial", nf);
+                FieldInfo lyricSerialField = engineType.GetField("_lyricRequestSerial", nf);
+                FieldInfo auditionField = engineType.GetField("_audition", nf);
+                FieldInfo blockedField = engineType.GetField("_blocked", nf);
+                FieldInfo blockedIndexField = engineType.GetField("_blockedIndex", nf);
+                FieldInfo blockedUntilField = engineType.GetField("_blockedUntil", nf);
+                FieldInfo blockedCountField = engineType.GetField("_blockedCount", nf);
+                FieldInfo unavailableField = engineType.GetField("_unavailable", nf);
+                FieldInfo indexField = engineType.GetField("_index", nf);
+                FieldInfo queueTracksField = engineType.GetField("_queueTracks", nf);
+                FieldInfo searchResultsField = engineType.GetField("_searchResults", nf);
+                FieldInfo searchSerialField = engineType.GetField("_searchSerial", nf);
+                FieldInfo listIdField = engineType.GetField("_currentListId", nf);
+                FieldInfo listField = engineType.GetField("_currentList", nf);
+                FieldInfo queueRevField = engineType.GetField("_queueRevision", nf);
+                if (trackType == null || withEpoch == null || startAt == null || advanceBlocked == null
+                    || announceUnplayable == null || startPlayMethod == null || searchPlayMethod == null
+                    || localPlayMethod == null || playFromHistoryMethod == null || recentType == null
+                    || engineType.GetMethod("AnnounceUnplayable", nf, null, new[] { typeof(int) }, null) != null
+                    || stateField == null || seekField == null || lyricSerialField == null
+                    || auditionField == null || blockedField == null || blockedIndexField == null
+                    || blockedUntilField == null || blockedCountField == null || unavailableField == null
+                    || indexField == null
+                    || queueTracksField == null || searchResultsField == null || searchSerialField == null
+                    || listIdField == null || listField == null || queueRevField == null)
+                {
+                    Fail("play intent: stream/blocked/StartPlay/SearchPlay/AnnounceUnplayable(index, epoch) behavior seams are missing");
+                    return;
+                }
+                int epochNow = (int)epochField.GetValue(probe);
+                // The owning stream epoch is only published by a winning StartPlayAt after Player.Start;
+                // a stale intent or an empty queue must leave it untouched.
+                streamEpochField.SetValue(probe, 41);
+                stateField.SetValue(probe, "playing");
+                int seekBeforeStale = (int)seekField.GetValue(probe);
+                Exception staleStartError = null;
+                withEpoch.Invoke(probe, new object[] { epochNow - 1, (Action)(() =>
+                {
+                    try { startAt.Invoke(probe, new object[] { 0, 0.0, false }); }
+                    catch (Exception e) { staleStartError = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e; }
+                }) });
+                if (staleStartError != null || (int)streamEpochField.GetValue(probe) != 41
+                    || (string)stateField.GetValue(probe) != "playing"
+                    || (int)seekField.GetValue(probe) != seekBeforeStale)
+                {
+                    Fail("play intent: a stale StartPlayAt must not republish _streamEpoch or change playback state");
+                    return;
+                }
+                Exception emptyStartError = null;
+                withEpoch.Invoke(probe, new object[] { epochNow, (Action)(() =>
+                {
+                    try { startAt.Invoke(probe, new object[] { 0, 0.0, false }); }
+                    catch (Exception e) { emptyStartError = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e; }
+                }) });
+                if (emptyStartError != null || (int)streamEpochField.GetValue(probe) != 41
+                    || (string)stateField.GetValue(probe) != "finished")
+                {
+                    Fail("play intent: StartPlayAt must publish _streamEpoch only after a successful Player.Start");
+                    return;
+                }
+                // A stale carried epoch must leave the lyric chain and audition untouched;
+                // the current carried epoch still proceeds to StartPlayAt.
+                stateField.SetValue(probe, "playing");
+                auditionField.SetValue(probe, true);
+                int lyricBefore = (int)lyricSerialField.GetValue(probe);
+                int seekBeforeGuard = (int)seekField.GetValue(probe);
+                Exception stalePlayError = null;
+                withEpoch.Invoke(probe, new object[] { epochNow - 1, (Action)(() =>
+                {
+                    try { startPlayMethod.Invoke(probe, new object[] { 0 }); }
+                    catch (Exception e) { stalePlayError = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e; }
+                }) });
+                if (stalePlayError != null || !(bool)auditionField.GetValue(probe)
+                    || (int)lyricSerialField.GetValue(probe) != lyricBefore
+                    || (string)stateField.GetValue(probe) != "playing"
+                    || (int)seekField.GetValue(probe) != seekBeforeGuard
+                    || (int)epochField.GetValue(probe) != epochNow
+                    || queue.Count != 0)
+                {
+                    Fail("play intent: StartPlay under a stale carried epoch must return before touching lyrics, audition, state or queue");
+                    return;
+                }
+                Exception livePlayError = null;
+                withEpoch.Invoke(probe, new object[] { epochNow, (Action)(() =>
+                {
+                    try { startPlayMethod.Invoke(probe, new object[] { 0 }); }
+                    catch (Exception e) { livePlayError = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e; }
+                }) });
+                if (livePlayError != null || (bool)auditionField.GetValue(probe)
+                    || (int)lyricSerialField.GetValue(probe) != lyricBefore + 1
+                    || (string)stateField.GetValue(probe) != "finished"
+                    || (int)epochField.GetValue(probe) != epochNow
+                    || queue.Count != 0)
+                {
+                    Fail("play intent: StartPlay under the current carried epoch must clear audition, cut lyrics and reach StartPlayAt without bumping the epoch");
+                    return;
+                }
+                // AnnounceUnplayable stamps the announcing epoch; a stale epoch leaves the state
+                // and unavailable set untouched, and AdvanceBlocked only advances when that epoch
+                // is still current and posts the skip through PostAtEpoch.
+                var queueTracks = (System.Collections.IList)queueTracksField.GetValue(probe);
+                object unavailable = unavailableField.GetValue(probe);
+                PropertyInfo unavailableCount = unavailable.GetType().GetProperty("Count");
+                Func<int> unavailableSize = () => (int)unavailableCount.GetValue(unavailable);
+                object blockedTrack = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(blockedTrack, "blocked-a");
+                trackType.GetField("Title").SetValue(blockedTrack, "A");
+                trackType.GetField("Artist").SetValue(blockedTrack, "B");
+                queueTracks.Clear();
+                queueTracks.Add(blockedTrack);
+                stateField.SetValue(probe, "playing");
+                blockedField.SetValue(probe, null);
+                blockedIndexField.SetValue(probe, -1);
+                blockedEpochField.SetValue(probe, 0);
+                blockedCountField.SetValue(probe, 0);
+                blockedUntilField.SetValue(probe, DateTime.MinValue);
+                indexField.SetValue(probe, 0);
+                int unavailableBefore = unavailableSize();
+                int serialBeforeAnnounce = (int)lyricSerialField.GetValue(probe);
+                Exception staleAnnounceError = null;
+                try { announceUnplayable.Invoke(probe, new object[] { 0, epochNow - 1 }); }
+                catch (Exception e) { staleAnnounceError = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e; }
+                if (staleAnnounceError != null
+                    || blockedField.GetValue(probe) != null
+                    || (int)blockedIndexField.GetValue(probe) != -1
+                    || (int)blockedEpochField.GetValue(probe) != 0
+                    || (int)blockedCountField.GetValue(probe) != 0
+                    || unavailableSize() != unavailableBefore
+                    || (string)stateField.GetValue(probe) != "playing"
+                    || (int)lyricSerialField.GetValue(probe) != serialBeforeAnnounce
+                    || (int)epochField.GetValue(probe) != epochNow
+                    || queue.Count != 0)
+                {
+                    Fail("play intent: a stale AnnounceUnplayable(index, epoch) must leave state, blocked markers, unavailable set and queue untouched");
+                    return;
+                }
+                announceUnplayable.Invoke(probe, new object[] { 0, epochNow });
+                string blockedLine = blockedField.GetValue(probe) as string;
+                if (string.IsNullOrEmpty(blockedLine)
+                    || (int)blockedIndexField.GetValue(probe) != 0
+                    || (int)blockedEpochField.GetValue(probe) != epochNow
+                    || (int)blockedCountField.GetValue(probe) != 1
+                    || (DateTime)blockedUntilField.GetValue(probe) <= DateTime.UtcNow
+                    || (string)stateField.GetValue(probe) != "buffering"
+                    || unavailableSize() != unavailableBefore + 1
+                    || queue.Count != 0)
+                {
+                    Fail("play intent: AnnounceUnplayable(index, epoch) must stamp _blockedEpoch with the announcing play epoch and hold the line");
+                    return;
+                }
+                blockedUntilField.SetValue(probe, DateTime.UtcNow.AddSeconds(1));
+                advanceBlocked.Invoke(probe, null);
+                if (blockedField.GetValue(probe) == null || queue.Count != 0)
+                {
+                    Fail("play intent: AdvanceBlocked must wait while the announcement is not due");
+                    return;
+                }
+                blockedUntilField.SetValue(probe, DateTime.UtcNow.AddMinutes(-1));
+                blockedEpochField.SetValue(probe, epochNow - 1);
+                advanceBlocked.Invoke(probe, null);
+                if (blockedField.GetValue(probe) != null
+                    || (int)blockedIndexField.GetValue(probe) != -1
+                    || queue.Count != 0)
+                {
+                    Fail("play intent: AdvanceBlocked must clear the announcement and skip without posting when _blockedEpoch is stale");
+                    return;
+                }
+                blockedField.SetValue(probe, blockedLine);
+                blockedIndexField.SetValue(probe, 0);
+                indexField.SetValue(probe, 0);
+                blockedUntilField.SetValue(probe, DateTime.UtcNow.AddMinutes(-1));
+                blockedEpochField.SetValue(probe, epochNow);
+                advanceBlocked.Invoke(probe, null);
+                Action postedAdvance;
+                if (blockedField.GetValue(probe) != null
+                    || (int)blockedIndexField.GetValue(probe) != -1
+                    || queue.Count != 1 || !queue.TryTake(out postedAdvance) || postedAdvance == null)
+                {
+                    Fail("play intent: AdvanceBlocked must post NextSkippingUnavailable at the announcing epoch when it is still current");
+                    return;
+                }
+                // LocalPlay validates the track before bumping the lyric serial or play intent.
+                int serialBeforeLocal = (int)lyricSerialField.GetValue(probe);
+                int epochBeforeLocal = (int)epochField.GetValue(probe);
+                localPlayMethod.Invoke(probe, new object[] { "missing-local" });
+                if ((int)lyricSerialField.GetValue(probe) != serialBeforeLocal
+                    || (int)epochField.GetValue(probe) != epochBeforeLocal
+                    || queue.Count != 0)
+                {
+                    Fail("play intent: LocalPlay must validate the track before bumping _lyricRequestSerial or _playEpoch");
+                    return;
+                }
+                // SearchPlay validates the index inside _lock before bumping the lyric serial,
+                // the epoch or replacing the queue.
+                var searchResults = (System.Collections.IList)searchResultsField.GetValue(probe);
+                searchResults.Clear();
+                object hit = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(hit, "hit-1");
+                searchResults.Add(hit);
+                searchSerialField.SetValue(probe, 77);
+                listIdField.SetValue(probe, "old-list");
+                listField.SetValue(probe, "old");
+                queueTracks.Clear();
+                object queued = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(queued, "queued-1");
+                queueTracks.Add(queued);
+                int revBeforeSearch = (int)queueRevField.GetValue(probe);
+                int epochBeforeSearch = (int)epochField.GetValue(probe);
+                int serialBeforeSearch = (int)lyricSerialField.GetValue(probe);
+                indexField.SetValue(probe, 5);
+                searchPlayMethod.Invoke(probe, new object[] { -1 });
+                searchPlayMethod.Invoke(probe, new object[] { 1 });
+                if ((int)epochField.GetValue(probe) != epochBeforeSearch
+                    || (int)lyricSerialField.GetValue(probe) != serialBeforeSearch
+                    || queueTracks.Count != 1 || !ReferenceEquals(queueTracks[0], queued)
+                    || (string)listIdField.GetValue(probe) != "old-list"
+                    || (string)listField.GetValue(probe) != "old"
+                    || (int)indexField.GetValue(probe) != 5
+                    || (int)queueRevField.GetValue(probe) != revBeforeSearch
+                    || queue.Count != 0)
+                {
+                    Fail("play intent: an out-of-range SearchPlay must return before bumping the lyric serial or _playEpoch or any queue/list mutation");
+                    return;
+                }
+                searchPlayMethod.Invoke(probe, new object[] { 0 });
+                Action postedSearch;
+                if ((int)epochField.GetValue(probe) != epochBeforeSearch + 1
+                    || (int)lyricSerialField.GetValue(probe) != serialBeforeSearch + 1
+                    || queueTracks.Count != 1 || !ReferenceEquals(queueTracks[0], hit)
+                    || (string)listIdField.GetValue(probe) != "search-77"
+                    || (string)listField.GetValue(probe) != "搜索结果"
+                    || (int)indexField.GetValue(probe) != -1
+                    || (int)queueRevField.GetValue(probe) != revBeforeSearch + 1
+                    || queue.Count != 1 || !queue.TryTake(out postedSearch) || postedSearch == null)
+                {
+                    Fail("play intent: a valid SearchPlay must bump the lyric serial and epoch, replace the queue and enqueue StartPlayAt inside the lock");
+                    return;
+                }
+                // PlayFromHistory under a stale carried epoch must fail the CAS before bumping
+                // the lyric serial or touching the queue, even when the song is already queued.
+                object recentItem = Activator.CreateInstance(recentType, true);
+                recentType.GetField("Id").SetValue(recentItem, "hit-1");
+                int serialBeforeHistory = (int)lyricSerialField.GetValue(probe);
+                int epochBeforeHistory = (int)epochField.GetValue(probe);
+                Exception staleHistoryError = null;
+                withEpoch.Invoke(probe, new object[] { epochBeforeHistory - 1, (Action)(() =>
+                {
+                    try { playFromHistoryMethod.Invoke(probe, new object[] { recentItem }); }
+                    catch (Exception e) { staleHistoryError = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e; }
+                }) });
+                if (staleHistoryError != null
+                    || (int)lyricSerialField.GetValue(probe) != serialBeforeHistory
+                    || (int)epochField.GetValue(probe) != epochBeforeHistory
+                    || (string)listIdField.GetValue(probe) != "search-77"
+                    || (int)queueRevField.GetValue(probe) != revBeforeSearch + 1
+                    || queueTracks.Count != 1 || !ReferenceEquals(queueTracks[0], hit)
+                    || queue.Count != 0)
+                {
+                    Fail("play intent: PlayFromHistory under a stale epoch must fail its CAS before bumping the lyric serial or touching the queue");
+                    return;
+                }
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                playerField.SetValue(probe, null);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("play intent: CAS intent, PostAtEpoch/stream/blocked/Step/AdvanceBlocked/Toggle epochs, AnnounceUnplayable(index, epoch) gating, StartPlay/SearchPlay/LocalPlay/PlayFromHistory guards and lyric serial bumps, room Follow/mania restore-ready intents, HandleGameExit ordering, mode-agnostic playlist guards, override-aware roots and fresh-root commands are pinned");
+        }
+
+        /// <summary>Focused guards for stored Rust2 channel keys and RegisterImported digest
+        /// pinning: unknown 64-hex keys are rejected, non-extended empty keys normalize to the
+        /// 3-arg 1.5.0 Seal path, DeliverRust2 catches ArgumentException, and a pinned session
+        /// refuses a mismatched unlock_digest without touching _imported or the store file.</summary>
+        static void CheckRust2ChannelKeyAndImportGuards(Assembly asm)
+        {
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            FieldInfo knownField = hubType.GetField("Known", sf);
+            FieldInfo importedField = hubType.GetField("_imported", sf);
+            FieldInfo storeOverride = hubType.GetField("StorePathOverride", sf);
+            MethodInfo fromStored = hubType.GetMethod("FromStored", sf);
+            MethodInfo register = hubType.GetMethod("RegisterImported", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo deliver = hubType.GetMethod("DeliverRust2", BindingFlags.Instance | BindingFlags.NonPublic);
+            Type storedType = hubType.GetNestedType("StoredRow", BindingFlags.NonPublic);
+            if (knownField == null || importedField == null || storeOverride == null || fromStored == null
+                || register == null || deliver == null || storedType == null)
+            {
+                Fail("rust2 guards: DataHub Known/_imported/StorePathOverride/FromStored/RegisterImported/DeliverRust2/StoredRow seams are missing");
+                return;
+            }
+            string hubSource = File.ReadAllText(SourceOf("src", "DataHub.cs"));
+            string deliverCode = WithoutComments(MethodBody(hubSource, "void DeliverRust2(string request, byte[] unlock, string channelKeyHex)") ?? "");
+            if (!deliverCode.Contains("channelKeyHex == null")
+                || !deliverCode.Contains("Rust2Receipt.Seal(unlock, requestBytes, nonce)")
+                || !deliverCode.Contains("catch (ArgumentException"))
+            {
+                Fail("rust2 delivery: DeliverRust2 must use the 3-arg Seal when the key is null and catch ArgumentException");
+                return;
+            }
+            Array known = knownField.GetValue(null) as Array;
+            Func<string, object> knownOf = prefix =>
+            {
+                if (known == null) return null;
+                foreach (object candidate in known)
+                {
+                    string session = (string)candidate.GetType().GetField("Session").GetValue(candidate) ?? "";
+                    if (session.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return candidate;
+                }
+                return null;
+            };
+            object row150 = knownOf("f1cf0ce90f76fb1f01814a70");
+            object row153 = knownOf("f3e2d492cac28f23");
+            if (row150 == null || row153 == null)
+            {
+                Fail("rust2 guards: DataHub lacks the 1.5.0 or 1.5.3 Known row");
+                return;
+            }
+            Type payload = row153.GetType();
+            FieldInfo sessionField = payload.GetField("Session");
+            FieldInfo versionField = payload.GetField("Version");
+            FieldInfo sizeField = payload.GetField("Size");
+            FieldInfo digestField = payload.GetField("Digest");
+            FieldInfo unlockField = payload.GetField("Unlock");
+            FieldInfo unlockDigestField = payload.GetField("UnlockDigest");
+            FieldInfo rustField = payload.GetField("Rust2");
+            FieldInfo extendedField = payload.GetField("Extended");
+            FieldInfo channelField = payload.GetField("ChannelKeyHex");
+            if (sessionField == null || versionField == null || sizeField == null || digestField == null
+                || unlockField == null || unlockDigestField == null || rustField == null
+                || extendedField == null || channelField == null)
+            {
+                Fail("rust2 guards: DataHub.Payload fields changed");
+                return;
+            }
+            string session153 = (string)sessionField.GetValue(row153);
+            string version153 = (string)versionField.GetValue(row153);
+            long size153 = (long)sizeField.GetValue(row153);
+            string digest153 = (string)digestField.GetValue(row153);
+            string pinned153 = (string)unlockDigestField.GetValue(row153);
+            byte[] unlock153 = (byte[])unlockField.GetValue(row153);
+            string key153 = (string)channelField.GetValue(row153);
+            if (unlock153 == null || string.IsNullOrEmpty(pinned153) || string.IsNullOrEmpty(key153))
+            {
+                Fail("rust2 guards: the 1.5.3 Known row lacks its pinned unlock, digest or channel key");
+                return;
+            }
+            object MakeStored(string session, string version, long size, string digest, string unlockHex,
+                string unlockDigest, bool rust2, bool extended, string channelKey)
+            {
+                object stored = Activator.CreateInstance(storedType, true);
+                storedType.GetProperty("Session").SetValue(stored, session);
+                storedType.GetProperty("Version").SetValue(stored, version);
+                storedType.GetProperty("Size").SetValue(stored, size);
+                storedType.GetProperty("Digest").SetValue(stored, digest);
+                storedType.GetProperty("Unlock").SetValue(stored, unlockHex);
+                storedType.GetProperty("UnlockDigest").SetValue(stored, unlockDigest);
+                storedType.GetProperty("Rust2").SetValue(stored, rust2);
+                storedType.GetProperty("Extended").SetValue(stored, extended);
+                storedType.GetProperty("ChannelKeyHex").SetValue(stored, channelKey);
+                return stored;
+            }
+            string unlockHex153 = BitConverter.ToString(unlock153).Replace("-", "").ToLowerInvariant();
+            object unknownKey = MakeStored(session153, version153, size153, digest153, unlockHex153,
+                pinned153, true, true, new string('a', 64));
+            if (fromStored.Invoke(null, new object[] { unknownKey }) != null)
+            {
+                Fail("rust2 channel key: a stored row with an unknown 64-hex ChannelKeyHex must be rejected");
+                return;
+            }
+            const string unlock150Hex = "d1c346ba1586f15c8e584a7dbaec498b5e4627abd164206d3028c58011b28962";
+            const string unlock150Digest = "3e1a7e242143969e6b82a381ac4d64872974a08ba0754479ab8ec45a7945a95c";
+            object row150Stored = MakeStored("f1cf0ce90f76fb1f01814a70", "1.5.0", 348069L,
+                "b9d43a35fd8917ff78aab6d00a4ca0374ea9c7984e57e9962efabc1c7472e536",
+                unlock150Hex, unlock150Digest, true, false, "");
+            object restored150 = fromStored.Invoke(null, new object[] { row150Stored });
+            if (restored150 == null || channelField.GetValue(restored150) != null)
+            {
+                Fail("rust2 channel key: an empty ChannelKeyHex on a non-extended Rust2 row must restore with ChannelKeyHex=null");
+                return;
+            }
+
+            string tempRoot = Path.Combine(Path.GetTempPath(), "hd2qd-rust2key-" + Guid.NewGuid().ToString("N"));
+            string legacyRoot = Path.Combine(tempRoot, "legacy");
+            string rustRoot = Path.Combine(tempRoot, "rust");
+            string modRoot = Path.Combine(tempRoot, "mod");
+            string storeFile = Path.Combine(tempRoot, "hd2_music_unlocks.json");
+            Directory.CreateDirectory(legacyRoot);
+            Directory.CreateDirectory(rustRoot);
+            Directory.CreateDirectory(modRoot);
+            byte[] savedRowUnlock = (byte[])unlockField.GetValue(row153);
+            string savedRowDigest = (string)unlockDigestField.GetValue(row153);
+            string savedRowKey = (string)channelField.GetValue(row153);
+            object savedImported = importedField.GetValue(null);
+            string savedStore = storeOverride.GetValue(null) as string;
+            try
+            {
+                ConstructorInfo ctor5 = hubType.GetConstructor(new[]
+                {
+                    typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>)
+                });
+                FieldInfo mediaField = hubType.GetField("_media", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (ctor5 == null || mediaField == null)
+                {
+                    Fail("rust2 delivery: DataHub constructor or _media seam is missing");
+                    return;
+                }
+                byte[] media = new byte[80];
+                for (int i = 0; i < media.Length; i++) media[i] = (byte)(i + 1);
+                string request150 = "f1cf0ce90f76fb1f01814a70:1765600000:0x55aa\n";
+                byte[] unlock150 = HexBytes(unlock150Hex);
+                object deliverHub = ctor5.Invoke(new object[]
+                {
+                    legacyRoot, rustRoot, modRoot, (Func<int>)(() => 0), (Action<string>)(s => { })
+                });
+                mediaField.SetValue(deliverHub, media);
+                deliver.Invoke(deliverHub, new object[] { request150, unlock150, null });
+                string readyPath = Path.Combine(rustRoot, "hd2_music_ready.dat");
+                object deliveredNote = hubType.GetProperty("Note").GetValue(deliverHub);
+                if (!File.Exists(readyPath) || deliveredNote != null)
+                {
+                    Fail("rust2 delivery: a 1.5.0 row with a null channel key must deliver through the 3-arg Seal path (note="
+                        + deliveredNote + ")");
+                    return;
+                }
+                byte[] ready = File.ReadAllBytes(readyPath);
+                byte[] nonce = new byte[12];
+                Buffer.BlockCopy(ready, 5, nonce, 0, 12);
+                MethodInfo seal3 = asm.GetType("Hd2Qd.HD2Music.Rust2Receipt", true).GetMethod(
+                    "Seal", BindingFlags.Public | BindingFlags.Static, null,
+                    new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]) }, null);
+                byte[] expected = (byte[])seal3.Invoke(null, new object[]
+                {
+                    unlock150, Encoding.ASCII.GetBytes(request150), nonce
+                });
+                if (!Same(BitConverter.ToString(ready), BitConverter.ToString(expected)))
+                {
+                    Fail("rust2 delivery: the null-key receipt must match Rust2Receipt.Seal(unlock, request, nonce)");
+                    return;
+                }
+                string badRustRoot = Path.Combine(tempRoot, "bad-rust");
+                Directory.CreateDirectory(badRustRoot);
+                object badHub = ctor5.Invoke(new object[]
+                {
+                    legacyRoot, badRustRoot, modRoot, (Func<int>)(() => 0), (Action<string>)(s => { })
+                });
+                mediaField.SetValue(badHub, media);
+                Exception leaked = null;
+                try { deliver.Invoke(badHub, new object[] { request150, unlock150, new string('f', 64) }); }
+                catch (Exception e) { leaked = e is TargetInvocationException tie ? tie.InnerException : e; }
+                string badNote = hubType.GetProperty("Note").GetValue(badHub) as string;
+                if (leaked != null || string.IsNullOrEmpty(badNote) || !badNote.Contains("无法交付模组主体：")
+                    || File.Exists(Path.Combine(badRustRoot, "hd2_music_ready.dat")))
+                {
+                    Fail("rust2 delivery: an unknown channel key must be caught as ArgumentException and published as a note");
+                    return;
+                }
+
+                storeOverride.SetValue(null, storeFile);
+                importedField.SetValue(null, Activator.CreateInstance(typeof(List<>).MakeGenericType(payload)));
+                ConstructorInfo ctor2 = hubType.GetConstructor(new[] { typeof(string), typeof(Func<int>) });
+                object hub = ctor2.Invoke(new object[] { tempRoot, (Func<int>)(() => 0) });
+                object MakePayload(byte[] unlock, string digest, string channelKey)
+                {
+                    object row = Activator.CreateInstance(payload, true);
+                    sessionField.SetValue(row, "f3e2d492cac28f23693bd91d");
+                    versionField.SetValue(row, "1.5.3");
+                    sizeField.SetValue(row, size153);
+                    digestField.SetValue(row, digest153);
+                    unlockField.SetValue(row, unlock);
+                    unlockDigestField.SetValue(row, digest);
+                    rustField.SetValue(row, true);
+                    extendedField.SetValue(row, true);
+                    channelField.SetValue(row, channelKey);
+                    return row;
+                }
+                byte[] otherUnlock = new byte[32];
+                for (int i = 0; i < otherUnlock.Length; i++) otherUnlock[i] = (byte)(i * 7 + 3);
+                string otherDigest = BitConverter.ToString(
+                    System.Security.Cryptography.SHA256.Create().ComputeHash(otherUnlock))
+                    .Replace("-", "").ToLowerInvariant();
+                Exception registerError = null;
+                try { register.Invoke(hub, new object[] { MakePayload(otherUnlock, otherDigest, key153) }); }
+                catch (Exception e) { registerError = e is TargetInvocationException tie ? tie.InnerException : e; }
+                var imported = importedField.GetValue(null) as System.Collections.IList;
+                byte[] afterMismatchUnlock = (byte[])unlockField.GetValue(row153);
+                string afterMismatchDigest = (string)unlockDigestField.GetValue(row153);
+                if (!(registerError is InvalidDataException) || imported == null || imported.Count != 0
+                    || File.Exists(storeFile)
+                    || afterMismatchUnlock == null
+                    || !Same(BitConverter.ToString(afterMismatchUnlock), BitConverter.ToString(savedRowUnlock))
+                    || !Same(afterMismatchDigest, savedRowDigest))
+                {
+                    Fail("rust2 import: a pinned session with a mismatched unlock_digest must throw InvalidDataException without adding to _imported or saving (error="
+                        + (registerError == null ? "none" : registerError.GetType().Name) + ", imported="
+                        + (imported == null ? "null" : imported.Count.ToString()) + ")");
+                    return;
+                }
+                Exception matchError = null;
+                try { register.Invoke(hub, new object[] { MakePayload((byte[])savedRowUnlock.Clone(), savedRowDigest, key153) }); }
+                catch (Exception e) { matchError = e is TargetInvocationException tie ? tie.InnerException : e; }
+                imported = importedField.GetValue(null) as System.Collections.IList;
+                string storeText = File.Exists(storeFile) ? File.ReadAllText(storeFile) : "";
+                if (matchError != null || imported == null || imported.Count != 1
+                    || !storeText.Contains("f3e2d492cac28f23693bd91d"))
+                {
+                    Fail("rust2 import: a pinned session with a matching unlock_digest must still register and save (error="
+                        + (matchError == null ? "none" : matchError.Message) + ")");
+                    return;
+                }
+            }
+            finally
+            {
+                importedField.SetValue(null, savedImported);
+                storeOverride.SetValue(null, savedStore);
+                unlockField.SetValue(row153, savedRowUnlock);
+                unlockDigestField.SetValue(row153, savedRowDigest);
+                channelField.SetValue(row153, savedRowKey);
+                try { Directory.Delete(tempRoot, true); } catch { }
+            }
+            Pass("rust2 guards: unknown channel keys reject, empty non-extended keys normalize to the 3-arg Seal path, DeliverRust2 catches ArgumentException and RegisterImported pins unlock_digest");
         }
 
         static void CheckPlayTicket(Assembly asm)
@@ -21909,7 +24035,7 @@ namespace Hd2Qd.HD2Music.Verify
         static void CheckLyricPreview(Assembly asm)
         {
             string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string load = MethodBody(engineSource, "private void LoadLyrics(string song, string localPath = \"\")");
+            string load = MethodBody(engineSource, "private void LoadLyrics(string song, string localPath = \"\", int playEpoch = int.MinValue)");
             string publishBody = MethodBody(engineSource, "private void Publish()");
             if (load == null || publishBody == null
                 || !load.Contains("_lyricsRevisionTick++")
@@ -21920,6 +24046,13 @@ namespace Hd2Qd.HD2Music.Verify
                 || !publishBody.Contains("preview_rev="))
             {
                 Fail("lyric preview: LoadLyrics must tick the revision and write from a _lyricsRows snapshot, and Publish must add preview_rev=");
+                return;
+            }
+            string loadCode = WithoutComments(load);
+            if (Regex.Matches(loadCode, @"if \(playEpoch != int\.MinValue && !PlayEpochCurrent\(playEpoch\)\)").Count < 4
+                || !loadCode.Contains("playEpoch == int.MinValue || PlayEpochCurrent(playEpoch)"))
+            {
+                Fail("lyric preview: LoadLyrics must gate the fetch and every state/preview commit on playEpoch");
                 return;
             }
             const string writer = "ModPath(\"ncm_lyric_preview.txt\")";
@@ -21936,32 +24069,56 @@ namespace Hd2Qd.HD2Music.Verify
                 BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
             ParameterInfo[] buildArgs = build?.GetParameters();
             Type typedLines = typeof(List<>).MakeGenericType(lineType);
-            if (build == null || build.ReturnType != typeof(string) || buildArgs == null || buildArgs.Length != 2
-                || buildArgs[0].ParameterType != typeof(string)
-                || !buildArgs[1].ParameterType.IsAssignableFrom(typedLines))
+            bool buildShape = build != null && build.ReturnType == typeof(string) && buildArgs != null
+                && (buildArgs.Length == 2 || buildArgs.Length == 3)
+                && buildArgs[0].ParameterType == typeof(string)
+                && buildArgs[1].ParameterType.IsAssignableFrom(typedLines);
+            if (buildShape && buildArgs.Length == 3)
             {
-                Fail("lyric preview: Engine.BuildLyricPreview(string, IEnumerable<LyricLine>) is missing");
+                buildShape = buildArgs[2].ParameterType == typeof(bool) && buildArgs[2].IsOptional;
+            }
+            if (!buildShape)
+            {
+                Fail("lyric preview: Engine.BuildLyricPreview(string, IEnumerable<LyricLine>, bool includeTranslation = false) is missing");
                 return;
             }
 
             var lines = (System.Collections.IList)Activator.CreateInstance(typedLines);
-            Action<double, string> addLine = (at, text) =>
+            Action<double, string, string> addLine = (at, text, translation) =>
             {
                 object row = Activator.CreateInstance(lineType);
                 lineType.GetField("At").SetValue(row, at);
                 lineType.GetField("Text").SetValue(row, text);
+                lineType.GetField("Translation").SetValue(row, translation);
                 lines.Add(row);
             };
-            addLine(0.0, "第一句");
-            addLine(12.345, "second line");
-            string output = build.Invoke(null, new object[] { "song-1|2|7", lines }) as string ?? "";
+            addLine(0.0, "第一句", "first line");
+            addLine(12.345, "second line", "第二行");
+            Func<object[], string> invokeBuild = args => build.Invoke(null, args) as string ?? "";
+            string output = buildArgs.Length == 2
+                ? invokeBuild(new object[] { "song-1|2|7", lines })
+                : invokeBuild(new object[] { "song-1|2|7", lines, Type.Missing });
             string[] rows = output.Split('\n');
             if (rows.Length != 4 || rows[0] != "song-1|2|7" || rows[3] != ""
                 || rows[1] != "0.000\t第一句" || rows[2] != "12.345\tsecond line")
             {
-                Fail("lyric preview: BuildLyricPreview must emit the revision then <seconds F3> TAB <text> rows: "
+                Fail("lyric preview: legacy BuildLyricPreview must emit the revision then <seconds F3> TAB <text> rows: "
                     + output.Replace("\n", "\\n"));
                 return;
+            }
+            if (buildArgs.Length == 3)
+            {
+                string explicitFalse = invokeBuild(new object[] { "song-1|2|7", lines, false });
+                string withTranslation = invokeBuild(new object[] { "song-1|2|7", lines, true });
+                string[] translated = withTranslation.Split('\n');
+                if (explicitFalse != output || translated.Length != 4
+                    || translated[1] != "0.000\t第一句\tfirst line"
+                    || translated[2] != "12.345\tsecond line\t第二行")
+                {
+                    Fail("lyric preview: includeTranslation=true must append the translation column: "
+                        + withTranslation.Replace("\n", "\\n"));
+                    return;
+                }
             }
             foreach (string row in rows.Skip(1).Take(rows.Length - 2))
             {
@@ -21978,12 +24135,22 @@ namespace Hd2Qd.HD2Music.Verify
             FieldInfo revisionField = engineType.GetField("_lyricPreviewRevision", f);
             FieldInfo tickField = engineType.GetField("_lyricsRevisionTick", f);
             FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo dataHubField = engineType.GetField("_dataHub", f);
+            MethodInfo previewTranslation = engineType.GetMethod("PreviewIncludesTranslation", f);
             if (loadLyrics == null || publish == null || revisionField == null || tickField == null
-                || rootField == null)
+                || rootField == null || dataHubField == null || previewTranslation == null)
             {
-                Fail("lyric preview: LoadLyrics/Publish/revision seams are missing");
+                Fail("lyric preview: LoadLyrics/Publish/revision/PreviewIncludesTranslation seams are missing");
                 return;
             }
+            ParameterInfo[] loadArgs = loadLyrics.GetParameters();
+            if (loadArgs.Length != 3 || loadArgs[2].ParameterType != typeof(int)
+                || !loadArgs[2].IsOptional || (int)loadArgs[2].DefaultValue != int.MinValue)
+            {
+                Fail("lyric preview: LoadLyrics must keep the optional int playEpoch = int.MinValue parameter");
+                return;
+            }
+            FieldInfo playEpochField = engineType.GetField("_playEpoch", f);
             object engine = engineOf(asm);
             string root = Path.Combine(Path.GetTempPath(), "hd2qd-lyricpreview-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
@@ -22006,7 +24173,7 @@ namespace Hd2Qd.HD2Music.Verify
                 string lrc = Path.Combine(root, "song.lrc");
                 File.WriteAllText(lrc, "[00:00.00]第一句\n[00:12.345]second line\n", Encoding.UTF8);
 
-                loadLyrics.Invoke(engine, new object[] { "song-1", lrc });
+                loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
                 string previewFile = Path.Combine(root, "ncm_lyric_preview.txt");
                 if (!File.Exists(previewFile))
                 {
@@ -22020,6 +24187,20 @@ namespace Hd2Qd.HD2Music.Verify
                 {
                     Fail("lyric preview: file/revision did not follow the replaced _lyricsRows: "
                         + preview.Replace("\n", "\\n") + " rev=" + revision);
+                    return;
+                }
+                if (playEpochField == null)
+                {
+                    Fail("lyric preview: Engine._playEpoch seam is missing");
+                    return;
+                }
+                int liveEpoch = (int)playEpochField.GetValue(engine);
+                loadLyrics.Invoke(engine, new object[] { "song-1", lrc, liveEpoch - 1 });
+                if ((int)tickField.GetValue(engine) != 1
+                    || !string.Equals(revisionField.GetValue(engine) as string, revision, StringComparison.Ordinal)
+                    || !string.Equals(File.ReadAllText(previewFile), preview, StringComparison.Ordinal))
+                {
+                    Fail("lyric preview: LoadLyrics with a stale playEpoch must not tick or rewrite the preview");
                     return;
                 }
 
@@ -22038,6 +24219,71 @@ namespace Hd2Qd.HD2Music.Verify
                 else
                 {
                     Pass("lyric until: lyric_until follows the active line");
+                }
+
+                // 1.5.4's hover preview adds a translation column; 1.5.3 and unknown versions keep
+                // the legacy two-column form. Drive both through LoadLyrics with a versioned hub.
+                Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+                FieldInfo modVersion = hubType.GetField("_modVersion", f);
+                object savedHub = dataHubField.GetValue(engine);
+                if (modVersion == null)
+                {
+                    Fail("lyric preview: DataHub._modVersion seam is missing");
+                    return;
+                }
+                object fakeHub = Activator.CreateInstance(hubType, new object[] { root, (Func<int>)(() => 0) });
+                try
+                {
+                    dataHubField.SetValue(engine, fakeHub);
+                    modVersion.SetValue(fakeHub, "1.5.4");
+                    if (!(bool)previewTranslation.Invoke(engine, null))
+                    {
+                        Fail("lyric preview: PreviewIncludesTranslation must be true for mod version 1.5.4");
+                        return;
+                    }
+                    loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                    string rev4 = revisionField.GetValue(engine) as string ?? "";
+                    preview = File.ReadAllText(previewFile);
+                    if (rev4 != "song-1|2|2" || !preview.Contains("0.000\t第一句\t\n")
+                        || !preview.Contains("12.345\tsecond line\t\n"))
+                    {
+                        Fail("lyric preview: 1.5.4 must emit the At\\tText\\tTranslation form: "
+                            + preview.Replace("\n", "\\n"));
+                        return;
+                    }
+                    modVersion.SetValue(fakeHub, "1.5.3");
+                    if ((bool)previewTranslation.Invoke(engine, null))
+                    {
+                        Fail("lyric preview: PreviewIncludesTranslation must be false for mod version 1.5.3");
+                        return;
+                    }
+                    loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                    string rev3 = revisionField.GetValue(engine) as string ?? "";
+                    preview = File.ReadAllText(previewFile);
+                    if (rev3 != "song-1|2|3" || !preview.Contains("0.000\t第一句\n")
+                        || preview.Contains("第一句\t"))
+                    {
+                        Fail("lyric preview: 1.5.3 must keep the two-column At\\tText form: "
+                            + preview.Replace("\n", "\\n"));
+                        return;
+                    }
+                    modVersion.SetValue(fakeHub, "not-a-version");
+                    if ((bool)previewTranslation.Invoke(engine, null))
+                    {
+                        Fail("lyric preview: an unknown mod version must keep the legacy two-column form");
+                        return;
+                    }
+                    publish.Invoke(engine, null);
+                    state = File.ReadAllText(Path.Combine(root, "ncm_state.txt"));
+                    if (!state.Contains("preview_rev=song-1|2|3"))
+                    {
+                        Fail("lyric preview: ncm_state.txt did not follow the latest preview revision:\n" + state);
+                        return;
+                    }
+                }
+                finally
+                {
+                    dataHubField.SetValue(engine, savedHub);
                 }
             }
             finally
@@ -22066,9 +24312,11 @@ namespace Hd2Qd.HD2Music.Verify
             MethodInfo record = statsType.GetMethod("Record", sf);
             MethodInfo snapshot = statsType.GetMethod("Snapshot", sf);
             FieldInfo rootOverride = statsType.GetField("RootOverride", sf);
-            if (summary == null || top == null || record == null || snapshot == null || rootOverride == null)
+            FieldInfo nowSource = statsType.GetField("NowSource", sf);
+            if (summary == null || top == null || record == null || snapshot == null || rootOverride == null
+                || nowSource == null)
             {
-                Fail("music stats: FormatSummary/FormatTop/Record/Snapshot/RootOverride seams are missing");
+                Fail("music stats: FormatSummary/FormatTop/Record/Snapshot/RootOverride/NowSource seams are missing");
                 return;
             }
             string summaryText = summary.Invoke(null, new object[] { 2, 9, 11 }) as string;
@@ -22109,6 +24357,131 @@ namespace Hd2Qd.HD2Music.Verify
                         + ", total " + number(snap, "Total") + ", top " + titleOf(snap, "Top")
                         + " (expected 5/5/6/晴天)");
                     return;
+                }
+                string savedText = File.ReadAllText(Path.Combine(root, "ncm_music_stats.json"));
+                object[] savedRows = new JavaScriptSerializer().DeserializeObject(savedText) as object[];
+                Dictionary<string, object> savedFirst = savedRows != null && savedRows.Length > 0
+                    ? savedRows[0] as Dictionary<string, object> : null;
+                if (savedFirst == null || !savedFirst.ContainsKey("id") || !Equals(savedFirst["id"], "s1")
+                    || !savedFirst.ContainsKey("title") || !Equals(savedFirst["title"], "晴天")
+                    || !savedFirst.ContainsKey("ticks"))
+                {
+                    Fail("music stats: Record must persist the play id alongside title/ticks: " + savedText);
+                    return;
+                }
+
+                // Grouping and the top stay title-based even when ids repeat or differ.
+                DateTime noon = now.Date.AddHours(12);
+                File.Delete(Path.Combine(root, "ncm_music_stats.json"));
+                var grouped = new List<Dictionary<string, object>>
+                {
+                    new Dictionary<string, object> { { "id", "same" }, { "title", "甲" }, { "ticks", noon.AddMinutes(-6).Ticks } },
+                    new Dictionary<string, object> { { "id", "same" }, { "title", "甲" }, { "ticks", noon.AddMinutes(-5).Ticks } },
+                    new Dictionary<string, object> { { "id", "same" }, { "title", "甲" }, { "ticks", noon.AddMinutes(-4).Ticks } },
+                    new Dictionary<string, object> { { "id", "same" }, { "title", "乙" }, { "ticks", noon.AddMinutes(-3).Ticks } },
+                    new Dictionary<string, object> { { "id", "same" }, { "title", "乙" }, { "ticks", noon.AddMinutes(-2).Ticks } },
+                    new Dictionary<string, object> { { "id", "a" }, { "title", "丙" }, { "ticks", noon.AddMinutes(-9).Ticks } },
+                    new Dictionary<string, object> { { "id", "b" }, { "title", "丙" }, { "ticks", noon.AddMinutes(-8).Ticks } },
+                    new Dictionary<string, object> { { "id", "c" }, { "title", "丙" }, { "ticks", noon.AddMinutes(-7).Ticks } },
+                    new Dictionary<string, object> { { "id", "d" }, { "title", "丙" }, { "ticks", noon.AddMinutes(-10).Ticks } }
+                };
+                File.WriteAllText(Path.Combine(root, "ncm_music_stats.json"),
+                    new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(grouped), Encoding.UTF8);
+                snap = snapshot.Invoke(null, null);
+                if (titleOf(snap, "Top") != "丙" || number(snap, "Total") != 9
+                    || number(snap, "Today") != 9 || number(snap, "Year") != 9)
+                {
+                    Fail("music stats: grouping must key on title, not id (top=" + titleOf(snap, "Top")
+                        + ", total=" + number(snap, "Total") + ", today=" + number(snap, "Today") + ")");
+                    return;
+                }
+
+                // Corrupt/out-of-range ticks are skipped; old rows without "id" still load.
+                File.Delete(Path.Combine(root, "ncm_music_stats.json"));
+                var corrupt = new List<Dictionary<string, object>>
+                {
+                    new Dictionary<string, object> { { "id", "ok" }, { "title", "好歌" }, { "ticks", noon.Ticks } },
+                    new Dictionary<string, object> { { "id", "neg" }, { "title", "负" }, { "ticks", -5L } },
+                    new Dictionary<string, object> { { "id", "zero" }, { "title", "零" }, { "ticks", 0L } },
+                    new Dictionary<string, object> { { "id", "huge" }, { "title", "大" }, { "ticks", long.MaxValue } },
+                    new Dictionary<string, object> { { "id", "over" }, { "title", "越界" }, { "ticks", DateTime.MaxValue.Ticks + 1L } },
+                    new Dictionary<string, object> { { "title", "旧行" }, { "ticks", noon.AddYears(-1).Ticks } },
+                    new Dictionary<string, object> { { "id", "str" }, { "title", "串" }, { "ticks", "not-a-number" } },
+                    new Dictionary<string, object> { { "id", "nil" }, { "title", "空" }, { "ticks", null } }
+                };
+                File.WriteAllText(Path.Combine(root, "ncm_music_stats.json"),
+                    new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(corrupt), Encoding.UTF8);
+                try
+                {
+                    snap = snapshot.Invoke(null, null);
+                }
+                catch (Exception e)
+                {
+                    Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e;
+                    Fail("music stats: corrupt/out-of-range ticks must be skipped without throwing ("
+                        + cause.GetType().Name + ": " + cause.Message + ")");
+                    return;
+                }
+                if (number(snap, "Today") != 1 || number(snap, "Year") != 1 || number(snap, "Total") != 2
+                    || titleOf(snap, "Top") != "好歌")
+                {
+                    Fail("music stats: corrupt/out-of-range ticks must be ignored and old id-less rows kept (today="
+                        + number(snap, "Today") + ", year=" + number(snap, "Year") + ", total=" + number(snap, "Total")
+                        + ", top=" + titleOf(snap, "Top") + ")");
+                    return;
+                }
+
+                // Day/year rollover must invalidate the cached snapshot even when the file is untouched.
+                DateTime day1 = new DateTime(2025, 3, 1, 10, 0, 0, DateTimeKind.Local);
+                File.Delete(Path.Combine(root, "ncm_music_stats.json"));
+                add("r1", "跨日", day1.AddHours(-1));
+                add("r2", "跨日", day1.AddHours(-2));
+                add("r3", "去年", day1.AddYears(-1));
+                object savedSource = nowSource.GetValue(null);
+                try
+                {
+                    DateTime clock = day1;
+                    nowSource.SetValue(null, (Func<DateTime>)(() => clock));
+                    snap = snapshot.Invoke(null, null);
+                    string rollFile = Path.Combine(root, "ncm_music_stats.json");
+                    DateTime stampBefore = File.GetLastWriteTimeUtc(rollFile);
+                    long lengthBefore = new FileInfo(rollFile).Length;
+                    if (number(snap, "Today") != 2 || number(snap, "Year") != 2 || number(snap, "Total") != 3
+                        || titleOf(snap, "Top") != "跨日")
+                    {
+                        Fail("music stats rollover: day1 snapshot = today " + number(snap, "Today") + ", year "
+                            + number(snap, "Year") + ", total " + number(snap, "Total") + ", top " + titleOf(snap, "Top"));
+                        return;
+                    }
+                    clock = day1.AddDays(1);
+                    snap = snapshot.Invoke(null, null);
+                    if (number(snap, "Today") != 0 || number(snap, "Year") != 2 || number(snap, "Total") != 3
+                        || titleOf(snap, "Top") != "跨日")
+                    {
+                        Fail("music stats rollover: next day must recompute Today=0 while keeping this year's rows (today="
+                            + number(snap, "Today") + ", year=" + number(snap, "Year") + ", top=" + titleOf(snap, "Top") + ")");
+                        return;
+                    }
+                    if (File.GetLastWriteTimeUtc(rollFile) != stampBefore || new FileInfo(rollFile).Length != lengthBefore)
+                    {
+                        Fail("music stats rollover: test file changed during the rollover check");
+                        return;
+                    }
+                    clock = day1.AddYears(1);
+                    snap = snapshot.Invoke(null, null);
+                    string topNextYear = titleOf(snap, "Top") ?? "";
+                    if (number(snap, "Today") != 0 || number(snap, "Year") != 0 || number(snap, "Total") != 3
+                        || topNextYear != "")
+                    {
+                        Fail("music stats rollover: next year must recompute Year=0 and clear the prior-year top (today="
+                            + number(snap, "Today") + ", year=" + number(snap, "Year") + ", total=" + number(snap, "Total")
+                            + ", top=\"" + topNextYear + "\")");
+                        return;
+                    }
+                }
+                finally
+                {
+                    nowSource.SetValue(null, savedSource);
                 }
 
                 // Equal counts must break toward the title with the newer last play, not the first.
@@ -22215,6 +24588,22 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("music stats: ncm_state.txt must carry music_stats= and a bare music_top=晴天:\n" + state);
                     return;
                 }
+                // Publish must keep working when the stats file has corrupt/out-of-range ticks.
+                var broken = new List<Dictionary<string, object>>
+                {
+                    new Dictionary<string, object> { { "id", "bad" }, { "title", "坏" }, { "ticks", -7L } },
+                    new Dictionary<string, object> { { "id", "over" }, { "title", "越" }, { "ticks", long.MaxValue } },
+                    new Dictionary<string, object> { { "title", "稳健" }, { "ticks", DateTime.Now.Date.AddHours(12).Ticks } }
+                };
+                File.WriteAllText(Path.Combine(stateRoot, "ncm_music_stats.json"),
+                    new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(broken), Encoding.UTF8);
+                publish.Invoke(engine, null);
+                state = File.ReadAllText(Path.Combine(stateRoot, "ncm_state.txt"));
+                if (!state.Contains("music_stats=") || !state.Contains("music_top=稳健\n"))
+                {
+                    Fail("music stats: Publish must ignore corrupt/out-of-range ticks and report the valid row:\n" + state);
+                    return;
+                }
             }
             finally
             {
@@ -22222,7 +24611,7 @@ namespace Hd2Qd.HD2Music.Verify
                 try { ((IDisposable)engine).Dispose(); } catch { }
                 try { Directory.Delete(stateRoot, true); } catch { }
             }
-            Pass("music stats strings, local date/year counts, tie-break, 2000 cap and 1.5.3 state rows are pinned");
+            Pass("music stats strings, play-id persistence, title grouping, corrupt-tick skip, day/year rollover, local counts, tie-break, 2000 cap and 1.5.3 state rows are pinned");
         }
 
         /// <summary>Giving up on playback used to leave <c>_playbackFault</c> empty, so the 1.5.3
@@ -22502,17 +24891,20 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string load = MethodBody(engine, "private void LoadLyrics(string song, string localPath = \"\")");
+            string load = MethodBody(engine, "private void LoadLyrics(string song, string localPath = \"\", int playEpoch = int.MinValue)");
             if (load == null)
             {
                 Fail("audit guards: LoadLyrics signature changed");
                 return;
             }
             int revisionWrite = load.IndexOf("_lyricPreviewRevision = revision;", StringComparison.Ordinal);
-            int lockBefore = load.LastIndexOf("lock (_lock)", revisionWrite, StringComparison.Ordinal);
-            if (revisionWrite < 0 || lockBefore < 0 || load.IndexOf('}', lockBefore) < revisionWrite)
+            int revisionGuard = revisionWrite < 0 ? -1
+                : load.LastIndexOf("if (playEpoch != int.MinValue && !PlayEpochCurrent(playEpoch))", revisionWrite, StringComparison.Ordinal);
+            bool revisionLocked = revisionWrite >= 0
+                && LockSpans(load, "_lock").Any(span => span[0] < revisionWrite && revisionWrite < span[1]);
+            if (!revisionLocked || revisionGuard < 0)
             {
-                Fail("audit guards: the preview revision write must be under _lock like Publish's read");
+                Fail("audit guards: the preview revision write must be under _lock and gated by playEpoch like Publish's read");
                 return;
             }
             foreach (string marker in new[] { "private string _playAckSession = \"\";", "string CurrentAckSession()", "_playAckSession = CurrentAckSession();" })
@@ -22536,12 +24928,34 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             string stats = File.ReadAllText(SourceOf("src", "MusicStats.cs"));
-            if (stats.Contains("public string Id;") || stats.Contains("{ \"id\", item.Id }"))
+            string statsCode = WithoutComments(stats);
+            if (!stats.Contains("public string Id = \"\";")
+                || !stats.Contains("{ \"id\", item.Id ?? \"\" }")
+                || !stats.Contains("Id = Util.Clean(id)")
+                || !stats.Contains("Id = Util.Str(obj, \"id\", \"\")")
+                || !statsCode.Contains("counts.TryGetValue(item.Title")
+                || !statsCode.Contains("latest.TryGetValue(item.Title")
+                || statsCode.Contains("counts.TryGetValue(item.Id")
+                || statsCode.Contains("latest.TryGetValue(item.Id"))
             {
-                Fail("audit guards: the unused persisted PlayEvent.Id field/key must stay deleted");
+                Fail("audit guards: MusicStats must persist PlayEvent.Id while grouping/top stay title-based");
                 return;
             }
-            Pass("audit guards: volatile opt-in, locked preview revision, session ack and manifest scan are pinned");
+            string accept = MethodBody(engine, "private bool AcceptSession(long generation, Session session, AccountInfo account, List<Playlist> lists)");
+            if (accept == null
+                || !WithoutComments(accept).Contains("if (generation != _authGeneration)"))
+            {
+                Fail("audit guards: AcceptSession must take the auth generation and reject stale callbacks atomically");
+                return;
+            }
+            if (Regex.IsMatch(engine, @"\b_resumeAt\b|\b_postFaultRetry\b")
+                || File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("_maniaCard")
+                || File.ReadAllText(SourceOf("src", "PlayerView.cs")).Contains("_maniaRequestSeq"))
+            {
+                Fail("audit guards: removed dead playback/maniac fields must stay deleted");
+                return;
+            }
+            Pass("audit guards: volatile opt-in, locked preview revision, session ack, generation-gated AcceptSession and manifest scan are pinned");
         }
 
         /// <summary>A new play request must cut an in-flight opt-in lyric chain from the caller's

@@ -691,5 +691,7 @@
   "联网补词：已关闭": "Online lyrics: off",
   "联网补词：查询中…": "Online lyrics: searching…",
   "联网补词：已匹配": "Online lyrics: matched",
-  "联网补词：未找到歌词": "Online lyrics: no lyrics found"
+  "联网补词：未找到歌词": "Online lyrics: no lyrics found",
+  "退出游戏时停止播放": "Stop playback when the game exits",
+  "退出播放": "On game exit"
 }

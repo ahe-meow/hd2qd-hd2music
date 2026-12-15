@@ -625,9 +625,9 @@ internal sealed class SmtcSession
 	/// Production always reads GlobalSystemMediaTransportControlsSessionMediaProperties.Thumbnail.</summary>
 	internal static Func<object, byte[]> ThumbnailSource;
 
-	/// <summary>Read at most max bytes, with a hard ceiling so a hostile thumbnail cannot allocate
-	/// megabytes inside the 200 ms state loop. A partially copied image is useless: return null
-	/// when the source has more than the cap.</summary>
+	/// <summary>Copy at most max bytes, with a hard ceiling so a hostile thumbnail cannot allocate
+	/// megabytes inside the 200 ms state loop. Returns the truncated prefix when the source is
+	/// larger than max (or null when the input is null or max is not positive).</summary>
 	internal static byte[] CopyBounded(Stream input, int max)
 	{
 		if (input == null || max <= 0)

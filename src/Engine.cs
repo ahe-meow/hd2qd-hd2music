@@ -126,6 +126,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	internal static string RustLockRootOverride;
 
+	/// <summary>Test seams that redirect helper-state probing away from the real LocalAppData
+	/// roots (ncm_state.txt); null or empty uses the production root.</summary>
+	internal static string RustDataRootOverride;
+
+	internal static string RustModRootOverride;
+
 	/// <summary>Test seam that replaces the 1.5.0 helper's Data root while probing its
 	/// default Music folder; null uses the real LocalAppData Data root.</summary>
 	internal static string UpstreamMusicRootOverride;
@@ -133,6 +139,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	static string UpstreamDataRoot => UpstreamMusicRootOverride
 		?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
 			"HD2Music-RustPreview", "Data");
+
+	/// <summary>The helper state roots with the same override fallback StateRootWithFreshFile uses:
+	/// an empty or null test override falls back to the production LocalAppData root. DataHub is
+	/// built from these so a test engine calling Start()/LoopRun() never probes or writes the real
+	/// handshake directories.</summary>
+	static string EffectiveRustDataRoot => string.IsNullOrEmpty(RustDataRootOverride) ? RustDataRoot : RustDataRootOverride;
+
+	static string EffectiveRustModRoot => string.IsNullOrEmpty(RustModRootOverride) ? RustModRoot : RustModRootOverride;
 
 	public readonly string Root;
 
@@ -173,6 +187,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private readonly object _lock = new object();
 
 	private readonly BlockingCollection<Action> _queue = new BlockingCollection<Action>();
+
+	// Playback epoch: bumped by every new play intent and on Stop/cancel. A posted action
+	// inherits the epoch captured at enqueue, so an older StartPlayAt, Recover retry or queued
+	// playback action cannot revive playback after a Stop or a newer play request. The epoch gate
+	// only serializes the epoch check plus Player.Start against Stop's bump plus Player.Close;
+	// it is never Engine's _lock, so a slow close cannot block state readers.
+	private int _playEpoch;
+
+	// Playback epoch that owns the stream currently loaded in the player. Auto-continuations
+	// posted from Step() belong to the stream that just ended, not to whichever intent is
+	// current when its outcome is finally read: a newer play landing in between must not have
+	// its epoch stamped onto the old stream's repeat/advance/recover. A seamless prefetch or
+	// automix transition stays inside the same play intent, so the epoch is unchanged there.
+	private int _streamEpoch;
+
+	private readonly object _playGate = new object();
+
+	[ThreadStatic]
+	private static bool _hasCarriedPlayEpoch;
+
+	[ThreadStatic]
+	private static int _carriedPlayEpoch;
 
 	private readonly Stopwatch _clock = Stopwatch.StartNew();
 
@@ -308,8 +344,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private int _resumeAttempts;
 
-	private double _resumeAt;
-
 	/// <summary>The line that stands in for a lyric while a track the service will not serve is
 	/// being announced, and the moment it has been on screen long enough to read.</summary>
 	private string _blocked;
@@ -320,6 +354,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// "playing" for a moment after a skip starts, so the pending advance cannot be judged by
 	/// the published state: it is due while this index is still the one selected.</summary>
 	private int _blockedIndex = -1;
+
+	// Playback epoch that announced the skip. AdvanceBlocked moves on only while that intent is
+	// still current: a newer play landing before the advance runs must not be skipped by it.
+	private int _blockedEpoch;
 
 	/// <summary>Unplayable tracks in a row: a queue where nothing plays must stop, not cycle.</summary>
 	private int _blockedCount;
@@ -424,7 +462,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	int _queueMatchFirst = 1;
 	int _queueMatchCount;
 	bool _uiOpen;
-	bool _postFaultRetry;
 	string _audioDeviceKey = "";
 	string _audioOutput = "";
 	bool _audioFallback;
@@ -512,6 +549,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private int _recommendOffset;
 
+	private int _recommendSerial;
+
 	private bool _accountLoading;
 
 	private string _quality = "standard";
@@ -521,6 +560,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private bool _automix = true;
 
 	private bool _lyricsEnabled = true;
+
+	// 1.5.4 lets the listener choose whether closing the game stops playback. Default ON
+	// matches the helper's "退出游戏时停止播放 · 开"; the pick file preserves F7/UI choices.
+	private bool _stopOnGameExit = true;
+
+	private int _gamePidSeen;
 
 	// Plugin-owned online-lyric opt-in, restored from its own pick file on every start.
 	// Only SetOnlineLyricMatch writes the file; a load or programmatic sync never does.
@@ -1300,7 +1345,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_spatialEnabled = Util.ReadText(ModPath("ncm_spatial.txt"))?.Trim() == "1";
 		_spatial.Enabled = _spatialEnabled;
 		Player.GameWatch.Start();
-		_dataHub = new DataHub(Root, RustDataRoot, RustModRoot, delegate
+		_dataHub = new DataHub(Root, EffectiveRustDataRoot, EffectiveRustModRoot, delegate
 		{
 			return Player.GameWatch.Pid;
 		}, delegate(string key)
@@ -1512,12 +1557,102 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		int epoch = CurrentPlayEpoch();
+		Action wrapped = delegate
+		{
+			WithScheduledPlayEpoch(epoch, action);
+		};
 		try
 		{
-			_queue.Add(action);
+			_queue.Add(wrapped);
 		}
 		catch
 		{
+		}
+	}
+
+	/// <summary>Queue work that was validated under the epoch its caller captured instead of
+	/// whatever epoch is current at enqueue time. A Stop or newer play landing between that
+	/// validation and this call must win: the wrapped action carries the old epoch, so its
+	/// PlayEpochCurrent checks reject it instead of restarting playback.</summary>
+	private void PostAtEpoch(int epoch, Action action)
+	{
+		if (_stopped || action == null)
+		{
+			return;
+		}
+		Action wrapped = delegate
+		{
+			WithScheduledPlayEpoch(epoch, action);
+		};
+		try
+		{
+			_queue.Add(wrapped);
+		}
+		catch
+		{
+		}
+	}
+
+	/// <summary>Bump the playback epoch for a new play intent on the caller's thread. Inside a
+	/// posted action the new epoch also becomes the carried epoch, so work posted from here
+	/// belongs to the new intent instead of the older action's.</summary>
+	private int BeginPlayIntent()
+	{
+		int epoch = Interlocked.Increment(ref _playEpoch);
+		if (_hasCarriedPlayEpoch)
+		{
+			_carriedPlayEpoch = epoch;
+		}
+		return epoch;
+	}
+
+	/// <summary>Begin a play intent only when the epoch observed before a slow step is still
+	/// current. The compare-exchange makes a Stop or newer play that landed between the
+	/// observation and the bump win instead of being overwritten by a stale click.</summary>
+	private bool TryBeginPlayIntent(int observedEpoch, out int epoch)
+	{
+		int next = Interlocked.CompareExchange(ref _playEpoch, observedEpoch + 1, observedEpoch);
+		if (next != observedEpoch)
+		{
+			epoch = 0;
+			return false;
+		}
+		epoch = observedEpoch + 1;
+		if (_hasCarriedPlayEpoch)
+		{
+			_carriedPlayEpoch = epoch;
+		}
+		return true;
+	}
+
+	private int CurrentPlayEpoch()
+	{
+		return _hasCarriedPlayEpoch ? _carriedPlayEpoch : Volatile.Read(ref _playEpoch);
+	}
+
+	private bool PlayEpochCurrent(int epoch)
+	{
+		return epoch == Volatile.Read(ref _playEpoch);
+	}
+
+	/// <summary>Run playback work under the epoch its intent captured. Synchronous callers use
+	/// this to keep a Stop between their entry check and the slow network load from being read
+	/// as the current intent when they later reach Player.Start.</summary>
+	private void WithScheduledPlayEpoch(int epoch, Action action)
+	{
+		bool previousHas = _hasCarriedPlayEpoch;
+		int previousEpoch = _carriedPlayEpoch;
+		_hasCarriedPlayEpoch = true;
+		_carriedPlayEpoch = epoch;
+		try
+		{
+			action();
+		}
+		finally
+		{
+			_hasCarriedPlayEpoch = previousHas;
+			_carriedPlayEpoch = previousEpoch;
 		}
 	}
 
@@ -1552,7 +1687,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return;
 		}
 		int number = Interlocked.Increment(ref _commandSerial);
-		string file = ModCmdPath("ncm_cmd_hd2qd_" + number.ToString(CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
+		// 1.5.4's helper reads commands from the data root whose fresh ncm_state.txt it owns
+		// (%LOCALAPPDATA%\HD2Music); DataHub.ModRoot can still point at the legacy root while
+		// the helper has not handshaked, which would drop commands sent during a helper session.
+		string root = StateRootWithFreshFile();
+		string file = Path.Combine(root, "ncm_cmd_hd2qd_" + number.ToString(CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
 		try
 		{
 			Util.AtomicWrite(file, line + "\n");
@@ -2373,6 +2512,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			all = _localTracks.OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase).ToArray();
 		}
+		// This entry point posts StartPlayAt directly instead of going through Play/StartPlay:
+		// cut an in-flight opt-in lyric chain on the caller's thread so it cannot delay the click.
+		Interlocked.Increment(ref _lyricRequestSerial);
+		int epoch = BeginPlayIntent();
+		int index;
 		lock (_lock)
 		{
 			_queueTracks.Clear();
@@ -2385,13 +2529,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					CoverStamp = item.CoverStamp ?? ""
 				});
 			}
-			_index = Math.Max(0, all.ToList().FindIndex(x => x.Id == id));
+			index = Math.Max(0, all.ToList().FindIndex(x => x.Id == id));
+			_index = index;
 			_currentListId = "local";
 			_currentList = I18n.Text("本地音乐");
 			_queueRevision++;
 			_localPlaying = true;
 		}
-		StartPlayAt(_index, 0.0);
+		WithScheduledPlayEpoch(epoch, delegate
+		{
+			StartPlayAt(index, 0.0);
+		});
 	}
 
 	/// <summary>The one queue-filter predicate, shared by the engine's count/publish paths and the
@@ -2848,6 +2996,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		if (action == "continue")
 		{
+			// A Stop or newer play during LoadHistory or the slow cover lookup must cancel this click.
+			int observedEpoch = CurrentPlayEpoch();
 			LoadHistory();
 			if (_historyCheckpoint == null || !_historyCheckpoint.TryGetValue("tracks", out object rows) || !(rows is IEnumerable<object> list))
 			{
@@ -2903,6 +3053,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				Notice(I18n.Text("没有可继续的播放记录"));
 				return;
 			}
+			if (!TryBeginPlayIntent(observedEpoch, out int epoch))
+			{
+				return;
+			}
+			Interlocked.Increment(ref _lyricRequestSerial);
 			int index = Math.Max(0, Math.Min(tracks.Count - 1, _historyCheckpoint.ContainsKey("index") ? (int)Util.Long(_historyCheckpoint, "index", 0) : 0));
 			lock (_lock)
 			{
@@ -2912,7 +3067,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_currentList = Util.Str(_historyCheckpoint, "name");
 				_queueRevision++;
 			}
-			StartPlayAt(index, Math.Max(0.0, _resumePos));
+			WithScheduledPlayEpoch(epoch, delegate
+			{
+				StartPlayAt(index, Math.Max(0.0, _resumePos));
+			});
 			return;
 		}
 		if (action == "remove" && PlayableHistoryId(arg))
@@ -2945,18 +3103,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			Notice(I18n.Text("最近播放里没有这首歌"));
 			return;
 		}
+		// A Stop or newer play during the slow track lookup must cancel this click.
+		int observedEpoch = CurrentPlayEpoch();
 		int index;
 		lock (_lock)
 		{
 			index = QueueIndexOf(_queueTracks, item.Id);
-			if (index >= 0)
-			{
-				_localPlaying = !string.IsNullOrEmpty(item.Path);
-			}
 		}
 		if (index >= 0)
 		{
-			StartPlayAt(index, 0.0);
+			if (!TryBeginPlayIntent(observedEpoch, out int queuedEpoch))
+			{
+				return;
+			}
+			Interlocked.Increment(ref _lyricRequestSerial);
+			lock (_lock)
+			{
+				_localPlaying = !string.IsNullOrEmpty(item.Path);
+			}
+			WithScheduledPlayEpoch(queuedEpoch, delegate
+			{
+				StartPlayAt(index, 0.0);
+			});
 			return;
 		}
 		bool local = !string.IsNullOrEmpty(item.Path);
@@ -2997,6 +3165,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				return;
 			}
 		}
+		if (!TryBeginPlayIntent(observedEpoch, out int epoch))
+		{
+			return;
+		}
+		Interlocked.Increment(ref _lyricRequestSerial);
 		lock (_lock)
 		{
 			bool hadQueue = _queueTracks.Count > 0;
@@ -3010,7 +3183,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_currentList = I18n.Text("最近播放");
 			}
 		}
-		StartPlayAt(index, 0.0);
+		WithScheduledPlayEpoch(epoch, delegate
+		{
+			StartPlayAt(index, 0.0);
+		});
 	}
 
 	internal static int QueueIndexOf(List<Track> queue, string id)
@@ -3108,16 +3284,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			NotebookBump();
 			return;
 		}
-		_postFaultRetry = true;
-		Post(delegate
+		int epoch = BeginPlayIntent();
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			lock (_lock)
+			Post(delegate
 			{
-				_resumeAttempts++;
-			}
-			StartPlayAt(Math.Max(0, _index), 0.0, keepResumeAttempts: true);
-			_playbackFault = "";
-			NotebookBump();
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
+				lock (_lock)
+				{
+					_resumeAttempts++;
+				}
+				StartPlayAt(Math.Max(0, _index), 0.0, keepResumeAttempts: true);
+				_playbackFault = "";
+				NotebookBump();
+			});
 		});
 	}
 
@@ -3301,6 +3484,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			rows.Add("list_id=" + Util.Clean(_currentListId));
 			rows.Add("track_first=" + _trackFirst.ToString(CultureInfo.InvariantCulture));
+			// 1.5.4's helper writes this row in both ncm_state.txt and ncm_browser.txt
+			rows.Add("stop_on_game_exit=" + (_stopOnGameExit ? "1" : "0"));
 			rows.Add("queue_revision=" + _queueRevision.ToString(CultureInfo.InvariantCulture));
 			rows.Add("queue_query=" + Util.Clean(_queueQuery));
 			_queueMatchCount = _queueQuery.Length == 0 ? 0 : _queueTracks.Count(t => QueueMatch(t, _queueQuery));
@@ -3666,6 +3851,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (owned && restoreQueue && Player != null && !string.IsNullOrEmpty(media) && token != null
 			&& token == Player.GameWatch.Token)
 		{
+			// Restoring the queue replaces whatever play intent owns playback now (a Stop during
+			// the chart, or an auto-next/Recover left over from before it): open a fresh intent so
+			// stale work goes away, and publish the epoch that owns the restored stream so Step can
+			// still auto-advance when the song ends.
+			int epoch = BeginPlayIntent();
 			try
 			{
 				double duration = 0.0;
@@ -3673,16 +3863,36 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					duration = _queueTracks[_index].Duration;
 				}
+				bool started = false;
 				ApplyAudioDevice();
-				if (Player.Start(media, token, position, state == "paused", duration))
+				lock (_playGate)
 				{
-					lock (_lock)
+					if (!PlayEpochCurrent(epoch))
 					{
-						_state = string.IsNullOrEmpty(state) ? "playing" : state;
-						_notice = "";
-						_resumePosition = null;
+						// a Stop or newer play superseded the restore: leave playback to it
+						return;
 					}
-					restored = true;
+					started = Player.Start(media, token, position, state == "paused", duration);
+					if (!PlayEpochCurrent(epoch))
+					{
+						// a newer play or Stop landed while Start blocked on the gate
+						if (started)
+						{
+							Player.Close();
+						}
+						return;
+					}
+					if (started)
+					{
+						Volatile.Write(ref _streamEpoch, epoch);
+						lock (_lock)
+						{
+							_state = string.IsNullOrEmpty(state) ? "playing" : state;
+							_notice = "";
+							_resumePosition = null;
+						}
+						restored = true;
+					}
 				}
 			}
 			catch
@@ -3727,13 +3937,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	/// <summary>Only commands that cannot start a second decoder or move the displaced queue slot
 	/// survive while a chart owns StreamPlayer: chart lifecycle, snapshots, safe history checks and
-	/// removals, room, view, volume and audio-device setup (spec 1.6). history_play/history_continue
-	/// call StartPlayAt and are refused, as is the whole transport set. Everything else is refused.</summary>
+	/// removals, room, view, volume and audio-device setup (spec 1.6). stop and stop_on_game_exit
+	/// are allowed because the mod sends the former from on_disable on game exit: it must reach
+	/// HandleGameExit, which tears the run down (EndManiaRun(false)) before stopping instead of
+	/// letting the keep deadline restore the displaced queue song. history_play/history_continue
+	/// call StartPlayAt and are refused, as is the rest of the transport set. Everything else is
+	/// refused.</summary>
 	private static bool ManiaCommandAllowed(string command)
 	{
 		return command == "mania" || command == "ui_view" || command == "together" || command == "room"
 			|| command == "vol_set" || command == "history_check" || command == "history_remove"
-			|| command == "audio_devices" || command == "audio_device" || command == "audio_test";
+			|| command == "audio_devices" || command == "audio_device" || command == "audio_test"
+			|| command == "stop" || command == "stop_on_game_exit";
 	}
 
 	/// <summary>The mod sends its next-frame intent through ncm_cmd_*; keep is a deadline
@@ -3922,26 +4137,78 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				double duration = _mania.Session.End / 1000.0;
 				object token = _mania.Session.Token;
 				bool started;
-				if (ManiaAudioStart != null)
-				{
-					started = ManiaAudioStart(media, token, duration);
-				}
-				else if (Player == null || token == null)
+				if (ManiaAudioStart == null && (Player == null || token == null))
 				{
 					started = false;
 				}
 				else
 				{
-					try
-					{
-						ApplyAudioDevice();
-						// Start() closes the previous source itself. Stopping here first would kill
-						// the displaced queue even when the chart decode then fails.
-						started = Player.Start(media, token, 0.0, false, duration);
-					}
-					catch
+					// The chart taking over the player is a non-user playback replacement: open a
+					// fresh play intent so queue auto-next/Recover queued for the displaced stream
+					// goes stale, then publish the epoch that owns the chart stream.
+					int epoch = BeginPlayIntent();
+					if (ManiaAudioStart != null)
 					{
 						started = false;
+						try
+						{
+							lock (_playGate)
+							{
+								if (PlayEpochCurrent(epoch))
+								{
+									started = ManiaAudioStart(media, token, duration);
+									if (!PlayEpochCurrent(epoch))
+									{
+										started = false;
+									}
+									else if (started)
+									{
+										Volatile.Write(ref _streamEpoch, epoch);
+									}
+								}
+							}
+						}
+						catch
+						{
+							started = false;
+						}
+					}
+					else
+					{
+						started = false;
+						try
+						{
+							ApplyAudioDevice();
+							lock (_playGate)
+							{
+								if (PlayEpochCurrent(epoch))
+								{
+									// Start() closes the previous source itself. Stopping here first
+									// would kill the displaced queue even when the chart decode then
+									// fails.
+									started = Player.Start(media, token, 0.0, false, duration);
+									if (!PlayEpochCurrent(epoch))
+									{
+										if (started)
+										{
+											// a newer play or Stop landed while Start blocked on the gate
+											Player.Close();
+										}
+										started = false;
+									}
+									else if (started || Player.Active)
+									{
+										// a successful chart start owns the stream; a failed one that
+										// left the queue playing keeps its end attribution current
+										Volatile.Write(ref _streamEpoch, epoch);
+									}
+								}
+							}
+						}
+						catch
+						{
+							started = false;
+						}
 					}
 				}
 				// Ownership begins only when chart audio actually took over StreamPlayer. Until
@@ -4017,7 +4284,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	string StateRootWithFreshFile()
 	{
 		long now = Epoch();
-		string[] roots = { RustDataRoot, RustModRoot, Root };
+		string[] roots =
+		{
+			EffectiveRustDataRoot,
+			EffectiveRustModRoot,
+			Root
+		};
 		foreach (string root in roots)
 		{
 			string text = Util.ReadText(Path.Combine(root, "ncm_state.txt"));
@@ -4199,6 +4471,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		obj.Quality = Value(state, "quality");
 		obj.Order = Value(state, "order");
 		obj.LyricsEnabled = Value(state, "lyrics_on") == "1";
+		obj.StopOnGameExit = Value(state, "stop_on_game_exit") != "0";
 		obj.Automix = Value(state, "automix") == "1";
 		obj.SeekReady = Value(state, "seek_ready") == "1";
 		obj.PreviousLyric = Value(state, "previous_lyric");
@@ -4381,6 +4654,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					int was = _lockHolder;
 					if (TryLock())
 					{
+						// The helper owned the shared stop_on_game_exit.txt while locked out;
+						// re-resolve now so a change made there survives the handoff.
+						SyncStopOnGameExit();
 						lock (_lock)
 						{
 							_notice = "";
@@ -4500,6 +4776,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		// The tick epoch is no longer captured here: a Player.Result() outcome belongs to the
+		// stream that produced it (_streamEpoch), not to whatever play intent is current when
+		// this tick reads the player. A Stop or newer play processed during the tick or landing
+		// before the follow-up still cancels it through PlayEpochCurrent(streamEpoch) and the
+		// epoch each posted action carries.
+		DetectGameExit();
 		ProcessCommands();
 		SpatialTick();
 		if (Player != null)
@@ -4515,38 +4797,51 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		CheckAudition();
 		if (Player != null)
 		{
+			// Read the owning stream's epoch before Result(): Result() closes the ended stream
+			// (joining its decoder), which gives a concurrently starting newer play time to
+			// publish its own epoch. Capturing after that would stamp the old outcome with the
+			// new epoch and let its auto-continuation run behind and skip the new track.
+			int streamEpoch = Volatile.Read(ref _streamEpoch);
 			int? num = Player.Result();
-			if (num.HasValue && _state != "idle")
+			if (num.HasValue && _state != "idle" && Volatile.Read(ref _streamEpoch) == streamEpoch)
 			{
 				if (num == 0)
 				{
 					if (_audition)
 					{
 						// the fragment reached the end of the file: repeat it, do not advance
-						int again;
-						double from;
-						lock (_lock)
+						if (PlayEpochCurrent(streamEpoch))
 						{
-							again = _index;
-							from = _auditionStart;
+							int again;
+							double from;
+							lock (_lock)
+							{
+								again = _index;
+								from = _auditionStart;
+							}
+							PostAtEpoch(streamEpoch, delegate
+							{
+								StartPlayAt(again, from);
+							});
 						}
-						Post(delegate
-						{
-							StartPlayAt(again, from);
-						});
 					}
-					else
+					else if (PlayEpochCurrent(streamEpoch))
 					{
-						int next = NextPosition(manual: false);
-						Post(delegate
+						// The epoch gate inside NextPosition makes a Stop between the check
+						// above and the shuffle plan mutation win; no auto-next is posted then.
+						int next = NextPosition(manual: false, epoch: streamEpoch);
+						if (next >= 0)
 						{
-							StartPlay(next);
-						});
+							PostAtEpoch(streamEpoch, delegate
+							{
+								StartPlay(next);
+							});
+						}
 					}
 				}
-				else
+				else if (PlayEpochCurrent(streamEpoch))
 				{
-					Post(delegate
+					PostAtEpoch(streamEpoch, delegate
 					{
 						Recover();
 					});
@@ -4819,6 +5114,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		UiState.OnlineLyricMatch = _onlineLyricMatch;
 		// the helper owns the state file when it holds the lock; never follow from here
 		_smtcFollow = !_lockedOut && ReadSetting("ncm_plugin_smtc.txt", "0") == "1";
+		// 1.5.4 syncs the switch with the helper through the shared stop_on_game_exit.txt: the
+		// plugin's pick file holds the listener's explicit choice and wins, the shared file is
+		// the fallback (absent means ON, matching the mod default).
+		SyncStopOnGameExit();
 		int savedVolume = 65;
 		if (int.TryParse(ReadSetting("ncm_volume.txt", null), NumberStyles.Integer,
 			CultureInfo.InvariantCulture, out int volume))
@@ -4828,6 +5127,25 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			Player.Volume = savedVolume;
+		}
+	}
+
+	/// <summary>Resolve and mirror the 1.5.4 "stop on game exit" switch from the plugin's pick
+	/// file and the helper's shared file. Called at load and again after a retry takes the lock
+	/// from a helper, so the helper's own change is not reverted to the startup value. While
+	/// locked out the helper owns the shared file: it is read as fallback, never written.</summary>
+	private void SyncStopOnGameExit()
+	{
+		string stopOnGameExitPick = ReadSetting("ncm_stop_on_game_exit_pick.txt", null);
+		bool value = stopOnGameExitPick == "1"
+			|| (stopOnGameExitPick != "0" && ReadSetting("stop_on_game_exit.txt", "1") != "0");
+		lock (_lock)
+		{
+			_stopOnGameExit = value;
+		}
+		if (!_lockedOut)
+		{
+			WriteSetting("stop_on_game_exit.txt", value ? "1" : "0");
 		}
 	}
 
@@ -5005,6 +5323,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				LyricOffsetMs = (int)Math.Round(_lyricOffset),
 				Position = num,
 				Automix = _automix,
+				StopOnGameExit = _stopOnGameExit,
 				Seeking = _seeking,
 				Audition = _audition,
 				LyricRows = new List<LyricLine>(_lyricsRows),
@@ -5454,8 +5773,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 							return;
 						}
 					}
-					candidate.Save();
-					AcceptSession(candidate, accountInfo, lists);
+					if (!AcceptSession(generation, candidate, accountInfo, lists))
+					{
+						return;
+					}
 				}
 				else
 				{
@@ -5646,8 +5967,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						return;
 					}
 				}
-				candidate.Save();
-				AcceptSession(candidate, accountInfo, lists);
+				if (!AcceptSession(generation, candidate, accountInfo, lists))
+				{
+					return;
+				}
 				lock (_lock)
 				{
 					if (generation != _authGeneration)
@@ -5661,16 +5984,30 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (generation != _authGeneration)
+					{
+						return;
+					}
 					_cookieNotice = "Cookie 验证失败，原登录状态已保留（" + ex.Message + "）";
 				}
 			}
 		});
 	}
 
-	private void AcceptSession(Session session, AccountInfo account, List<Playlist> lists)
+	/// <summary>Save and publish a login candidate only while its generation is still the
+	/// current auth request. The generation check, session file write and account/list switch
+	/// all happen under _lock, so a newer QR/cookie/SMS login cannot interleave between the
+	/// check and publish and then be overwritten by this older callback. Returns false when the
+	/// request was superseded, leaving the saved session, account and notice untouched.</summary>
+	private bool AcceptSession(long generation, Session session, AccountInfo account, List<Playlist> lists)
 	{
 		lock (_lock)
 		{
+			if (generation != _authGeneration)
+			{
+				return false;
+			}
+			session.Save();
 			string account2 = _account;
 			Api.Session = session;
 			_account = (string.IsNullOrEmpty(account.Nickname) ? "网易云账号" : account.Nickname);
@@ -5690,6 +6027,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				Player.Close();
 				ClearQueue(true);
 			}
+			return true;
 		}
 	}
 
@@ -5733,6 +6071,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (_previewId != id)
+					{
+						return;
+					}
 					_notice = "歌单读取失败：" + ex.Message;
 				}
 			}
@@ -5743,6 +6085,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	public void PlayPreview()
 	{
 		List<Track> copy;
+		int epoch;
 		lock (_lock)
 		{
 			if (_previewTracks.Count == 0)
@@ -5756,6 +6099,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_notice = "歌单中没有可播放的歌曲";
 				return;
 			}
+			epoch = BeginPlayIntent();
 			_queueTracks.Clear();
 			_queueTracks.AddRange(copy);
 			_queueRevision++;
@@ -5766,7 +6110,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_state = "idle";
 			_notice = "";
 		}
-		StartPlay(0);
+		WithScheduledPlayEpoch(epoch, delegate
+		{
+			StartPlay(0);
+		});
 	}
 
 	/// <summary>Append the clicked playlist row to the queue that is already playing and start it.
@@ -5778,6 +6125,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		int epoch = BeginPlayIntent();
 		int at;
 		lock (_lock)
 		{
@@ -5785,7 +6133,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_queueTracks.Add(track);
 			_queueRevision++;
 		}
-		StartPlay(at);
+		WithScheduledPlayEpoch(epoch, delegate
+		{
+			StartPlay(at);
+		});
 	}
 
 	public void AddTrackToQueue(Track track)
@@ -5832,19 +6183,34 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
-		if (!play && Player != null)
+		int epoch = BeginPlayIntent();
+		if (!play)
 		{
-			// browsing another playlist replaces the queue: stop what the old queue was playing
-			try
+			// browsing another playlist replaces the queue: stop what the old queue was playing.
+			// The close is serialized with Player.Start/Stop under _playGate and only runs while
+			// this browse intent is still current, so it cannot close a newer play's stream.
+			lock (_playGate)
 			{
-				Player.Close();
-			}
-			catch
-			{
+				if (PlayEpochCurrent(epoch) && Player != null)
+				{
+					try
+					{
+						Player.Close();
+					}
+					catch
+					{
+					}
+				}
 			}
 		}
 		lock (_lock)
 		{
+			// A newer play or Stop may have bumped the epoch before this browse/play load got
+			// here: abort silently instead of clearing a queue another intent owns.
+			if (!PlayEpochCurrent(epoch))
+			{
+				return;
+			}
 			_currentList = playlist.Name;
 			_currentListId = playlist.Id;
 			_trackFirst = 1;
@@ -5854,35 +6220,56 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_index = -1;
 			_lyricsRows.Clear();
 		}
-		Post(delegate
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			try
+			Post(delegate
 			{
-				List<Track> list = Api.Tracks(playlist.Id);
-				lock (_lock)
+				if (!PlayEpochCurrent(epoch))
 				{
-					_queueTracks.Clear();
-					_queueTracks.AddRange(list);
-					_queueRevision++;
-					_priorityNext = null;
-					_index = -1;
-					_state = "idle";
-					_notice = list.Count == 0 ? "歌单中没有歌曲"
-						: play ? "" : "已读取歌单，选择歌曲播放";
+					return;
 				}
-				if (play && list.Count > 0)
+				try
 				{
-					StartPlay(0);
+					List<Track> list = Api.Tracks(playlist.Id);
+					if (!PlayEpochCurrent(epoch))
+					{
+						return;
+					}
+					lock (_lock)
+					{
+						// A Stop or newer play may land between the outer check and this lock:
+						// a stale intent (play or browse) must not replace the queue another
+						// intent owns.
+						if (!PlayEpochCurrent(epoch))
+						{
+							return;
+						}
+						_queueTracks.Clear();
+						_queueTracks.AddRange(list);
+						_queueRevision++;
+						_priorityNext = null;
+						_index = -1;
+						_state = "idle";
+						_notice = list.Count == 0 ? "歌单中没有歌曲"
+							: play ? "" : "已读取歌单，选择歌曲播放";
+					}
+					if (play && list.Count > 0)
+					{
+						StartPlay(0);
+					}
 				}
-			}
-			catch (Exception ex)
-			{
-				lock (_lock)
+				catch (Exception ex)
 				{
-					_state = "idle";
-					_notice = "歌单读取失败，请重新选择（" + ex.Message + "）";
+					lock (_lock)
+					{
+						if (PlayEpochCurrent(epoch))
+						{
+							_state = "idle";
+							_notice = "歌单读取失败，请重新选择（" + ex.Message + "）";
+						}
+					}
 				}
-			}
+			});
 		});
 	}
 
@@ -5893,9 +6280,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			keyword = keyword.Substring(0, 60);
 		}
+		int serial;
 		lock (_lock)
 		{
 			_searchSerial++;
+			serial = _searchSerial;
 			_searchKeyword = keyword;
 			_searchResults.Clear();
 			_searchState = ((keyword.Length == 0) ? "empty" : "loading");
@@ -5914,13 +6303,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				BrowsePage<Track> page = Api.SearchTracksPage(keyword, cookies, 0);
 				lock (_lock)
 				{
-					if (_searchKeyword == keyword)
+					if (_searchSerial == serial && _searchKeyword == keyword)
 					{
 						_searchResults.Clear();
 						_searchResults.AddRange(page.Rows);
 						_searchOffset = page.Offset;
 						_searchMore = page.More ? "ready" : "end";
 						_searchState = "ready";
+						if (_notice.StartsWith("搜索失败：", StringComparison.Ordinal)
+							|| _notice.StartsWith("加载更多失败：", StringComparison.Ordinal))
+						{
+							_notice = "";
+						}
 					}
 				}
 			}
@@ -5928,12 +6322,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (_searchKeyword == keyword)
+					if (_searchSerial == serial && _searchKeyword == keyword)
 					{
 						_searchState = "error";
 						_searchMore = "error";
+						_notice = "搜索失败：" + ex.Message;
 					}
-					_notice = "搜索失败：" + ex.Message;
 				}
 			}
 		});
@@ -5973,6 +6367,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_searchResults.AddRange(page.Rows);
 						_searchOffset = page.Offset;
 						_searchMore = page.More ? "ready" : "end";
+						if (_notice.StartsWith("加载更多失败：", StringComparison.Ordinal))
+						{
+							_notice = "";
+						}
 					}
 				}
 			}
@@ -6028,6 +6426,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_radioOffset = page.Offset;
 						_radioMore = page.More ? "ready" : "end";
 						_radioState = page.Rows.Count == 0 ? "empty" : "ready";
+						if (_notice.StartsWith("电台搜索失败：", StringComparison.Ordinal)
+							|| _notice.StartsWith("电台读取失败：", StringComparison.Ordinal)
+							|| _notice == "正在获取电台…")
+						{
+							_notice = "";
+						}
 					}
 				}
 			}
@@ -6038,8 +6442,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					if (_radioSerial == serial && _radioKeyword == keyword)
 					{
 						_radioState = "error";
+						_notice = "电台搜索失败：" + ex.Message;
 					}
-					_notice = "电台搜索失败：" + ex.Message;
 				}
 			}
 		});
@@ -6144,43 +6548,66 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_notice = ((kind == "daily") ? "正在获取每日推荐…" : "正在获取私人 FM…");
 		}
 		Dictionary<string, string> cookies = Api.Session.Cookies;
-		Post(delegate
+		int epoch = BeginPlayIntent();
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			try
+			Post(delegate
 			{
-				List<Track> list = Api.PersonalizedTracks(kind, cookies);
-				if (list.Count == 0)
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
+				try
+				{
+					List<Track> list = Api.PersonalizedTracks(kind, cookies);
+					if (!PlayEpochCurrent(epoch))
+					{
+						return;
+					}
+					if (list.Count == 0)
+					{
+						lock (_lock)
+						{
+							if (!PlayEpochCurrent(epoch))
+							{
+								return;
+							}
+							_state = "idle";
+							_notice = "暂时无法获取歌曲，请稍后重试";
+							return;
+						}
+					}
+					lock (_lock)
+					{
+						if (!PlayEpochCurrent(epoch))
+						{
+							return;
+						}
+						_queueTracks.Clear();
+						_queueTracks.AddRange(list);
+						_queueRevision++;
+						_priorityNext = null;
+						_index = -1;
+						_currentListId = kind;
+						_currentList = ((kind == "daily") ? "每日推荐" : "私人 FM");
+						_trackFirst = 1;
+						_state = "idle";
+						_notice = "";
+					}
+					StartPlay(0);
+				}
+				catch (Exception ex)
 				{
 					lock (_lock)
 					{
-						_state = "idle";
-						_notice = "暂时无法获取歌曲，请稍后重试";
-						return;
+						if (PlayEpochCurrent(epoch))
+						{
+							_state = "idle";
+							_notice = "获取失败：" + ex.Message;
+						}
 					}
 				}
-				lock (_lock)
-				{
-					_queueTracks.Clear();
-					_queueTracks.AddRange(list);
-					_queueRevision++;
-					_priorityNext = null;
-					_index = -1;
-					_currentListId = kind;
-					_currentList = ((kind == "daily") ? "每日推荐" : "私人 FM");
-					_trackFirst = 1;
-					_state = "idle";
-					_notice = "";
-				}
-				StartPlay(0);
-			}
-			catch (Exception ex)
-			{
-				lock (_lock)
-				{
-					_state = "idle";
-					_notice = "获取失败：" + ex.Message;
-				}
-			}
+			});
 		});
 	}
 
@@ -6224,8 +6651,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					if (_radioSerial == serial)
 					{
 						_radioState = "error";
+						_notice = "电台读取失败：" + ex.Message;
 					}
-					_notice = "电台读取失败：" + ex.Message;
 				}
 			}
 		});
@@ -6270,6 +6697,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_radios.AddRange(page.Rows);
 					_radioOffset = page.Offset;
 					_radioMore = page.More && page.Offset > at ? "ready" : "end";
+					if (_notice.StartsWith("加载更多电台失败：", StringComparison.Ordinal))
+					{
+						_notice = "";
+					}
 				}
 			}
 			catch (Exception ex)
@@ -6279,8 +6710,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					if (_radioSerial == serial && _radioOffset == at)
 					{
 						_radioMore = "error";
+						_notice = "加载更多电台失败：" + ex.Message;
 					}
-					_notice = "加载更多电台失败：" + ex.Message;
 				}
 			}
 		});
@@ -6537,43 +6968,66 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			_notice = "正在获取电台节目…";
 		}
-		Post(delegate
+		int epoch = BeginPlayIntent();
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			try
+			Post(delegate
 			{
-				WaitForAnyPodcastSlot();
-				List<Track> list = Api.RadioPrograms(channel.Id, cookies, 0).Rows;
-				if (list.Count == 0)
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
+				try
+				{
+					WaitForAnyPodcastSlot();
+					List<Track> list = Api.RadioPrograms(channel.Id, cookies, 0).Rows;
+					if (!PlayEpochCurrent(epoch))
+					{
+						return;
+					}
+					if (list.Count == 0)
+					{
+						lock (_lock)
+						{
+							if (!PlayEpochCurrent(epoch))
+							{
+								return;
+							}
+							_notice = "电台没有可播放节目";
+							return;
+						}
+					}
+					lock (_lock)
+					{
+						if (!PlayEpochCurrent(epoch))
+						{
+							return;
+						}
+						_queueTracks.Clear();
+						_queueTracks.AddRange(list);
+						_queueRevision++;
+						_priorityNext = null;
+						_index = -1;
+						_currentListId = "radio_" + channel.Id;
+						_currentList = channel.Name;
+						_trackFirst = 1;
+						_state = "idle";
+						_notice = "";
+						_podcastChannel = "";
+					}
+					StartPlay(0);
+				}
+				catch (Exception ex)
 				{
 					lock (_lock)
 					{
-						_notice = "电台没有可播放节目";
-						return;
+						if (PlayEpochCurrent(epoch))
+						{
+							_notice = "电台读取失败：" + ex.Message;
+						}
 					}
 				}
-				lock (_lock)
-				{
-					_queueTracks.Clear();
-					_queueTracks.AddRange(list);
-					_queueRevision++;
-					_priorityNext = null;
-					_index = -1;
-					_currentListId = "radio_" + channel.Id;
-					_currentList = channel.Name;
-					_trackFirst = 1;
-					_state = "idle";
-					_notice = "";
-					_podcastChannel = "";
-				}
-				StartPlay(0);
-			}
-			catch (Exception ex)
-			{
-				lock (_lock)
-				{
-					_notice = "电台读取失败：" + ex.Message;
-				}
-			}
+			});
 		});
 	}
 
@@ -6600,9 +7054,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// The bump must happen on the caller thread: the worker may be busy with up to six
 		// sequential 8 s lyric requests before it reaches this posted StartPlay.
 		Interlocked.Increment(ref _lyricRequestSerial);
-		Post(delegate
+		int epoch = BeginPlayIntent();
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			StartPlay(index);
+			Post(delegate
+			{
+				if (PlayEpochCurrent(epoch))
+				{
+					StartPlay(index);
+				}
+			});
 		});
 	}
 
@@ -6626,9 +7087,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// The bump must happen on the caller thread: the worker may be busy with up to six
 		// sequential 8 s lyric requests before it reaches this posted StartPlay.
 		Interlocked.Increment(ref _lyricRequestSerial);
-		Post(delegate
+		int epoch = BeginPlayIntent();
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			StartPlay(index);
+			Post(delegate
+			{
+				if (PlayEpochCurrent(epoch))
+				{
+					StartPlay(index);
+				}
+			});
 		});
 	}
 
@@ -6641,12 +7109,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		int offset;
 		HashSet<string> exclude;
+		int serial;
 		lock (_lock)
 		{
 			if (more && _recommendMore != "ready" && _recommendMore != "error")
 			{
 				return;
 			}
+			serial = ++_recommendSerial;
 			_recommendState = "loading";
 			if (more)
 			{
@@ -6671,6 +7141,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					: new BrowsePage<Playlist> { Rows = Api.Recommendations(), Offset = 0, More = false };
 				lock (_lock)
 				{
+					if (_recommendSerial != serial
+						|| _recommendState != "loading"
+						|| (more ? _recommendMore != "loading" : _recommendMore != "ready"))
+					{
+						return;
+					}
 					if (!more)
 					{
 						_recommended.Clear();
@@ -6679,12 +7155,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_recommendOffset = page.Offset;
 					_recommendState = "ready";
 					_recommendMore = more ? (page.More ? "ready" : "end") : "ready";
+					if (_notice.StartsWith("推荐读取失败：", StringComparison.Ordinal))
+					{
+						_notice = "";
+					}
 				}
 			}
 			catch (Exception ex)
 			{
 				lock (_lock)
 				{
+					if (_recommendSerial != serial
+						|| _recommendState != "loading"
+						|| (more ? _recommendMore != "loading" : _recommendMore != "ready"))
+					{
+						return;
+					}
 					_recommendState = "error";
 					_recommendMore = "error";
 					_notice = "推荐读取失败：" + ex.Message;
@@ -6877,6 +7363,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// thread, now — the worker may be busy with up to six sequential 8 s HTTP calls and the
 		// queue behind it would otherwise keep painting stale rows onto the new song.
 		Interlocked.Increment(ref _lyricRequestSerial);
+		int epoch = BeginPlayIntent();
 		if (_lockedOut)
 		{
 			lock (_lock)
@@ -6886,18 +7373,35 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			DelegateTrack(index);
 			return;
 		}
-		Post(delegate
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			StartPlayAt(index, 0.0);
+			Post(delegate
+			{
+				StartPlayAt(index, 0.0);
+			});
 		});
 	}
 
 	public void StartPlay(int index)
 	{
+		// A scheduled/carried caller whose epoch was superseded by a Stop or newer play must not
+		// touch shared state on its way to StartPlayAt's own rejection: canceling lyrics or
+		// leaving audition here would disturb the new intent. Direct calls carry no epoch and
+		// keep the fresh-intent path below.
+		if (_hasCarriedPlayEpoch && !PlayEpochCurrent(CurrentPlayEpoch()))
+		{
+			return;
+		}
 		// StartPlay is reached directly from worker-side paths (radio/playlist/FM fills) as well
 		// as from the two posted podcast entries below. Bump here so every one of them cuts an
 		// in-flight opt-in lyric chain before any other work on this thread.
 		Interlocked.Increment(ref _lyricRequestSerial);
+		if (!_hasCarriedPlayEpoch)
+		{
+			// A direct call is a fresh play intent; posted/scheduled callers keep the epoch
+			// their preceding load was queued under.
+			Interlocked.Increment(ref _playEpoch);
+		}
 		if (_lockedOut)
 		{
 			lock (_lock)
@@ -6918,6 +7422,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// </summary>
 	void RefillFm(bool keepResumeAttempts, bool playImmediately = true)
 	{
+		int epoch = CurrentPlayEpoch();
 		if (_fmRefilling)
 		{
 			return;
@@ -6925,6 +7430,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_fmRefilling = true;
 		try
 		{
+			if (playImmediately && !PlayEpochCurrent(epoch))
+			{
+				return;
+			}
 			// several Next clicks and the proactive check can queue up together; one fetch
 			// serves all of them. Hammering radio/get earns a 405 and freezes the console.
 			if ((DateTime.UtcNow - _fmLastFetch).TotalSeconds < FmFetchIntervalSeconds)
@@ -6943,6 +7452,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
+					if (!PlayEpochCurrent(epoch))
+					{
+						return;
+					}
 					_state = "loading";
 					_notice = "正在获取私人 FM…";
 				}
@@ -6959,13 +7472,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					lock (_lock)
 					{
-						_notice = "获取失败：" + ex.Message;
+						if (PlayEpochCurrent(epoch))
+						{
+							_notice = "获取失败：" + ex.Message;
+						}
 					}
 				}
 			}
 			int first = -1;
 			lock (_lock)
 			{
+				if (playImmediately && !PlayEpochCurrent(epoch))
+				{
+					return;
+				}
 				if (fresh != null && fresh.Count > 0)
 				{
 					int keep = Math.Min(20, Math.Max(0, _queueTracks.Count - 1));
@@ -6988,17 +7508,27 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					lock (_lock)
 					{
-						_state = "finished";
-						_notice = "暂时无法获取歌曲，请稍后重试";
+						if (PlayEpochCurrent(epoch))
+						{
+							_state = "finished";
+							_notice = "暂时无法获取歌曲，请稍后重试";
+						}
 					}
 				}
 				return;
 			}
 			if (playImmediately)
 			{
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
 				// The retry flag belongs to the failed FM row that triggered this refill; a fresh
 				// row from PersonalizedTracks is a real new play and must be counted.
-				StartPlayAt(first, 0.0);
+				WithScheduledPlayEpoch(epoch, delegate
+				{
+					StartPlayAt(first, 0.0);
+				});
 			}
 		}
 		finally
@@ -7009,57 +7539,91 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void StartPlayAt(int index, double position, bool keepResumeAttempts = false)
 	{
-		// pressing play means the listener wants the plugin's own audio, not the external player
-		if (SmtcFollowEnabled)
+		// Posted playback carries the epoch captured at enqueue; direct callers use the current
+		// epoch under their intent scope. A stale intent must not touch state a newer play, Stop
+		// or SMTC enable has already published.
+		int epoch = CurrentPlayEpoch();
+		lock (_playGate)
 		{
-			SetSmtcFollow(false);
+			if (!PlayEpochCurrent(epoch))
+			{
+				return;
+			}
+			// pressing play means the listener wants the plugin's own audio, not the external player
+			if (SmtcFollowEnabled)
+			{
+				SetSmtcFollow(false);
+			}
 		}
 		if (_lockedOut)
 		{
 			return;
 		}
+		if (!PlayEpochCurrent(epoch))
+		{
+			return;
+		}
 		_playbackFault = "";
 		ResetMix();
-		Track track;
-		object token;
+		Track track = null;
+		object token = null;
+		bool refill = false;
 		lock (_lock)
 		{
+			if (!PlayEpochCurrent(epoch))
+			{
+				return;
+			}
 			if (index < 0 || index >= _queueTracks.Count)
 			{
 				if (_currentListId == "fm" && !_fmRefilling)
 				{
 					Util.Log("fm exhausted at " + index + " of " + _queueTracks.Count);
-					RefillFm(keepResumeAttempts);
+					refill = true;
+				}
+				else
+				{
+					_state = "finished";
+					_notice = "歌单已播完或没有更多可播歌曲";
 					return;
 				}
-				_state = "finished";
-				_notice = "歌单已播完或没有更多可播歌曲";
-				return;
 			}
-			track = _queueTracks[index];
-			RecordPosition(index);
-			_index = index;
-			// 1.5.3's online.confirm_play only opens the Now page when seek_serial differs from
-			// the serial it sent with the play, so every new play start needs a new serial.
-			_seekSerial++;
-			// a manual start (Next, a row click, F7) must consume the shuffle plan too; only
-			// the seamless prefetch used to, so every Next picked the same plan head again.
-			NoteTrackStartedLocked(_index);
-			token = Player.GameWatch.Token;
-			_state = "loading";
-			_notice = "正在加载音源…";
-			_blocked = null;
-			_lyricsRows.Clear();
-			_lyricsSong = "";
-			_seeking = false;
-			_resumePosition = null;
-			if (!keepResumeAttempts)
+			else
 			{
-				_resumeAttempts = 0;
-				_unavailable.Clear();
-				_playbackQuality = null;
-				_playbackError = "";
+				track = _queueTracks[index];
+				RecordPosition(index);
+				_index = index;
+				// 1.5.3's online.confirm_play only opens the Now page when seek_serial differs from
+				// the serial it sent with the play, so every new play start needs a new serial.
+				_seekSerial++;
+				// a manual start (Next, a row click, F7) must consume the shuffle plan too; only
+				// the seamless prefetch used to, so every Next picked the same plan head again.
+				NoteTrackStartedLocked(_index);
+				token = Player.GameWatch.Token;
+				_state = "loading";
+				_notice = "正在加载音源…";
+				_blocked = null;
+				_lyricsRows.Clear();
+				_lyricsSong = "";
+				_seeking = false;
+				_resumePosition = null;
+				if (!keepResumeAttempts)
+				{
+					_resumeAttempts = 0;
+					_unavailable.Clear();
+					_playbackQuality = null;
+					_playbackError = "";
+				}
 			}
+		}
+		if (refill)
+		{
+			RefillFm(keepResumeAttempts);
+			return;
+		}
+		if (!PlayEpochCurrent(epoch))
+		{
+			return;
 		}
 		string text;
 		try
@@ -7072,52 +7636,102 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
 				_state = "idle";
 				_notice = "音源请求失败：" + ex.Message;
 				return;
 			}
 		}
+		if (!PlayEpochCurrent(epoch))
+		{
+			return;
+		}
 		if (token != Player.GameWatch.Token)
 		{
 			lock (_lock)
 			{
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
 				_state = "idle";
 				_notice = "播放已取消";
-				return;
 			}
+			return;
 		}
 		if (string.IsNullOrEmpty(text))
 		{
 			// the service has no stream for this track at any quality: copyright, no licence,
 			// VIP only. Nothing to retry, so say why and move on.
-			AnnounceUnplayable(index);
+			if (!PlayEpochCurrent(epoch))
+			{
+				return;
+			}
+			AnnounceUnplayable(index, epoch);
 			return;
 		}
 		ApplyAudioDevice();
-		if (!Player.Start(text, token, position, paused: false, track.Duration))
+		bool started;
+		lock (_playGate)
 		{
-			lock (_lock)
+			// Stop takes this gate before bumping the epoch and closing the player: either the
+			// start wins and Stop closes it afterwards, or Stop wins and this intent aborts.
+			if (!PlayEpochCurrent(epoch))
 			{
-				_state = "idle";
-				_notice = string.IsNullOrEmpty(Player.LastError) ? "无法启动音频解码" : Player.LastError;
-				_playbackError = _notice;
-				Diagnostic("decoder-failed", "error=" + _notice);
 				return;
 			}
-		}
-		lock (_lock)
-		{
-			_state = "playing";
-			_notice = "";
-			_seeking = false;
-			_blockedCount = 0;
-			if (_resumeAttempts > 0)
+			started = Player.Start(text, token, position, paused: false, track.Duration);
+			if (!PlayEpochCurrent(epoch))
 			{
-				_recovery = "resumed:" + _resumeAttempts + ":" + Moment(position);
-				Diagnostic("playback-recovered", "attempts=" + _resumeAttempts + ",position=" + Moment(position));
+				// A Stop or newer play superseded this intent while Start blocked on the gate:
+				// close what we just started and leave state/notice to the new owner.
+				if (started)
+				{
+					Player.Close();
+				}
+				return;
+			}
+			if (started)
+			{
+				// Publish the epoch that owns this stream alongside the playing state so Step()
+				// attributes its outcome to this intent even if a newer play arrives later.
+				Volatile.Write(ref _streamEpoch, epoch);
+				lock (_lock)
+				{
+					_state = "playing";
+					_notice = "";
+					_seeking = false;
+					_blockedCount = 0;
+					if (_resumeAttempts > 0)
+					{
+						_recovery = "resumed:" + _resumeAttempts + ":" + Moment(position);
+						Diagnostic("playback-recovered", "attempts=" + _resumeAttempts + ",position=" + Moment(position));
+					}
+				}
+			}
+			else
+			{
+				lock (_lock)
+				{
+					_state = "idle";
+					_notice = string.IsNullOrEmpty(Player.LastError) ? "无法启动音频解码" : Player.LastError;
+					_playbackError = _notice;
+					Diagnostic("decoder-failed", "error=" + _notice);
+				}
 			}
 		}
-		LoadLyrics(track.Id, track.LocalPath);
+		if (!started || !PlayEpochCurrent(epoch))
+		{
+			return;
+		}
+		LoadLyrics(track.Id, track.LocalPath, epoch);
+		if (!PlayEpochCurrent(epoch))
+		{
+			return;
+		}
 		RecordHistory(track, !keepResumeAttempts);
 	}
 
@@ -7370,44 +7984,59 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	}
 
 	/// <summary>Say on the lyric line why a track cannot be played, then move on. The line is held
-	/// for a moment because the game polls ncm_state.txt: a single 200 ms write would be missed.</summary>
-	private void AnnounceUnplayable(int index)
+	/// for a moment because the game polls ncm_state.txt: a single 200 ms write would be missed.
+	/// The announcing intent's epoch gates both the state writes and Player.Close under
+	/// _playGate, so a stale worker that returns an empty stream after a newer play started
+	/// cannot clobber that play's state or close its stream.</summary>
+	private void AnnounceUnplayable(int index, int epoch)
 	{
-		lock (_lock)
+		lock (_playGate)
 		{
-			if (index < 0 || index >= _queueTracks.Count)
+			if (!PlayEpochCurrent(epoch))
 			{
 				return;
 			}
-			Track track = _queueTracks[index];
-			_unavailable.Add(track.Id);
-			_blockedCount++;
-			if (_blockedCount > _queueTracks.Count)
+			lock (_lock)
 			{
-				// not one track of the queue plays: stop here rather than cycle for ever
-				_blocked = null;
-				_blockedIndex = -1;
-				_blockedCount = 0;
-				_state = "finished";
-				_notice = "歌单中没有可播放的歌曲";
-				return;
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
+				if (index < 0 || index >= _queueTracks.Count)
+				{
+					return;
+				}
+				Track track = _queueTracks[index];
+				_unavailable.Add(track.Id);
+				_blockedCount++;
+				if (_blockedCount > _queueTracks.Count)
+				{
+					// not one track of the queue plays: stop here rather than cycle for ever
+					_blocked = null;
+					_blockedIndex = -1;
+					_blockedCount = 0;
+					_state = "finished";
+					_notice = "歌单中没有可播放的歌曲";
+					return;
+				}
+				string line = UnplayableText(track, I18n.CurrentLang);
+				_blocked = line;
+				_blockedIndex = index;
+				_blockedEpoch = epoch;
+				_blockedUntil = DateTime.UtcNow.AddMilliseconds(AnnounceMs);
+				_state = "buffering";
+				// the lyric panel carries the sentence; the notice only explains the move
+				_notice = I18n.Text("正在切到下一首…");
+				// the state file only carries the sentence: keep the id and the level asked for,
+				// or a report of "it will not play" cannot be told from a broken download
+				Util.Log("unplayable id=" + track.Id + " quality=" + (_playbackQuality ?? _quality));
 			}
-			string line = UnplayableText(track, I18n.CurrentLang);
-			_blocked = line;
-			_blockedIndex = index;
-			_blockedUntil = DateTime.UtcNow.AddMilliseconds(AnnounceMs);
-			_state = "buffering";
-			// the lyric panel carries the sentence; the notice only explains the move
-			_notice = I18n.Text("正在切到下一首…");
-			// the state file only carries the sentence: keep the id and the level asked for,
-			// or a report of "it will not play" cannot be told from a broken download
-			Util.Log("unplayable id=" + track.Id + " quality=" + (_playbackQuality ?? _quality));
-		}
-		// The track being left must not keep playing under a "skipping" notice: left running,
-		// it also reported "playing" on the next tick and the pending advance was dropped.
-		if (Player != null)
-		{
-			Player.Close();
+			// The track being left must not keep playing under a "skipping" notice: left running,
+			// it also reported "playing" on the next tick and the pending advance was dropped.
+			if (PlayEpochCurrent(epoch) && Player != null)
+			{
+				Player.Close();
+			}
 		}
 	}
 
@@ -7426,28 +8055,44 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// (a stop, a click on another track, the game closing) already took the player away.</summary>
 	private void AdvanceBlocked()
 	{
+		int epoch;
 		lock (_lock)
 		{
 			if (!BlockedDue())
 			{
 				return;
 			}
+			epoch = _blockedEpoch;
 			_blocked = null;
 			_blockedIndex = -1;
 		}
-		NextSkippingUnavailable();
+		if (!PlayEpochCurrent(epoch))
+		{
+			return;
+		}
+		NextSkippingUnavailable(epoch);
 	}
 
-	private void NextSkippingUnavailable()
+	private void NextSkippingUnavailable(int epoch)
 	{
 		StopAudition(restorePause: false);
-		Post(delegate
+		PostAtEpoch(epoch, delegate
 		{
-			StartPlayAt(NextPosition(manual: true, skipUnavailable: true), 0.0);
+			// Reject a stale skip before NextPosition can rebuild/clear the shuffle plan.
+			if (!PlayEpochCurrent(CurrentPlayEpoch()))
+			{
+				return;
+			}
+			int next = NextPosition(manual: true, skipUnavailable: true, epoch: CurrentPlayEpoch());
+			if (next < 0)
+			{
+				return;
+			}
+			StartPlayAt(next, 0.0);
 		});
 	}
 
-	private void LoadLyrics(string song, string localPath = "")
+	private void LoadLyrics(string song, string localPath = "", int playEpoch = int.MinValue)
 	{
 		if (!_lyricsEnabled)
 		{
@@ -7457,9 +8102,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			// A newer load or a Stop bumps the serial; every network step down the stack checks
 			// this gate, and stale rows are dropped before they can touch _lyricsRows or the
-			// preview file.
+			// preview file. A play-owned load also pins the playback epoch, so a Stop landing
+			// before this serial bump cannot let the load publish lyrics for a stopped song.
 			int serial = Interlocked.Increment(ref _lyricRequestSerial);
-			Func<bool> stillCurrent = () => Volatile.Read(ref _lyricRequestSerial) == serial;
+			if (playEpoch != int.MinValue && !PlayEpochCurrent(playEpoch))
+			{
+				return;
+			}
+			Func<bool> stillCurrent = () => Volatile.Read(ref _lyricRequestSerial) == serial
+				&& (playEpoch == int.MinValue || PlayEpochCurrent(playEpoch));
 			List<LyricLine> collection;
 			if (!string.IsNullOrEmpty(localPath))
 			{
@@ -7479,6 +8130,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			bool previewChanged = false;
 			lock (_lock)
 			{
+				if (playEpoch != int.MinValue && !PlayEpochCurrent(playEpoch))
+				{
+					return;
+				}
 				if (_index >= 0 && _index < _queueTracks.Count && _queueTracks[_index].Id == song)
 				{
 					_lyricsRows.Clear();
@@ -7497,9 +8152,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			// Publish reads, so the two sides always observe a consistent pair.
 			if (previewChanged)
 			{
-				Util.AtomicWrite(ModPath("ncm_lyric_preview.txt"), BuildLyricPreview(revision, previewLines));
+				if (playEpoch != int.MinValue && !PlayEpochCurrent(playEpoch))
+				{
+					return;
+				}
+				Util.AtomicWrite(ModPath("ncm_lyric_preview.txt"), BuildLyricPreview(revision, previewLines, PreviewIncludesTranslation()));
 				lock (_lock)
 				{
+					if (playEpoch != int.MinValue && !PlayEpochCurrent(playEpoch))
+					{
+						return;
+					}
 					_lyricPreviewRevision = revision;
 				}
 			}
@@ -7509,10 +8172,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>1.5.4's hover preview parses an optional third TAB column as the translation,
+	/// while 1.5.3 reads the whole remainder after the timestamp as the original text. Only
+	/// mods known to be 1.5.4 or newer get the column; unknown versions keep the legacy form.</summary>
+	bool PreviewIncludesTranslation()
+	{
+		string version = _dataHub != null ? _dataHub.ModVersion : "";
+		return Version.TryParse(version, out Version parsed) && parsed >= new Version(1, 5, 4);
+	}
+
 	/// <summary>The 1.5.3 game reads a revision line followed by "&lt;seconds F3&gt; TAB &lt;text&gt;"
-	/// rows from ncm_lyric_preview.txt whenever preview_rev changes. Hovering the progress bar
-	/// picks the line at that time; nothing here seeks the player.</summary>
-	internal static string BuildLyricPreview(string revision, IEnumerable<LyricLine> lines)
+	/// rows from ncm_lyric_preview.txt whenever preview_rev changes; 1.5.4 appends the
+	/// translation as a third TAB-separated column. Hovering the progress bar picks the line at
+	/// that time; nothing here seeks the player.</summary>
+	internal static string BuildLyricPreview(string revision, IEnumerable<LyricLine> lines, bool includeTranslation = false)
 	{
 		var body = new StringBuilder();
 		body.Append(revision ?? "").Append('\n');
@@ -7525,7 +8198,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					continue;
 				}
 				body.Append(line.At.ToString("F3", CultureInfo.InvariantCulture))
-					.Append('\t').Append(line.Text ?? "").Append('\n');
+					.Append('\t').Append(line.Text ?? "");
+				if (includeTranslation)
+				{
+					body.Append('\t').Append(line.Translation ?? "");
+				}
+				body.Append('\n');
 			}
 		}
 		return body.ToString();
@@ -7547,11 +8225,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	private int NextPosition(bool manual, bool skipUnavailable = false)
+	private int NextPosition(bool manual, bool skipUnavailable = false, int epoch = int.MinValue)
 	{
 		HashSet<string> blocked = skipUnavailable ? _unavailable : null;
 		lock (_lock)
 		{
+			// A stale caller must not rebuild or clear the shuffle plan for a newer intent.
+			if (epoch != int.MinValue && !PlayEpochCurrent(epoch))
+			{
+				return -1;
+			}
 			if (_priorityNext.HasValue && !IsBlocked(_priorityNext.Value))
 			{
 				// a row the listener moved up to play next wins over the order, even shuffle
@@ -7626,15 +8309,31 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		// See Play(): cancel any opt-in lyric lookup before the worker queues this track.
 		Interlocked.Increment(ref _lyricRequestSerial);
+		int epoch = BeginPlayIntent();
 		if (_lockedOut)
 		{
 			SendCommand("next");
 			return;
 		}
 		StopAudition(restorePause: false);
-		Post(delegate
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			StartPlayAt(NextPosition(manual: true), 0.0);
+			Post(delegate
+			{
+				// The posted delegate carries the scheduled epoch: reject a stale Next before
+				// NextPosition can rebuild/clear the shuffle plan for a newer intent. The epoch
+				// gate inside NextPosition covers a Stop landing after this check.
+				if (!PlayEpochCurrent(CurrentPlayEpoch()))
+				{
+					return;
+				}
+				int next = NextPosition(manual: true, epoch: CurrentPlayEpoch());
+				if (next < 0)
+				{
+					return;
+				}
+				StartPlayAt(next, 0.0);
+			});
 		});
 	}
 
@@ -7642,28 +8341,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		// See Play(): cancel any opt-in lyric lookup before the worker queues this track.
 		Interlocked.Increment(ref _lyricRequestSerial);
+		int epoch = BeginPlayIntent();
 		if (_lockedOut)
 		{
 			SendCommand("prev");
 			return;
 		}
 		StopAudition(restorePause: false);
-		Post(delegate
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			int index;
-			lock (_lock)
+			Post(delegate
 			{
-				if (_order == "shuffle" && _shuffleHistory.Count > 1)
+				// The posted delegate carries the scheduled epoch: reject a stale Previous before
+				// it can pop _shuffleHistory for a newer intent.
+				if (!PlayEpochCurrent(CurrentPlayEpoch()))
 				{
-					_shuffleHistory.RemoveAt(_shuffleHistory.Count - 1);
-					index = _shuffleHistory[_shuffleHistory.Count - 1];
+					return;
 				}
-				else
+				int index;
+				lock (_lock)
 				{
-					index = Math.Max(0, _index - 1);
+					if (_order == "shuffle" && _shuffleHistory.Count > 1)
+					{
+						_shuffleHistory.RemoveAt(_shuffleHistory.Count - 1);
+						index = _shuffleHistory[_shuffleHistory.Count - 1];
+					}
+					else
+					{
+						index = Math.Max(0, _index - 1);
+					}
 				}
-			}
-			StartPlayAt(index, 0.0);
+				StartPlayAt(index, 0.0);
+			});
 		});
 	}
 
@@ -7674,9 +8383,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			SendCommand("toggle");
 			return;
 		}
+		// Observed before reading the transport: a Stop or newer play that lands between this
+		// snapshot and the play path below must win instead of being overwritten by this click.
+		int observedEpoch = CurrentPlayEpoch();
 		StopAudition(restorePause: false);
 		bool cancel = false;
 		double position = 0.0;
+		int attempts = 0;
 		lock (_lock)
 		{
 			if (_state == "playing" || _state == "paused")
@@ -7700,9 +8413,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				// the user wants the retries to stop, not another attempt at them
 				cancel = true;
 				position = _resumePosition.Value;
-				_state = "idle";
-				_notice = "已取消续播，点播放可继续";
-				_recovery = "cancelled:" + _resumeAttempts + ":" + Moment(position);
+				attempts = _resumeAttempts;
 			}
 			else if (_resumePosition.HasValue)
 			{
@@ -7712,18 +8423,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		if (cancel)
 		{
-			Player.Close();
+			lock (_playGate)
+			{
+				Interlocked.Increment(ref _playEpoch);
+				if (Player != null)
+				{
+					Player.Close();
+				}
+				lock (_lock)
+				{
+					_state = "idle";
+					_notice = "已取消续播，点播放可继续";
+					_recovery = "cancelled:" + attempts + ":" + Moment(position);
+				}
+			}
+			return;
+		}
+		if (!TryBeginPlayIntent(observedEpoch, out int epoch))
+		{
 			return;
 		}
 		double from = position;
-		Post(delegate
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			int num;
-			lock (_lock)
+			Post(delegate
 			{
-				num = ((_index >= 0) ? _index : 0);
-			}
-			StartPlayAt((num >= 0) ? num : 0, from);
+				int num;
+				lock (_lock)
+				{
+					num = ((_index >= 0) ? _index : 0);
+				}
+				StartPlayAt((num >= 0) ? num : 0, from);
+			});
 		});
 	}
 
@@ -7897,6 +8628,57 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return Player.Status.Dur;
 	}
 
+	/// <summary>1.5.4's game exit: the mod sends "stop" from on_disable, and a crash or forced
+	/// close shows up as the watched pid disappearing. Only the enabled switch ends playback;
+	/// it never touches an external player in SMTC follow mode.</summary>
+	private void DetectGameExit()
+	{
+		int pid = Player != null && Player.GameWatch != null ? Player.GameWatch.Pid : 0;
+		int previous = _gamePidSeen;
+		if (pid == previous)
+		{
+			return;
+		}
+		_gamePidSeen = pid;
+		if (previous > 0)
+		{
+			HandleGameExit();
+		}
+	}
+
+	private void HandleGameExit()
+	{
+		if (!StopOnGameExit)
+		{
+			return;
+		}
+		bool playing;
+		lock (_lock)
+		{
+			playing = _state == "playing" || _state == "paused" || _state == "buffering";
+		}
+		if (!SmtcFollowEnabled)
+		{
+			// The game exiting ends any chart run too: tear its session down before stopping so
+			// the keep deadline cannot restore the displaced queue song after the exit stop.
+			if (_mania != null && (ManiaOwnsPlayback || _mania.Session.PlayerOwned
+				|| !string.IsNullOrEmpty(_mania.Session.QueueMedia)))
+			{
+				EndManiaRun(false);
+			}
+			StopPlayback();
+		}
+		bool inRoom = _session != null && _session.InRoom;
+		if (inRoom)
+		{
+			RoomAct("leave");
+		}
+		if (playing || inRoom)
+		{
+			Diagnostic("game-exit", SmtcFollowEnabled ? "external" : "stopped");
+		}
+	}
+
 	public void StopPlayback()
 	{
 		// Any in-flight opt-in lyric look-up must stop before its rows can repaint a stopped player.
@@ -7906,25 +8688,29 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			SendCommand("stop");
 			return;
 		}
-		ResetMix();
-		StopAudition(restorePause: false);
-		if (Player != null)
+		lock (_playGate)
 		{
-			Player.Close();
-		}
-		lock (_lock)
-		{
-			_state = "idle";
-			_notice = "";
-			// a stop cancels the announced skip: otherwise the pending advance would start
-			// playing again two seconds after the user asked for silence
-			_blocked = null;
-			_blockedIndex = -1;
-			_lyricsRows.Clear();
-			_lyricsSong = "";
-			_seeking = false;
-			_resumePosition = null;
-			_resumeAttempts = 0;
+			Interlocked.Increment(ref _playEpoch);
+			ResetMix();
+			StopAudition(restorePause: false);
+			if (Player != null)
+			{
+				Player.Close();
+			}
+			lock (_lock)
+			{
+				_state = "idle";
+				_notice = "";
+				// a stop cancels the announced skip: otherwise the pending advance would start
+				// playing again two seconds after the user asked for silence
+				_blocked = null;
+				_blockedIndex = -1;
+				_lyricsRows.Clear();
+				_lyricsSong = "";
+				_seeking = false;
+				_resumePosition = null;
+				_resumeAttempts = 0;
+			}
 		}
 	}
 
@@ -8351,6 +9137,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		WriteSetting("ncm_automix.txt", enabled ? "1" : "0");
 	}
 
+	/// <summary>1.5.4's "退出游戏时停止播放" setting. Default ON; the plugin's own pick file
+	/// holds the listener's choice so a game reset or helper handoff cannot erase it.</summary>
+	public bool StopOnGameExit
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _stopOnGameExit;
+			}
+		}
+	}
+
+	public void SetStopOnGameExit(bool enabled)
+	{
+		lock (_lock)
+		{
+			_stopOnGameExit = enabled;
+		}
+		WriteSetting("ncm_stop_on_game_exit_pick.txt", enabled ? "1" : "0");
+		if (_lockedOut)
+		{
+			// the helper owns the shared state while locked out: drive its switch by command
+			SendCommand("stop_on_game_exit " + (enabled ? "1" : "0"));
+		}
+		else
+		{
+			WriteSetting("stop_on_game_exit.txt", enabled ? "1" : "0");
+		}
+		Diagnostic("stop-on-game-exit", enabled ? "1" : "0");
+	}
+
 	/// <summary>The decoder the player spawns: chosen once on the settings page, kept in
 	/// ncm_ffmpeg.txt beside the manager's other settings.</summary>
 	public void SetFfmpeg(string path)
@@ -8421,8 +9239,41 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			});
 		}
 	}
+	/// <summary>Automatic advance after a broken stream: it belongs to the epoch that failed, so
+	/// a Stop or newer play while the worker was busy cancels it instead of reviving playback.</summary>
+	private void QueueAutoNext(int epoch)
+	{
+		if (!PlayEpochCurrent(epoch))
+		{
+			return;
+		}
+		Interlocked.Increment(ref _lyricRequestSerial);
+		StopAudition(restorePause: false);
+		WithScheduledPlayEpoch(epoch, delegate
+		{
+			Post(delegate
+			{
+				if (!PlayEpochCurrent(CurrentPlayEpoch()))
+				{
+					return;
+				}
+				int next = NextPosition(manual: true, epoch: epoch);
+				if (next < 0)
+				{
+					return;
+				}
+				StartPlayAt(next, 0.0);
+			});
+		});
+	}
+
 	private void Recover()
 	{
+		int epoch = CurrentPlayEpoch();
+		if (!PlayEpochCurrent(epoch))
+		{
+			return;
+		}
 		int index;
 		double endedPosition;
 		int resumeAttempts;
@@ -8430,6 +9281,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		bool giveUp;
 		lock (_lock)
 		{
+			if (!PlayEpochCurrent(epoch))
+			{
+				return;
+			}
 			index = _index;
 			endedPosition = Player.EndedPosition;
 			resumeAttempts = _resumeAttempts;
@@ -8485,8 +9340,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			if (!heard)
 			{
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
 				// a socket that never delivered a note is a dead source, not a dropped one
-				AnnounceUnplayable(index);
+				AnnounceUnplayable(index, epoch);
 			}
 			return;
 		}
@@ -8500,14 +9359,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			// the stream ended just before its declared duration: advance instead of
 			// replaying the last half-second over and over
-			Post(delegate
-			{
-				Next();
-			});
+			QueueAutoNext(epoch);
 			return;
 		}
 		Thread.Sleep(450 * (resumeAttempts + 1));
-		StartPlayAt(index, Math.Max(0.0, endedPosition), keepResumeAttempts: true);
+		if (!PlayEpochCurrent(epoch))
+		{
+			return;
+		}
+		WithScheduledPlayEpoch(epoch, delegate
+		{
+			StartPlayAt(index, Math.Max(0.0, endedPosition), keepResumeAttempts: true);
+		});
 	}
 
 	public void SearchPlay(int index)
@@ -8517,12 +9380,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			DelegateSearchPlay(index);
 			return;
 		}
+		int epoch;
 		lock (_lock)
 		{
 			if (index < 0 || index >= _searchResults.Count)
 			{
 				return;
 			}
+			Interlocked.Increment(ref _lyricRequestSerial);
+			epoch = BeginPlayIntent();
 			_queueTracks.Clear();
 			_queueTracks.AddRange(_searchResults);
 			_queueRevision++;
@@ -8532,9 +9398,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_trackFirst = 1;
 			_index = -1;
 		}
-		Post(delegate
+		WithScheduledPlayEpoch(epoch, delegate
 		{
-			StartPlayAt(index, 0.0);
+			Post(delegate
+			{
+				StartPlayAt(index, 0.0);
+			});
 		});
 	}
 
@@ -8682,8 +9551,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						return;
 					}
 				}
-				sms.Session.Save();
-				AcceptSession(sms.Session, accountInfo, lists);
+				if (!AcceptSession(generation, sms.Session, accountInfo, lists))
+				{
+					return;
+				}
 				lock (_lock)
 				{
 					if (generation != _authGeneration)
@@ -8873,8 +9744,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			PublishSmtcCover(snapshot);
 			try
 			{
+				List<string> smtcRows = SmtcStateLines.Build(snapshot, Epoch());
+				smtcRows.Add("stop_on_game_exit=" + (StopOnGameExit ? "1" : "0"));
 				Util.AtomicWrite(ModPath("ncm_state.txt"),
-					string.Join("\n", SmtcStateLines.Build(snapshot, Epoch())) + "\n");
+					string.Join("\n", smtcRows) + "\n");
 			}
 			catch
 			{
@@ -8907,6 +9780,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		int trackFirst;
 		int count;
 		bool lyricsEnabled;
+		bool stopOnGameExit;
 		bool automix;
 		string quality;
 		string order;
@@ -8971,6 +9845,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			trackFirst = _trackFirst;
 			count = _queueTracks.Count;
 			lyricsEnabled = _lyricsEnabled;
+			stopOnGameExit = _stopOnGameExit;
 			automix = _automix;
 			quality = _quality;
 			order = _order;
@@ -9113,6 +9988,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			"seek_serial=" + _seekSerial,
 			"audition=" + (_audition ? 1 : 0),
 			"lyrics_on=" + (lyricsEnabled ? 1 : 0),
+			"stop_on_game_exit=" + (stopOnGameExit ? 1 : 0),
 			"quality=" + quality,
 			"automix=" + (automix ? 1 : 0),
 			"order=" + order,
@@ -10148,9 +11024,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						// The mod's ticketed play request is a fresh play like Play/Next: cut any
 						// in-flight opt-in lyric chain before this row is queued on the worker.
 						Interlocked.Increment(ref _lyricRequestSerial);
-						Post(delegate
+						int epoch = BeginPlayIntent();
+						WithScheduledPlayEpoch(epoch, delegate
 						{
-							StartPlayAt(number - 1, 0.0);
+							Post(delegate
+							{
+								StartPlayAt(number - 1, 0.0);
+							});
 						});
 					}
 				}
@@ -10188,9 +11068,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				break;
 			case 'p':
-				// The mod sends "stop" from its on_disable when the game closes. Playback
-				// deliberately outlives the game, so this command is ignored; a player's
-				// stop comes from the transport's own StopPlayback.
+				// The mod sends "stop" from its on_disable when the game closes. 1.5.4 makes
+				// stopping there a listener choice (default ON); OFF keeps playback alive.
+				if (text2 == "stop")
+				{
+					HandleGameExit();
+				}
 				break;
 			}
 			break;
@@ -10243,6 +11126,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			if (text2 == "lyric_window_close")
 			{
 				LyricWindow(null);
+			}
+			break;
+		case 17:
+			if (text2 == "stop_on_game_exit")
+			{
+				string flag = value.Trim();
+				if (flag == "0" || flag == "1")
+				{
+					SetStopOnGameExit(flag == "1");
+				}
 			}
 			break;
 		case 16:

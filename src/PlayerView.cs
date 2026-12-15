@@ -154,7 +154,6 @@ namespace Hd2Qd.HD2Music
         Grid _libraryDetail;
 
         ListBox _recentList;
-        Border _maniaCard;
         Button _continueButton;
         string _recentSignature = "";
         TextBlock _faultBar;
@@ -170,7 +169,6 @@ namespace Hd2Qd.HD2Music
         StackPanel _maniaOnlinePanel;
         Button _maniaModeButton;
         bool _maniaAuto;
-        int _maniaRequestSeq;
 
         ListBox _detailTracks;
         TextBlock _detailEmpty;
@@ -253,6 +251,7 @@ namespace Hd2Qd.HD2Music
         FrameworkElement _queueCard;
         CheckBox _lyricsTick;
         CheckBox _automixTick;
+        CheckBox _stopOnGameExitTick;
         Button _smtcButton;
         TextBlock _lyricOffsetText;
         TextBlock _diagnosticsText;
@@ -622,7 +621,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.8.3",
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.8.4",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 12.0,
                 Foreground = Theme.Muted,
@@ -1816,6 +1815,16 @@ namespace Hd2Qd.HD2Music
             // sync must not be mistaken for a player choice (it overwrote the pick file).
             _lyricsTick.Click += delegate { _engine.SetLyrics(_lyricsTick.IsChecked == true); };
             body.Children.Add(SettingRow("歌词", _lyricsTick));
+            _stopOnGameExitTick = new CheckBox
+            {
+                Content = "退出游戏时停止播放",
+                Style = Theme.S("Tick"),
+                Foreground = Theme.Ink,
+                IsChecked = initial.StopOnGameExit,
+                Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
+            };
+            _stopOnGameExitTick.Click += delegate { _engine.SetStopOnGameExit(_stopOnGameExitTick.IsChecked == true); };
+            body.Children.Add(SettingRow("退出播放", _stopOnGameExitTick));
 
             body.Children.Add(new Border
             {
@@ -3789,7 +3798,6 @@ namespace Hd2Qd.HD2Music
                 }
             }
             Refresh();
-            Refresh();
             int shown = _tabs.IndexOf(page);
             if (shown >= 0 && shown < _pages.Children.Count)
             {
@@ -3838,13 +3846,26 @@ namespace Hd2Qd.HD2Music
         void AuditionCurrentLyric()
         {
             UiState current = _engine.Snapshot();
-            var row = current.LyricRows.FirstOrDefault(x => x.At > 0 && x.At >= current.Position - 0.2);
+            List<LyricLine> rows = current.LyricRows;
+            if (rows == null || rows.Count == 0)
+            {
+                return;
+            }
+            double offset = current.LyricOffsetMs / 1000.0;
+            double at = current.Position + offset;
+            LyricLine row = rows.LastOrDefault(x => x != null && !string.IsNullOrWhiteSpace(x.Text) && x.At <= at + 0.05);
+            if (row == null)
+            {
+                row = rows.FirstOrDefault(x => x != null && !string.IsNullOrWhiteSpace(x.Text));
+            }
             if (row == null)
             {
                 return;
             }
-            _engine.Audition(row.At, current.LyricRows.SkipWhile(x => x != row).Skip(1)
-                .Where(x => x.At > row.At).Select(x => x.At).DefaultIfEmpty(row.At + 3.0).First());
+            double end = rows.SkipWhile(x => x != row).Skip(1)
+                .Where(x => x != null && x.At > row.At).Select(x => x.At).DefaultIfEmpty(row.At + 3.0).First();
+            double start = Math.Max(0.0, row.At - offset);
+            _engine.Audition(start, Math.Max(start + 0.45, end - offset));
         }
 
         void Refresh()
@@ -4159,6 +4180,7 @@ namespace Hd2Qd.HD2Music
             MarkSegments(_qualitySegments, state.Quality);
             MarkSegments(_orderSegments, state.Order);
             _lyricsTick.IsChecked = state.LyricsEnabled;
+            _stopOnGameExitTick.IsChecked = state.StopOnGameExit;
             _automixTick.IsChecked = state.Automix;
             if (_lyricOffsetText != null)
             {

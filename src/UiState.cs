@@ -149,6 +149,9 @@ public sealed class UiState
 
 	public bool Automix = true;
 
+	/// <summary>1.5.4 choice shared with F7: stop playback when the game exits (default ON).</summary>
+	public bool StopOnGameExit = true;
+
 	public bool SeekReady;
 
 	public bool Seeking;

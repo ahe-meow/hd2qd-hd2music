@@ -49,6 +49,10 @@ sealed partial class DataHub
 		// 1.5.3 keeps the 1.5.0 receipt envelope but the game shell pins a different channel key.
 		// It is per handshake row, not per session string parsing, so older rows stay untouched.
 		public bool Extended;
+
+		// The channel key the shell pins for this build's HD2R2 receipt. 1.5.0 has no row key and
+		// falls back to the original 1.5.0 constant; 1.5.3/1.5.4 pin their own keys.
+		public string ChannelKeyHex;
 	}
 
 	// stream_size and stream_digest, read from the helper manifest in each version's release ZIP
@@ -182,8 +186,27 @@ sealed partial class DataHub
 				0x3f, 0x45, 0x06, 0x71, 0x5f, 0xda, 0x52, 0xe9, 0xcb, 0xbd, 0x0d, 0x72,
 				0x51, 0x47, 0x01, 0x79, 0xe1, 0x62, 0xc5, 0xa9
 			},
+			UnlockDigest = "41262a5c6472a33a2d2d260ee4c43f6dbf724c822a0e6423c926aff1666d122d",
 			Rust2 = true,
-			Extended = true
+			Extended = true,
+			ChannelKeyHex = Rust2Receipt.ExtendedChannelKeyHex
+		},
+		new Payload
+		{
+			Session = "17ffad3ac90cc79762e20042",
+			Version = "1.5.4",
+			Size = 380382L,
+			Digest = "08aeaea961f68cc690734cf1984645b2125e2dd8f9c9a3b9a629c567ca8e0407",
+			Unlock = new byte[]
+			{
+				0x94, 0x55, 0x2c, 0xd6, 0x9c, 0x9a, 0x84, 0x46, 0x9c, 0x96, 0x6a, 0x47,
+				0xcc, 0x73, 0x55, 0x43, 0x60, 0xe5, 0x83, 0x26, 0x25, 0x6e, 0x3c, 0xa8,
+				0x71, 0xca, 0x40, 0xfb, 0xa9, 0x91, 0x8e, 0x06
+			},
+			UnlockDigest = "94f72c6b8c846b6557884e6be93a555353bee408f86f066281d41a6f69ce466f",
+			Rust2 = true,
+			Extended = true,
+			ChannelKeyHex = Rust2Receipt.Extended154ChannelKeyHex
 		}
 	};
 
@@ -409,6 +432,22 @@ sealed partial class DataHub
 		return null;
 	}
 
+	static Payload KnownRow(string session)
+	{
+		if (string.IsNullOrEmpty(session))
+		{
+			return null;
+		}
+		foreach (Payload item in Known)
+		{
+			if (SameSession(item.Session, session))
+			{
+				return item;
+			}
+		}
+		return null;
+	}
+
 	string ResolveVisibleVersion(string session)
 	{
 		Payload row = FindRow(session);
@@ -547,7 +586,7 @@ sealed partial class DataHub
 				_note = "未知版本，需要导入发布 ZIP";
 				return;
 			}
-			DeliverRust2(request, row.Unlock, row.Extended);
+			DeliverRust2(request, row.Unlock, row.ChannelKeyHex ?? (row.Extended ? Rust2Receipt.ExtendedChannelKeyHex : null));
 			return;
 		}
 		if (_media == null && !FindMedia(request))
@@ -903,7 +942,7 @@ sealed partial class DataHub
 		}
 	}
 
-	void DeliverRust2(string request, byte[] unlock, bool extended)
+	void DeliverRust2(string request, byte[] unlock, string channelKeyHex)
 	{
 		try
 		{
@@ -913,9 +952,11 @@ sealed partial class DataHub
 				data[i] = 0;
 			}
 			Util.AtomicWrite(Path.Combine(_rustRoot, "hd2_music_data.dat"), data);
-			byte[] receipt = extended
-				? Rust2Receipt.Seal(unlock, Encoding.ASCII.GetBytes(request), Rust2Receipt.RandomNonce(), Rust2Receipt.ExtendedChannelKeyHex)
-				: Rust2Receipt.Seal(unlock, Encoding.ASCII.GetBytes(request), Rust2Receipt.RandomNonce());
+			byte[] requestBytes = Encoding.ASCII.GetBytes(request);
+			byte[] nonce = Rust2Receipt.RandomNonce();
+			byte[] receipt = channelKeyHex == null
+				? Rust2Receipt.Seal(unlock, requestBytes, nonce)
+				: Rust2Receipt.Seal(unlock, requestBytes, nonce, channelKeyHex);
 			Util.AtomicWrite(Path.Combine(_rustRoot, "hd2_music_ready.dat"), receipt);
 			string session = request.Substring(0, request.IndexOf(':')).ToLowerInvariant();
 			Util.AtomicWrite(Path.Combine(_root, ProtocolMarker),
@@ -933,6 +974,12 @@ sealed partial class DataHub
 		catch (UnauthorizedAccessException error2)
 		{
 			_note = "无法交付模组主体：" + error2.Message;
+		}
+		catch (ArgumentException error3)
+		{
+			// An unknown channel key would otherwise escape Tick's swallowing loop and leave
+			// no note and no handshake at all.
+			_note = "无法交付模组主体：" + error3.Message;
 		}
 	}
 

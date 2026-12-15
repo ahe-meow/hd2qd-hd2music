@@ -24,19 +24,26 @@ internal static class MusicStats
 	/// <summary>Test seam; null uses the real %LOCALAPPDATA%\HD2Phone folder.</summary>
 	internal static string RootOverride;
 
+	/// <summary>Test seam for the calendar clock; null uses DateTime.Now.</summary>
+	internal static Func<DateTime> NowSource;
+
 	const int Cap = 2000;
 	static readonly object Gate = new object();
 
 	// Publish runs on the 200 ms state loop; the file stays the source of truth, but a stat is
-	// enough to see that Record (or another process) changed it. Reparse only on change.
+	// enough to see that Record (or another process) changed it. Reparse only on change or when
+	// the local date/year rolls over, since Today/Year depend on the current calendar.
 	static MusicSnapshot _cached;
 	static string _cachedPath;
 	static DateTime _cachedStamp;
 	static long _cachedLength;
+	static DateTime _cachedDate;
+	static int _cachedYear;
 	static bool _cachedValid;
 
 	sealed class PlayEvent
 	{
+		public string Id = "";
 		public string Title;
 		public long Ticks;
 	}
@@ -65,6 +72,7 @@ internal static class MusicStats
 				List<PlayEvent> events = Load();
 				events.Add(new PlayEvent
 				{
+					Id = Util.Clean(id),
 					Title = Util.Clean(title),
 					Ticks = Local(at).Ticks
 				});
@@ -82,6 +90,7 @@ internal static class MusicStats
 
 	public static MusicSnapshot Snapshot()
 	{
+		DateTime now = NowSource != null ? NowSource() : DateTime.Now;
 		string path = StatsFile;
 		DateTime stamp = DateTime.MinValue;
 		long length = -1L;
@@ -99,18 +108,32 @@ internal static class MusicStats
 		}
 		lock (Gate)
 		{
-			if (_cachedValid && _cachedPath == path && _cachedStamp == stamp && _cachedLength == length)
+			if (_cachedValid && _cachedPath == path && _cachedStamp == stamp && _cachedLength == length
+				&& _cachedDate == now.Date && _cachedYear == now.Year)
 			{
 				return _cached;
 			}
 			var result = new MusicSnapshot();
 			List<PlayEvent> events = Load();
-			DateTime now = DateTime.Now;
 			var counts = new Dictionary<string, int>(StringComparer.Ordinal);
 			var latest = new Dictionary<string, long>(StringComparer.Ordinal);
+			int total = 0;
 			foreach (PlayEvent item in events)
 			{
-				DateTime at = new DateTime(item.Ticks, DateTimeKind.Local);
+				if (item.Ticks <= 0L || item.Ticks > DateTime.MaxValue.Ticks)
+				{
+					continue;
+				}
+				DateTime at;
+				try
+				{
+					at = new DateTime(item.Ticks, DateTimeKind.Local);
+				}
+				catch
+				{
+					continue;
+				}
+				total++;
 				if (at.Date == now.Date)
 				{
 					result.Today++;
@@ -137,7 +160,7 @@ internal static class MusicStats
 					latest[item.Title] = item.Ticks;
 				}
 			}
-			result.Total = events.Count;
+			result.Total = total;
 			int bestCount = 0;
 			long bestLast = 0L;
 			foreach (KeyValuePair<string, int> pair in counts)
@@ -154,6 +177,8 @@ internal static class MusicStats
 			_cachedPath = path;
 			_cachedStamp = stamp;
 			_cachedLength = length;
+			_cachedDate = now.Date;
+			_cachedYear = now.Year;
 			_cachedValid = true;
 			return result;
 		}
@@ -198,12 +223,13 @@ internal static class MusicStats
 					continue;
 				}
 				long ticks = Util.Long(obj, "ticks", 0L);
-				if (ticks <= 0L)
+				if (ticks <= 0L || ticks > DateTime.MaxValue.Ticks)
 				{
 					continue;
 				}
 				events.Add(new PlayEvent
 				{
+					Id = Util.Str(obj, "id", ""),
 					Title = Util.Str(obj, "title", ""),
 					Ticks = ticks
 				});
@@ -224,7 +250,7 @@ internal static class MusicStats
 			{
 				rows.Add(new Dictionary<string, object>
 				{
-					{ "title", item.Title }, { "ticks", item.Ticks }
+					{ "id", item.Id ?? "" }, { "title", item.Title }, { "ticks", item.Ticks }
 				});
 			}
 			Util.AtomicWrite(StatsFile, Util.Serialize(rows));

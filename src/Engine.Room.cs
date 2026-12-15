@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace Hd2Qd.HD2Music;
 
@@ -332,8 +333,21 @@ public sealed partial class Engine
 			return;
 		}
 		double position = RoomSession.RoomPosition(cue);
-		Post(delegate
+		// Give each follow cue its own play intent on the caller thread. Two host song-change
+		// cues in one batch then carry distinct epochs, so the newer cue wins instead of being
+		// dropped by the older cue's stale check.
+		int epoch = BeginPlayIntent();
+		PostAtEpoch(epoch, delegate
 		{
+			// A follow action queued under an older play intent must not replace playback after
+			// a Stop or newer play. Same-epoch replacement also needs a fresh intent before the
+			// queue/stream changes, so queued Recover/auto-next work from the displaced stream
+			// goes stale instead of running against the room song.
+			int followEpoch = epoch;
+			if (!PlayEpochCurrent(followEpoch))
+			{
+				return;
+			}
 			string current;
 			lock (_lock)
 			{
@@ -364,29 +378,68 @@ public sealed partial class Engine
 					}
 					catch (Exception)
 					{
+						if (!PlayEpochCurrent(followEpoch))
+						{
+							return;
+						}
 						Notice("点歌音源不可用，请稍后重试");
 						return;
 					}
 					if (found == null || !found.TryGetValue(cue.Song, out Track track) || track == null)
 					{
+						if (!PlayEpochCurrent(followEpoch))
+						{
+							return;
+						}
 						Notice("点歌音源不可用，请稍后重试");
 						return;
 					}
-					lock (_lock)
+					if (!PlayEpochCurrent(followEpoch))
 					{
-						_currentListId = "together";
-						_currentList = "一起听";
-						_queueTracks.Clear();
-						_queueTracks.Add(track);
-						_index = 0;
-						_queueRevision++;
+						return;
 					}
-					StartPlayAt(0, position);
+					// Fold the fresh intent into the observed epoch with a CAS: a Stop that
+					// landed between the check above and here must win instead of being
+					// overwritten by a stale follow.
+					if (!TryBeginPlayIntent(followEpoch, out int startedEpoch))
+					{
+						return;
+					}
+					followEpoch = startedEpoch;
+					WithScheduledPlayEpoch(startedEpoch, delegate
+					{
+						lock (_lock)
+						{
+							if (!PlayEpochCurrent(startedEpoch))
+							{
+								return;
+							}
+							_currentListId = "together";
+							_currentList = "一起听";
+							_queueTracks.Clear();
+							_queueTracks.Add(track);
+							_index = 0;
+							_queueRevision++;
+						}
+						StartPlayAt(0, position);
+					});
 				}
 				else
 				{
 					Seek(position);
+					// A drift seek stays on the current stream; keep its epoch so Step's
+					// auto-next/Recover still match the stream this cue just seeked.
+					Volatile.Write(ref _streamEpoch, followEpoch);
 				}
+			}
+			else
+			{
+				// A no-op cue still owns the current stream; keep its epoch so Step's auto-next/Recover match this song.
+				Volatile.Write(ref _streamEpoch, followEpoch);
+			}
+			if (!PlayEpochCurrent(followEpoch))
+			{
+				return;
 			}
 			if (!cue.Playing)
 			{

@@ -42,6 +42,7 @@ sealed partial class DataHub
 		public string UnlockedDigest { get; set; }
 		public bool Rust2 { get; set; }
 		public bool Extended { get; set; }
+		public string ChannelKeyHex { get; set; }
 	}
 
 	sealed class Store
@@ -130,9 +131,9 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				{
 					continue;
 				}
-				if (payload.Rust2)
+				if (payload.Rust2 && !ApplyKnownRust2(payload))
 				{
-					ApplyKnownRust2(payload);
+					continue;
 				}
 				if ((BuiltInSession(payload.Session) && !payload.Rust2) || Duplicate(payload))
 				{
@@ -147,21 +148,31 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		}
 	}
 
-	static void ApplyKnownRust2(Payload row)
+	static bool ApplyKnownRust2(Payload row)
 	{
 		if (!row.Rust2)
 		{
-			return;
+			return true;
 		}
 		foreach (Payload known in Known)
 		{
 			if (known.Rust2 && SameSession(known.Session, row.Session))
 			{
+				if (!string.IsNullOrEmpty(known.UnlockDigest)
+					&& !string.Equals(known.UnlockDigest, row.UnlockDigest, StringComparison.OrdinalIgnoreCase))
+				{
+					return false;
+				}
 				known.Unlock = row.Unlock;
 				known.UnlockDigest = row.UnlockDigest;
-				return;
+				if (!string.IsNullOrEmpty(known.ChannelKeyHex))
+				{
+					row.ChannelKeyHex = known.ChannelKeyHex;
+				}
+				return true;
 			}
 		}
+		return true;
 	}
 
 	static bool BuiltInSession(string session)
@@ -198,6 +209,23 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		{
 			return null;
 		}
+		string channelKey = string.IsNullOrEmpty(row.ChannelKeyHex) ? null : row.ChannelKeyHex;
+		Payload known = KnownRow(row.Session);
+		if (known != null && !string.IsNullOrEmpty(known.UnlockDigest)
+			&& !string.Equals(known.UnlockDigest, row.UnlockDigest, StringComparison.OrdinalIgnoreCase))
+		{
+			return null;
+		}
+		if (string.IsNullOrEmpty(channelKey) && row.Extended)
+		{
+			channelKey = known != null && !string.IsNullOrEmpty(known.ChannelKeyHex)
+				? known.ChannelKeyHex : Rust2Receipt.ExtendedChannelKeyHex;
+		}
+		if (!string.IsNullOrEmpty(channelKey)
+			&& (!IsHex64(channelKey) || !Rust2Receipt.IsKnownChannelKey(channelKey)))
+		{
+			return null;
+		}
 		Payload payload = new Payload
 		{
 			Session = row.Session.ToLowerInvariant(),
@@ -207,7 +235,8 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			UnlockDigest = row.UnlockDigest.ToLowerInvariant(),
 			UnlockedDigest = row.UnlockedDigest,
 			Rust2 = row.Rust2,
-			Extended = row.Extended
+			Extended = row.Extended,
+			ChannelKeyHex = channelKey
 		};
 		try
 		{
@@ -325,6 +354,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 
 		static Payload CreateRustRow(RustManifest manifest, string version)
 		{
+			Payload known = KnownRow(manifest.Session);
 			return new Payload
 			{
 				Session = manifest.Session,
@@ -334,8 +364,8 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				UnlockDigest = manifest.UnlockDigest,
 				Unlock = manifest.Unlock,
 				Rust2 = true,
-				Extended = manifest.Session != null
-					&& manifest.Session.StartsWith("f3e2d492cac28f23", StringComparison.OrdinalIgnoreCase)
+				Extended = known != null && known.Extended,
+				ChannelKeyHex = known != null ? known.ChannelKeyHex : null
 			};
 		}
 
@@ -354,7 +384,8 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				UnlockDigest = item.UnlockDigest,
 				UnlockedDigest = item.UnlockedDigest,
 				Rust2 = item.Rust2,
-				Extended = item.Extended
+				Extended = item.Extended,
+				ChannelKeyHex = item.ChannelKeyHex
 			});
 		}
 		Util.AtomicWrite(StorePath, Util.Serialize(store));
@@ -370,7 +401,10 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			{
 				// 1.5.0 keeps its size/session pin in Known, but its unlock still has to survive
 				// a manager restart. Persist it and re-apply it to the built-in row at startup.
-				ApplyKnownRust2(row);
+				if (row.Rust2 && !ApplyKnownRust2(row))
+				{
+					throw new InvalidDataException("unlock digest does not match pinned session");
+				}
 				if (row.Rust2 && !Duplicate(row))
 				{
 					_imported.Add(row);
@@ -495,8 +529,10 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 					RustManifest[] parsed = new RustManifest[exeEntries.Count];
 					bool[] visited = new bool[exeEntries.Count];
 					// Pass 1: exes carrying unlock_digest, in ZIP order.
+					ThrowIfImportCancelled(token);
 					for (int i = 0; i < exeEntries.Count; i++)
 					{
+						ThrowIfImportCancelled(token);
 						byte[] bytes = ReadExe(exeEntries[i]);
 						visited[i] = true;
 						if (bytes == null || IndexAscii(bytes, "unlock_digest") < 0)
@@ -523,8 +559,10 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 					// already visited in pass 1 are skipped; their parse (if any) is reused.
 					if (manifest == null)
 					{
+						ThrowIfImportCancelled(token);
 						for (int i = 0; i < exeEntries.Count; i++)
 						{
+							ThrowIfImportCancelled(token);
 							RustManifest candidate = parsed[i];
 							if (candidate == null && !visited[i])
 							{
@@ -676,6 +714,13 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			{
 			}
 		}
+	}
+
+	// Re-checked on every candidate read in the Rust exe scan so CancelImport stops large
+	// archive scans promptly; the exception is handled by DoImport's cancelled path.
+	static void ThrowIfImportCancelled(CancellationToken token)
+	{
+		token.ThrowIfCancellationRequested();
 	}
 
 	static ZipArchiveEntry FindEntry(IEnumerable<ZipArchiveEntry> entries, Func<ZipArchiveEntry, bool> predicate)
