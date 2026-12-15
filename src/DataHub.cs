@@ -234,8 +234,6 @@ sealed partial class DataHub
 
 	string _pendingRequest;
 
-	string _pendingRoot;
-
 	bool _rust2;
 
 	string _importStage;
@@ -475,7 +473,6 @@ sealed partial class DataHub
 			root = _root;
 		}
 		_pendingRequest = request;
-		_pendingRoot = root;
 		if (request == null)
 		{
 			// A delivered shell stops rewriting start.dat. Keep the protocol root for this pid,
@@ -591,10 +588,14 @@ sealed partial class DataHub
 		}
 		if (_media == null && !FindMedia(request))
 		{
+			// FindMedia already diagnosed the missing stream. Acknowledge clears _note on
+			// success, so carry that diagnosis across the call. Only an unknown session needs
+			// the import hint: importing cannot restore a stream for a version we already know.
+			string missingNote = _note ?? "找不到模组主体（HD2 Music 的 .patch_0.stream）";
 			Acknowledge(request);
 			if (_note == null)
 			{
-				_note = "未知版本，需要导入发布 ZIP";
+				_note = row == null ? "未知版本，需要导入发布 ZIP" : missingNote;
 			}
 			return;
 		}

@@ -63,12 +63,21 @@ sealed partial class DataHub
 	static readonly object ImportedLock = new object();
 	static List<Payload> _imported;
 
+	// RegisterImported keeps its bool "fresh import" meaning for callers; this side channel
+	// records whether the no-import path really repaired a pinned Rust2 Known row, so DoImport
+	// never claims a repair for a plain duplicate or a legacy non-Rust2 session.
+	bool _lastImportRepaired;
+
 	const string StoreName = "hd2_music_unlocks.json";
 
 	// The release ZIP is user-selected (the trust anchor), but a hostile or corrupt archive
 	// must fail like any bad import instead of filling memory or the disk.
 	const long MaxEntryBytes = 64L << 20;
 	const long MaxTotalExtractBytes = 512L << 20;
+
+	// A manifest is a small JSON blob; reading this many bytes from an anchor is plenty for
+	// any of its four values and keeps GetString off the rest of a 64 MB exe.
+	const int ManifestWindow = 4096;
 
 	const string ProbeScript = @"
 import base64, json, os, sys
@@ -173,6 +182,25 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			}
 		}
 		return true;
+	}
+
+	// ApplyKnownRust2 returns true even when it rewrites a Known row with byte-identical values
+	// (or when no Known row matched — EnsureImported relies on that), so the duplicate path needs
+	// its own check before claiming a repair happened. Only a pinned Rust2 row whose Unlock is
+	// still null genuinely needs the in-memory repair: 1.5.0 ships no Unlock and relies on the
+	// import to restore it after a restart, while 1.5.3/1.5.4 already pin a non-null Unlock, so
+	// re-importing their ZIP changes nothing and must report a plain duplicate. A differing
+	// UnlockDigest is rejected earlier in RegisterImported, so only the null case counts here.
+	static bool KnownNeedsUnlockRepair(Payload row)
+	{
+		foreach (Payload known in Known)
+		{
+			if (known.Rust2 && SameSession(known.Session, row.Session))
+			{
+				return known.Unlock == null;
+			}
+		}
+		return false;
 	}
 
 	static bool BuiltInSession(string session)
@@ -296,11 +324,13 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			{
 				throw new InvalidDataException("Rust helper exe is empty or too large");
 			}
-			string text = Encoding.UTF8.GetString(exe);
-			string session = Regex.Match(text, "\"session\"\\s*:\\s*\"([0-9a-fA-F]{24})\"").Groups[1].Value;
-			string sizeText = Regex.Match(text, "\"stream_size\"\\s*:\\s*(\\d+)").Groups[1].Value;
-			string digest = Regex.Match(text, "\"stream_digest\"\\s*:\\s*\"([0-9a-fA-F]{64})\"").Groups[1].Value;
-			string unlockDigest = Regex.Match(text, "\"unlock_digest\"\\s*:\\s*\"([0-9a-fA-F]{64})\"").Groups[1].Value;
+			// Decode only a bounded window at each anchor. GetString on the whole 64 MB exe
+			// allocated a ~128 MB UTF-16 string and ran four regexes over it; a release ZIP
+			// with several exes could stall or OOM the manager before the first parse finished.
+			string session = ManifestField(exe, "\"session\"", "\"session\"\\s*:\\s*\"([0-9a-fA-F]{24})\"");
+			string sizeText = ManifestField(exe, "\"stream_size\"", "\"stream_size\"\\s*:\\s*(\\d+)");
+			string digest = ManifestField(exe, "\"stream_digest\"", "\"stream_digest\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
+			string unlockDigest = ManifestField(exe, "\"unlock_digest\"", "\"unlock_digest\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
 			if (!IsSession(session) || !long.TryParse(sizeText, out long size) || !IsHex64(digest) || !IsHex64(unlockDigest))
 			{
 				throw new InvalidDataException("Rust helper manifest is incomplete");
@@ -331,9 +361,35 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			throw new InvalidDataException("Rust helper unlock did not match unlock_digest");
 		}
 
-		static int IndexAscii(byte[] data, string needle)
+		static string ManifestField(byte[] exe, string anchor, string pattern)
 		{
-			for (int i = 0; i + needle.Length <= data.Length; i++)
+			// The first anchor can be a decoy — e.g. an early "expected \"session\"" diagnostic
+			// string, or an older manifest layout — whose window holds no valid value. Walking
+			// every anchor and returning the first full-pattern match finds the real manifest
+			// further into the exe instead of rejecting the whole release as incomplete.
+			int from = 0;
+			while (from <= exe.Length - anchor.Length)
+			{
+				int at = IndexAscii(exe, anchor, from);
+				if (at < 0)
+				{
+					break;
+				}
+				int end = Math.Min(exe.Length, at + ManifestWindow);
+				string window = Encoding.UTF8.GetString(exe, at, end - at);
+				Match match = Regex.Match(window, pattern);
+				if (match.Success && match.Groups[1].Success && match.Groups[1].Length > 0)
+				{
+					return match.Groups[1].Value;
+				}
+				from = at + anchor.Length;
+			}
+			return null;
+		}
+
+		static int IndexAscii(byte[] data, string needle, int from)
+		{
+			for (int i = from; i + needle.Length <= data.Length; i++)
 			{
 				bool same = true;
 				for (int j = 0; j < needle.Length; j++)
@@ -350,6 +406,11 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				}
 			}
 			return -1;
+		}
+
+		static int IndexAscii(byte[] data, string needle)
+		{
+			return IndexAscii(data, needle, 0);
 		}
 
 		static Payload CreateRustRow(RustManifest manifest, string version)
@@ -369,10 +430,10 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			};
 		}
 
-	void SaveImported()
+	void SaveImported(List<Payload> rows)
 	{
 		Store store = new Store { V = 2, Rows = new List<StoredRow>() };
-		foreach (Payload item in _imported)
+		foreach (Payload item in rows)
 		{
 			store.Rows.Add(new StoredRow
 			{
@@ -391,37 +452,51 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 		Util.AtomicWrite(StorePath, Util.Serialize(store));
 	}
 
-	void RegisterImported(Payload row)
+	bool RegisterImported(Payload row)
 	{
-		bool registered = false;
+		_lastImportRepaired = false;
 		lock (ImportedLock)
 		{
+			// EnsureImported re-applies stored unlocks to Known. Capture whether this import is a
+			// real repair BEFORE that happens, or the 1.5.0 null-unlock case is already gone.
+			bool builtIn = BuiltInSession(row.Session);
+			bool needsUnlockRepair = builtIn && row.Rust2 && KnownNeedsUnlockRepair(row);
 			EnsureImported();
-			if (BuiltInSession(row.Session))
+			if (builtIn && row.Rust2)
 			{
 				// 1.5.0 keeps its size/session pin in Known, but its unlock still has to survive
-				// a manager restart. Persist it and re-apply it to the built-in row at startup.
-				if (row.Rust2 && !ApplyKnownRust2(row))
+				// a manager restart. Validate against the pin without mutating Known yet.
+				foreach (Payload known in Known)
 				{
-					throw new InvalidDataException("unlock digest does not match pinned session");
-				}
-				if (row.Rust2 && !Duplicate(row))
-				{
-					_imported.Add(row);
-					SaveImported();
-					registered = true;
+					if (known.Rust2 && SameSession(known.Session, row.Session)
+						&& !string.IsNullOrEmpty(known.UnlockDigest)
+						&& !string.Equals(known.UnlockDigest, row.UnlockDigest, StringComparison.OrdinalIgnoreCase))
+					{
+						throw new InvalidDataException("unlock digest does not match pinned session");
+					}
 				}
 			}
-			else if (!Duplicate(row))
+			if (Duplicate(row) || (builtIn && !row.Rust2))
 			{
-				_imported.Add(row);
-				SaveImported();
-				registered = true;
+				// A restart can leave the built-in pin's unlock null while the store already
+				// carries the row (Duplicate). Repair the in-memory Known row here, but keep
+				// returning false so DoImport reports no fresh import and never rewrites the store.
+				if (needsUnlockRepair && ApplyKnownRust2(row))
+				{
+					_lastImportRepaired = true;
+				}
+				return false;
 			}
-		}
-		if (!registered)
-		{
-			return;
+			// Persist the candidate list before touching _imported or Known. If the store is
+			// locked, AtomicWrite throws and memory stays clean, so a retry sees an
+			// unregistered row and writes again instead of reporting a false success.
+			List<Payload> candidate = new List<Payload>(_imported) { row };
+			SaveImported(candidate);
+			_imported.Add(row);
+			if (builtIn && row.Rust2)
+			{
+				ApplyKnownRust2(row);
+			}
 		}
 		lock (_stateLock)
 		{
@@ -436,6 +511,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				_nextScan = DateTime.MinValue;
 			}
 		}
+		return true;
 	}
 
 	void SetProgress(string stage, int percent)
@@ -528,6 +604,7 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 					// parse instead of reopening an entry it already examined.
 					RustManifest[] parsed = new RustManifest[exeEntries.Count];
 					bool[] visited = new bool[exeEntries.Count];
+					bool loggedParseError = false;
 					// Pass 1: exes carrying unlock_digest, in ZIP order.
 					ThrowIfImportCancelled(token);
 					for (int i = 0; i < exeEntries.Count; i++)
@@ -544,9 +621,16 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 						{
 							parsed[i] = ParseRustManifest(bytes);
 						}
-						catch
+						catch (Exception error)
 						{
-							// keep looking: a later digest exe may be the real Rust manifest
+							// keep looking: a later digest exe may be the real Rust manifest, but log
+							// the first failure so a genuine parser regression is diagnosable instead
+							// of every rejected exe looking like "no manifest" in the status bar.
+							if (!loggedParseError)
+							{
+								loggedParseError = true;
+								Util.Log("rust manifest parse: " + error.GetType().Name + " " + error.Message);
+							}
 						}
 						bytes = null;
 						if (parsed[i] != null)
@@ -675,10 +759,28 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 			// Cancel is still observable while the header is validated: a late click must not
 			// register the session or rewrite the cached raw stream.
 			token.ThrowIfCancellationRequested();
-			RegisterImported(row);
+			bool registered = RegisterImported(row);
 			Util.AtomicWrite(Path.Combine(Util.Root, "hd2_music_stream.bin"), raw);
-			Report("新版解锁头导入成功，握手已更新");
-			Util.Log("imported unlock for " + row.Version + " session " + row.Session);
+			if (registered)
+			{
+				Report("新版解锁头导入成功，握手已更新");
+				Util.Log("imported unlock for " + row.Version + " session " + row.Session);
+			}
+			else if (_lastImportRepaired)
+			{
+				// A built-in Rust2 row is already in the store, so RegisterImported returns false,
+				// but it still repaired a null Unlock left on the pinned Known row after a restart.
+				// Without this the only feedback was the progress bar snapping back to 0.
+				Report("解锁头已导入过，握手信息已修复");
+				Util.Log("import repair for built-in " + row.Version + " session " + row.Session);
+			}
+			else
+			{
+				// Plain duplicate: a non-built-in row or a legacy non-Rust2 release whose session
+				// is a Known row. Nothing was repaired, so don't claim it was.
+				Report("解锁头已导入过");
+				Util.Log("import skipped: already imported " + row.Version + " session " + row.Session);
+			}
 		}
 		catch (OperationCanceledException)
 		{
@@ -847,6 +949,9 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 				}
 				process.WaitForExit(200);
 			}
+			// A cancelled probe must surface as cancellation, not as "probe returned an
+			// incomplete manifest". A timeout (token still live) keeps the real failure path.
+			token.ThrowIfCancellationRequested();
 			string output = process.StandardOutput.ReadToEnd();
 			if (errors.Length > 0)
 			{

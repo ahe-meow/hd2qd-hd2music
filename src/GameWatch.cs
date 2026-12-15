@@ -122,11 +122,16 @@ public sealed class GameWatch
 		{
 			_stamp = num2.Value;
 		}
-		long num3 = Now();
-		long age = num3 - _stamp;
-		// a 1.2.4-era body ships inside the patch and beats on its own; a 1.2.6+ body only
-		// exists after we answer the handshake, so that handshake is the proof, not the beat
-		_beat = num2.GetValueOrDefault() != 0L && !(-1 > age || age >= 5);
+		long age = Now() - _stamp;
+		// Expire against the retained stamp even when this poll could not read a valid beat:
+		// a new state root whose heartbeat file does not exist yet, or a body killed mid-write
+		// leaving a truncated file, leaves num2 null. Leaving _beat untouched there let the
+		// status bar claim the body was loaded long after it was gone (and across a pid change).
+		// A fresh retained stamp still survives a single 250 ms partial read, but goes stale
+		// after five seconds so 游戏启动中 can show again.
+		// A 1.2.4-era body ships inside the patch and beats on its own; a 1.2.6+ body only
+		// exists after we answer the handshake, so that handshake is the proof, not the beat.
+		_beat = _stamp != 0L && !(-1 > age || age >= 5);
 		// still watch the game for the HUD and the diagnostics, but never touch the token:
 		// playback must survive the game closing, so there is nothing here to stop
 		_pid = num.GetValueOrDefault();
