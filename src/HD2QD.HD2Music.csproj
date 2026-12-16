@@ -83,13 +83,16 @@
     <Compile Include="Words.cs" />
   </ItemGroup>
 
-  <!-- the text, one file per language (Lang\<tag>.json), embedded as Lang.<tag>.json: Words.cs -->
+  <!-- the text, one file per language (Lang\<tag>.json), embedded as Lang.<tag>.json: Words.cs.
+       The text files and Ui.xaml are gzip-compressed at build time to keep the DLL small; the
+       resource names stay the same and Words/Theme decompress them when reading. -->
   <ItemGroup>
-    <EmbeddedResource Include="Lang\*.json" LogicalName="Lang.%(Filename).json" />
+    <CompressedResource Include="Lang\*.json" LogicalName="Lang.%(Filename).json" />
     <!-- the manager's own styles, copied with their colours: Theme.cs. Read at run time, never
          compiled into a window of its own (hence out of Page). -->
     <Page Remove="Ui.xaml" />
-    <EmbeddedResource Include="Ui.xaml" LogicalName="Ui.xaml" />
+    <CompressedResource Include="Ui.xaml" LogicalName="Ui.xaml" />
+    <EmbeddedResource Include="@(CompressedResource->'$(IntermediateOutputPath)compressed/%(Filename)%(Extension).gz')" />
     <!-- the plugin's own icon: the manager reads a manifest resource named exactly "app.ico"
          for the picture on the plugin's card -->
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
@@ -105,5 +108,33 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.22621.3233" />
   </ItemGroup>
+
+  <UsingTask TaskName="GzipEmbeddedResources" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Sources ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <OutputDirectory ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        System.IO.Directory.CreateDirectory(OutputDirectory);
+        foreach (var src in Sources) {
+          var path = src.GetMetadata("FullPath");
+          var dst = System.IO.Path.Combine(OutputDirectory, System.IO.Path.GetFileName(path) + ".gz");
+          var data = System.IO.File.ReadAllBytes(path);
+          using (var fs = System.IO.File.Create(dst))
+          using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Optimal))
+            gz.Write(data, 0, data.Length);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <!-- gzip the text and Ui.xaml into the intermediate folder; the target runs before
+       AssignTargetPaths so CreateManifestResourceNames sees the embedded items. -->
+  <Target Name="CompressEmbeddedResources" BeforeTargets="AssignTargetPaths"
+          Inputs="@(CompressedResource)"
+          Outputs="@(CompressedResource->'$(IntermediateOutputPath)compressed/%(Filename)%(Extension).gz')">
+    <GzipEmbeddedResources Sources="@(CompressedResource)" OutputDirectory="$(IntermediateOutputPath)compressed" />
+  </Target>
 
 </Project>

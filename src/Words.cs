@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Web.Script.Serialization;
 
@@ -19,7 +20,8 @@ namespace Hd2Qd.HD2Music
             var asm = typeof(Words).Assembly;
             var all = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
             foreach (var name in asm.GetManifestResourceNames().Where(n => n.StartsWith("Lang.") && n.EndsWith(".json")))
-                using (var r = new StreamReader(asm.GetManifestResourceStream(name)))
+                using (var gz = new GZipStream(asm.GetManifestResourceStream(name), CompressionMode.Decompress))
+                using (var r = new StreamReader(gz))
                     all[name.Substring(5, name.Length - 10)] = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(r.ReadToEnd());
             return all;
         }

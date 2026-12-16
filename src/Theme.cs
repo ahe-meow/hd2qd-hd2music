@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -21,7 +22,8 @@ namespace Hd2Qd.HD2Music
             {
                 if (_fallback != null) return _fallback;
                 var asm = typeof(Theme).Assembly;
-                using (var r = new StreamReader(asm.GetManifestResourceStream("Ui.xaml")))
+                using (var gz = new GZipStream(asm.GetManifestResourceStream("Ui.xaml"), CompressionMode.Decompress))
+                using (var r = new StreamReader(gz))
                     _fallback = (ResourceDictionary)XamlReader.Parse(r.ReadToEnd());
                 return _fallback;
             }
