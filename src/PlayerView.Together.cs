@@ -29,6 +29,10 @@ namespace Hd2Qd.HD2Music
         TextBlock _roomNickHint;
         StackPanel _roomLobbyEmpty;
         Button _roomRejoin;
+        FrameworkElement _roomJoin;
+        Button _roomCreate;
+        Button _roomRefresh;
+        Button _roomSaveNick;
 
         TextBox _roomInviteInput;
         TextBox _roomNickInput;
@@ -59,9 +63,15 @@ namespace Hd2Qd.HD2Music
         Button _roomFollow;
         Button _roomDeny;
         Button _roomSend;
+        Button _roomChatPaste;
         Button _roomVote;
         Button _roomConfirm;
         Button _roomCopy;
+        Button _roomQueuePrev;
+        Button _roomQueueNext;
+        Button _roomReconnect;
+        Button _roomLeave;
+        bool _roomQueueRequested;
 
         Border _roomReconnectBar;
         FrameworkElement _hostOnly;
@@ -131,12 +141,17 @@ namespace Hd2Qd.HD2Music
             {
                 if (e.Key == Key.Return)
                 {
+                    if (_engine.IsLockedOut)
+                    {
+                        return;
+                    }
                     _engine.RoomAct("join", _roomInviteInput.Text);
                 }
             };
 
             FrameworkElement join = BuildJoinButton();
-            Button create = new Button
+            _roomJoin = join;
+            _roomCreate = new Button
             {
                 Content = "创建房间",
                 Style = Theme.S("Ghost"),
@@ -147,11 +162,25 @@ namespace Hd2Qd.HD2Music
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            create.Click += delegate { _engine.RoomAct("create"); };
-            Button refresh = RoomBarButton("刷新", delegate { _engine.RoomAct("lobby"); });
+            _roomCreate.Click += delegate
+            {
+                if (_engine.IsLockedOut)
+                {
+                    return;
+                }
+                _engine.RoomAct("create");
+            };
+            _roomRefresh = RoomBarButton("刷新", delegate
+            {
+                if (_engine.IsLockedOut)
+                {
+                    return;
+                }
+                _engine.RoomAct("lobby");
+            });
 
             // Invite, both ways in and the page actions share one 28px line, 8px apart.
-            FrameworkElement inviteRow = UiComponents.InputActionRow(_roomInviteInput, join, create, refresh);
+            FrameworkElement inviteRow = UiComponents.InputActionRow(_roomInviteInput, join, _roomCreate, _roomRefresh);
             inviteRow.Width = 660.0;
             DockPanel.SetDock(inviteRow, Dock.Right);
             head.Children.Add(inviteRow);
@@ -185,16 +214,27 @@ namespace Hd2Qd.HD2Music
             {
                 if (e.Key == Key.Return)
                 {
+                    if (_engine.IsLockedOut)
+                    {
+                        return;
+                    }
                     _engine.SetRoomNickname(_roomNickInput.Text);
                 }
             };
             Grid.SetColumn(_roomNickInput, 1);
             nick.Children.Add(_roomNickInput);
 
-            Button saveNick = RoomBarButton("保存昵称", delegate { _engine.SetRoomNickname(_roomNickInput.Text); });
-            saveNick.Margin = new Thickness(8.0, 0.0, 12.0, 0.0);
-            Grid.SetColumn(saveNick, 2);
-            nick.Children.Add(saveNick);
+            _roomSaveNick = RoomBarButton("保存昵称", delegate
+            {
+                if (_engine.IsLockedOut)
+                {
+                    return;
+                }
+                _engine.SetRoomNickname(_roomNickInput.Text);
+            });
+            _roomSaveNick.Margin = new Thickness(8.0, 0.0, 12.0, 0.0);
+            Grid.SetColumn(_roomSaveNick, 2);
+            nick.Children.Add(_roomSaveNick);
 
             _roomNickHint = new TextBlock
             {
@@ -219,6 +259,10 @@ namespace Hd2Qd.HD2Music
             {
                 if (_roomLobbyList.SelectedItem is ListBoxItem item && item.Tag is string invitation)
                 {
+                    if (_engine.IsLockedOut)
+                    {
+                        return;
+                    }
                     _engine.RoomAct("lobby_join", invitation);
                 }
             };
@@ -227,6 +271,11 @@ namespace Hd2Qd.HD2Music
                 if ((e.Key == Key.Enter || e.Key == Key.Space)
                     && _roomLobbyList.SelectedItem is ListBoxItem item && item.Tag is string invitation)
                 {
+                    if (_engine.IsLockedOut)
+                    {
+                        e.Handled = true;
+                        return;
+                    }
                     _engine.RoomAct("lobby_join", invitation);
                     e.Handled = true;
                 }
@@ -266,7 +315,14 @@ namespace Hd2Qd.HD2Music
                     Margin = new Thickness(0.0, 6.0, 0.0, 0.0)
                 });
             }
-            _roomRejoin = RoomBarButton("重新加入上次房间", delegate { _engine.RoomAct("rejoin"); });
+            _roomRejoin = RoomBarButton("重新加入上次房间", delegate
+            {
+                if (_engine.IsLockedOut)
+                {
+                    return;
+                }
+                _engine.RoomAct("rejoin");
+            });
             _roomRejoin.Margin = new Thickness(0.0, 14.0, 0.0, 0.0);
             _roomRejoin.Visibility = Visibility.Collapsed;
             _roomLobbyEmpty.Children.Add(_roomRejoin);
@@ -309,9 +365,9 @@ namespace Hd2Qd.HD2Music
         FrameworkElement BuildJoinButton()
         {
             return UiComponents.SplitActionButton("加入房间",
-                delegate { _engine.RoomAct("join", _roomInviteInput.Text); },
+                delegate { if (_engine.IsLockedOut) return; _engine.RoomAct("join", _roomInviteInput.Text); },
                 "粘贴并加入",
-                delegate { _engine.RoomAct("join_clipboard"); }, RoomBarHeight);
+                delegate { if (_engine.IsLockedOut) return; _engine.RoomAct("join_clipboard"); }, RoomBarHeight);
         }
 
         // ------------------------------------------------------------------ in a room
@@ -333,10 +389,10 @@ namespace Hd2Qd.HD2Music
             DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 12.0), LastChildFill = false };
             head.Children.Add(SectionLabel("TOGETHER / ROOM"));
             StackPanel headActions = new StackPanel { Orientation = Orientation.Horizontal };
-            Button reconnect = GhostButton("重新连接", delegate { _engine.RoomAct("reconnect"); });
-            headActions.Children.Add(reconnect);
-            Button leave = GhostButton("离开房间", delegate { _engine.RoomAct("leave"); });
-            headActions.Children.Add(leave);
+            _roomReconnect = GhostButton("重新连接", delegate { _engine.RoomAct("reconnect"); });
+            headActions.Children.Add(_roomReconnect);
+            _roomLeave = GhostButton("离开房间", delegate { _engine.RoomAct("leave"); });
+            headActions.Children.Add(_roomLeave);
             DockPanel.SetDock(headActions, Dock.Right);
             head.Children.Add(headActions);
             left.Children.Add(head);
@@ -412,6 +468,13 @@ namespace Hd2Qd.HD2Music
             {
                 if (!_roomSync)
                 {
+                    if (_engine.IsLockedOut)
+                    {
+                        // The helper owns the lock: RoomAct refuses the command and the mirror
+                        // never acks a local flip, so put the tick back instead of latching it.
+                        _roomAutoTick.IsChecked = !(_roomAutoTick.IsChecked == true);
+                        return;
+                    }
                     _togglePending[_roomAutoTick] = _roomAutoTick.IsChecked == true;
                     _engine.RoomAct("auto", _roomAutoTick.IsChecked == true ? "1" : "0");
                 }
@@ -469,8 +532,10 @@ namespace Hd2Qd.HD2Music
             DockPanel head = new DockPanel { Margin = new Thickness(0.0, 0.0, 0.0, 8.0), LastChildFill = false };
             head.Children.Add(SectionLabel("ROOM QUEUE"));
             StackPanel pager = new StackPanel { Orientation = Orientation.Horizontal };
-            pager.Children.Add(RoomBarButton("上一页", delegate { _engine.RoomAct("queue_page", (-RoomPacket.QueueLimit).ToString()); }));
-            pager.Children.Add(RoomBarButton("下一页", delegate { _engine.RoomAct("queue_page", RoomPacket.QueueLimit.ToString()); }));
+            _roomQueuePrev = RoomBarButton("上一页", delegate { _engine.RoomAct("queue_page", (-RoomPacket.QueueLimit).ToString()); });
+            pager.Children.Add(_roomQueuePrev);
+            _roomQueueNext = RoomBarButton("下一页", delegate { _engine.RoomAct("queue_page", RoomPacket.QueueLimit.ToString()); });
+            pager.Children.Add(_roomQueueNext);
             _roomQueueCurrent = RoomBarButton("回当前", ScrollRoomQueueToCurrent);
             _roomQueueCurrent.Margin = new Thickness(8.0, 0.0, 0.0, 0.0);
             pager.Children.Add(_roomQueueCurrent);
@@ -542,10 +607,10 @@ namespace Hd2Qd.HD2Music
                 }
             };
             entry.Children.Add(_roomChatInput);
-            Button paste = RoomBarButton("粘贴", delegate { _engine.RoomAct("chat_clipboard"); });
-            paste.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
-            Grid.SetColumn(paste, 1);
-            entry.Children.Add(paste);
+            _roomChatPaste = RoomBarButton("粘贴", delegate { _engine.RoomAct("chat_clipboard"); });
+            _roomChatPaste.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
+            Grid.SetColumn(_roomChatPaste, 1);
+            entry.Children.Add(_roomChatPaste);
             _roomSend = RoomBarButton("发送", SendRoomChat);
             _roomSend.Foreground = Theme.Yellow;
             _roomSend.BorderBrush = Theme.Yellow;
@@ -559,13 +624,15 @@ namespace Hd2Qd.HD2Music
 
         void SendRoomChat()
         {
-            if (!RoomChatAllowed(_roomChatInput.Text))
+            if (_engine.IsLockedOut || !RoomChatAllowed(_roomChatInput.Text))
             {
                 return;
             }
             // RoomAct's chat/title arguments are hex-encoded on the game side; encode UI text
             // the same way, or a raw value like "123456" would be decoded as UTF-8 bytes.
             _engine.RoomAct("chat", RoomHex.Lower(Encoding.UTF8.GetBytes(_roomChatInput.Text.Trim())));
+            // Only a command the plugin actually accepted may clear the draft: when the helper
+            // owns the lock the click is refused and the typed line must survive.
             _roomChatInput.Clear();
         }
 
@@ -576,7 +643,7 @@ namespace Hd2Qd.HD2Music
             _roomChatCount.Foreground = length > RoomChatLimit ? Theme.Yellow : Theme.Muted;
             if (_roomSend != null)
             {
-                _roomSend.IsEnabled = RoomChatAllowed(_roomChatInput.Text);
+                _roomSend.IsEnabled = !_engine.IsLockedOut && RoomChatAllowed(_roomChatInput.Text);
             }
         }
 
@@ -697,6 +764,13 @@ namespace Hd2Qd.HD2Music
             {
                 if (!_roomSync)
                 {
+                    if (_engine.IsLockedOut)
+                    {
+                        // The helper owns the lock: RoomAct refuses the command and the mirror
+                        // never acks a local flip, so put the tick back instead of latching it.
+                        tick.IsChecked = !(tick.IsChecked == true);
+                        return;
+                    }
                     _togglePending[tick] = tick.IsChecked == true;
                     _engine.RoomAct(action, tick.IsChecked == true ? "1" : "0");
                 }
@@ -719,6 +793,7 @@ namespace Hd2Qd.HD2Music
             _togetherRoom.Visibility = inRoom ? Visibility.Visible : Visibility.Collapsed;
             if (!inRoom)
             {
+                _roomQueueRequested = false;
                 RefreshLobby(room);
                 return;
             }
@@ -727,6 +802,18 @@ namespace Hd2Qd.HD2Music
 
         void RefreshLobby(RoomView room)
         {
+            // While the helper owns the lock the lobby is read-only too: RoomAct refuses every
+            // lobby command and SetRoomNickname must not write files or queue room work, so the
+            // controls must not look live. Only the viewport updates below still run.
+            bool locked = _engine.IsLockedOut;
+            _roomInviteInput.IsEnabled = !locked;
+            _roomJoin.IsEnabled = !locked;
+            _roomCreate.IsEnabled = !locked;
+            _roomRefresh.IsEnabled = !locked;
+            _roomRejoin.IsEnabled = !locked;
+            _roomNickInput.IsEnabled = !locked;
+            _roomSaveNick.IsEnabled = !locked;
+            _roomLobbyList.IsEnabled = !locked;
             if (!_roomNickInput.IsKeyboardFocusWithin && _roomNickInput.Text != _engine.RoomNickname)
             {
                 _roomNickInput.Text = _engine.RoomNickname;
@@ -805,6 +892,21 @@ namespace Hd2Qd.HD2Music
 
         void RefreshRoom(RoomView room)
         {
+            // While the helper owns the lock the room page is read-only: RoomAct refuses every
+            // command, so controls must not look live, local toggles must not latch, and no
+            // command (not even the first queue request) may be issued.
+            bool locked = _engine.IsLockedOut;
+            if (locked)
+            {
+                _togglePending.Clear();
+            }
+            else if (!_roomQueueRequested)
+            {
+                // First in-room frame: ask once for the queue window (host: the row playing now;
+                // guest: the live host window).
+                _roomQueueRequested = true;
+                _engine.RoomAct("queue", "0");
+            }
             _roomReconnectBar.Visibility = room.Reconnecting ? Visibility.Visible : Visibility.Collapsed;
             _roomNotice.Text = room.Notice ?? "";
             _roomNotice.Visibility = string.IsNullOrEmpty(room.Notice) ? Visibility.Collapsed : Visibility.Visible;
@@ -832,8 +934,19 @@ namespace Hd2Qd.HD2Music
             }
             _roomSync = false;
 
-            _roomFollow.IsEnabled = !string.IsNullOrEmpty(room.PendingNonce);
-            _roomDeny.IsEnabled = !string.IsNullOrEmpty(room.PendingNonce);
+            _roomFollow.IsEnabled = !locked && !string.IsNullOrEmpty(room.PendingNonce);
+            _roomDeny.IsEnabled = !locked && !string.IsNullOrEmpty(room.PendingNonce);
+            _roomCopy.IsEnabled = !locked;
+            _roomVote.IsEnabled = !locked;
+            _roomConfirm.IsEnabled = !locked;
+            _roomChatPaste.IsEnabled = !locked;
+            _roomSend.IsEnabled = !locked && RoomChatAllowed(_roomChatInput.Text);
+            _roomQueuePrev.IsEnabled = !locked;
+            _roomQueueNext.IsEnabled = !locked;
+            _roomReconnect.IsEnabled = !locked;
+            _roomLeave.IsEnabled = !locked;
+            _roomChatInput.IsEnabled = !locked;
+            _roomTitleInput.IsEnabled = !locked;
             _lastPending = room.PendingNonce ?? "";
 
             RefreshRoomMembers(room);
@@ -853,6 +966,7 @@ namespace Hd2Qd.HD2Music
             {
                 _togglePending.Remove(tick);
             }
+            tick.IsEnabled = !_engine.IsLockedOut;
         }
 
         string _lastPending = "";
@@ -914,7 +1028,8 @@ namespace Hd2Qd.HD2Music
         void RefreshRoomSuggestions(RoomView room)
         {
             List<RoomSuggestion> items = room.Suggestions ?? new List<RoomSuggestion>();
-            string signature = "s" + items.Count;
+            bool locked = _engine.IsLockedOut;
+            string signature = "s" + items.Count + "|" + (locked ? "1" : "0");
             foreach (RoomSuggestion item in items)
             {
                 signature += "|" + item.Nonce;
@@ -946,9 +1061,15 @@ namespace Hd2Qd.HD2Music
                 });
                 StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 4.0, 0.0, 0.0) };
                 string nonce = item.Nonce;
-                actions.Children.Add(SmallAction("队尾", delegate { _engine.RoomAct("suggest_add", nonce); }));
-                actions.Children.Add(SmallAction("下一首", delegate { _engine.RoomAct("suggest_next", nonce); }));
-                actions.Children.Add(SmallAction("拒绝", delegate { _engine.RoomAct("suggest_deny", nonce); }));
+                Button add = SmallAction("队尾", delegate { _engine.RoomAct("suggest_add", nonce); });
+                Button next = SmallAction("下一首", delegate { _engine.RoomAct("suggest_next", nonce); });
+                Button deny = SmallAction("拒绝", delegate { _engine.RoomAct("suggest_deny", nonce); });
+                add.IsEnabled = !locked;
+                next.IsEnabled = !locked;
+                deny.IsEnabled = !locked;
+                actions.Children.Add(add);
+                actions.Children.Add(next);
+                actions.Children.Add(deny);
                 // their content is a key: translate now and keep the raw key for the next pass
                 I18n.Apply(actions);
                 block.Children.Add(actions);
@@ -1018,6 +1139,9 @@ namespace Hd2Qd.HD2Music
                     return;
                 }
             }
+            // The rendered window is paged away from the current row: ask the room to reopen
+            // its window at the current row (host: _queueFirst = 0, guest: drop the page).
+            _engine.RoomAct("queue", "0");
         }
 
         void RefreshRoomQueue(RoomView room)

@@ -107,6 +107,10 @@ public sealed class UiState
 
 	public int PodcastOffset;
 
+	/// <summary>Fetch serial of the shown channel's episode list; a new channel bumps it even
+	/// when its page has the same sort, count and load state as the previous one.</summary>
+	public int PodcastSerial;
+
 	public string RecommendState = "";
 
 	public string SmsStage = "";
@@ -262,6 +266,7 @@ public sealed class UiState
 	public List<string> ManiaRows = new List<string>();
 	/// <summary>Sayobot page rows: sid \t title \t artist \t mapper.</summary>
 	public List<string> ManiaOnlineRows = new List<string>();
-	/// <summary>True when the next local play is automatic; the UI owns the toggle.</summary>
+	/// <summary>Read-only view of the mod's current run mode (published from the session).
+	/// The plugin cannot change the run mode; a chart start comes from the mod's F7 page.</summary>
 	public bool ManiaAuto;
 }

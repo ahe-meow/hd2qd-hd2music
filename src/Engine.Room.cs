@@ -75,6 +75,17 @@ public sealed partial class Engine
 	/// the game mod is left alone. Saving also updates a live room without recreating it.</summary>
 	public void SetRoomNickname(string raw)
 	{
+		// While the helper owns the lock this side is read-only: saving a nickname must not
+		// write ncm_room_nickname.txt or queue a room command that starts the worker.
+		if (_lockedOut)
+		{
+			lock (_lock)
+			{
+				_notice = LockedOutNotice();
+			}
+			Util.Log("room nickname refused: the helper owns the lock");
+			return;
+		}
 		string nickname = NormalizeRoomNickname(raw);
 		string display = nickname + NicknameSuffix;
 		lock (_lock)
@@ -101,7 +112,14 @@ public sealed partial class Engine
 		{
 			return _session.Snapshot(_room);
 		}
-		_session.Publish(_room);
+		// The host's current queue row is the engine's index + 1, read under the engine lock
+		// before the room gate: the worker takes the room gate and then the engine lock.
+		int hostCurrent;
+		lock (_lock)
+		{
+			hostCurrent = _index + 1;
+		}
+		_session.PublishHost(_room, hostCurrent);
 		// the lobby poll has no other plugin-side trace: mirror its outcome into the same
 		// bounded file the game's diagnostics page reads, once per transition.
 		if (_room.LobbyState != _lastLobbyDiagnostic)

@@ -281,7 +281,7 @@ internal sealed class RoomSession : IDisposable
 	long _pageRequestAt;
 	bool _pageSent;
 	bool _pageError;
-	int _queueFirst = 1;
+	int _queueFirst;
 	string _hostSender = "";
 	long _pollAt;
 	long _sendAt;
@@ -315,6 +315,9 @@ internal sealed class RoomSession : IDisposable
 	// keeps the same listing until its TTL expires, retrying with exponential backoff. The seam
 	// lets Verify inject a failing/succeeding transport without touching the network.
 	static Action<string> _withdrawSendHook = null;
+	// Verify seam: captures the public lobby listing payload instead of posting it to the
+	// public ntfy topic, matching _withdrawSendHook.
+	static Action<string> _lobbySendHook = null;
 	readonly Dictionary<string, RoomWithdrawal> _withdrawals = new Dictionary<string, RoomWithdrawal>(StringComparer.Ordinal);
 	Task<Exception> _withdrawWrite;
 	string _withdrawInvitation;
@@ -396,87 +399,115 @@ internal sealed class RoomSession : IDisposable
 	{
 		lock (_gate)
 		{
-			view.Role = _id == null ? "" : (_id.Host ? "host" : "guest");
-			view.Notice = I18n.Text(_notice);
-			view.Reconnecting = _reconnecting;
-			view.Auto = _auto;
-			view.Title = _title;
-			view.TrackTitle = _current == null ? "" : _current.Title;
-			view.TrackArtist = _current == null ? "" : _current.Artist;
-			view.TrackState = _current == null ? "" : (_current.Playing ? "playing" : "paused");
-			view.Position = _current == null ? 0.0 : RoomPosition(_current);
-			view.PendingNonce = _pending == null ? "" : _pending.Nonce;
-			view.PendingSong = _pending == null ? "" : (_pending.Title ?? _pending.Song);
-			bool host = _id != null && _id.Host;
-			view.VoteEnabled = host ? (_voting && _members.Count >= 2)
-				: (_voteRemote != null && _voteRemote.Enabled);
-			view.VoteCount = host ? _votes.Count : (_voteRemote == null ? 0 : (int)_voteRemote.Count);
-			view.VoteNeeded = host ? Math.Max(2, _members.Count / 2 + 1)
-				: (_voteRemote == null ? 2 : (int)_voteRemote.Needed);
-			view.Voted = host ? _votes.Contains(_id == null ? "" : _id.Sender) : _voted;
-			view.VotingOn = _voting;
-			view.RequestsOn = _requests;
-			view.ReviewOn = _review;
-			view.Public = _listed;
-			view.QueueFirst = _queueFirst;
-			view.QueueTotal = _page == null ? 0 : _page.Total;
-			view.QueueOrder = _page == null ? "order" : _page.Order;
-			view.QueueCurrent = _page == null ? 0 : _page.First;
-			view.QueueRows.Clear();
-			if (_page != null)
-			{
-				view.QueueRows.AddRange(_page.Rows);
-			}
-			view.QueuePending = _pageRequest == null ? 0 : _pageRequest.Value.Value;
-			view.QueueError = _pageError;
-			view.Members.Clear();
-			foreach (RoomCue member in _members.Values)
-			{
-				view.Members.Add(new RoomMember
-				{
-					Role = member.Role,
-					Name = member.Name,
-					Self = member.Sender == (_id == null ? "" : _id.Sender)
-				});
-			}
-			view.Suggestions.Clear();
-			foreach (KeyValuePair<string, RoomCue> suggestion in _suggestions)
-			{
-				view.Suggestions.Add(new RoomSuggestion
-				{
-					Nonce = suggestion.Key,
-					Name = suggestion.Value.Name,
-					Title = suggestion.Value.Title
-				});
-			}
-			view.Chat.Clear();
-			foreach (RoomChatLine line in _chat)
-			{
-				view.Chat.Add(line);
-			}
-			view.ChatDraft = _chatDraft;
-			view.ChatDraftId = _chatDraftId;
-			view.ChatDraftKind = _chatDraftKind;
-			view.LobbyState = _lobbyState;
-			view.LobbyRooms.Clear();
-			foreach (RoomListing row in _lobby)
-			{
-				view.LobbyRooms.Add(new LobbyRoom
-				{
-					Invitation = row.Invitation,
-					Host = row.Host,
-					Members = row.Members,
-					Track = row.Track,
-					Title = row.Title,
-					At = row.Time
-				});
-			}
-			view.LastInvitation = _lastInvitation;
-			view.LastRole = _lastRole;
-			view.LastSavedAt = _lastSavedAt;
-			view.RejoinState = string.IsNullOrEmpty(_lastInvitation) ? "idle"
-				: (InRoom ? "in-room" : "ready");
+			PublishLocked(view, 0);
 		}
+	}
+
+	/// <summary>Host snapshot with the engine's current row (index + 1). The engine reads its
+	/// index under its own lock and passes it in: the worker holds this gate and then asks the
+	/// engine for the queue, so this side must not reach back into the engine under _gate.</summary>
+	public void PublishHost(RoomView view, int hostCurrent)
+	{
+		lock (_gate)
+		{
+			PublishLocked(view, hostCurrent);
+		}
+	}
+
+	void PublishLocked(RoomView view, int hostCurrent)
+	{
+		view.Role = _id == null ? "" : (_id.Host ? "host" : "guest");
+		view.Notice = I18n.Text(_notice);
+		view.Reconnecting = _reconnecting;
+		view.Auto = _auto;
+		view.Title = _title;
+		view.TrackTitle = _current == null ? "" : _current.Title;
+		view.TrackArtist = _current == null ? "" : _current.Artist;
+		view.TrackState = _current == null ? "" : (_current.Playing ? "playing" : "paused");
+		view.Position = _current == null ? 0.0 : RoomPosition(_current);
+		view.PendingNonce = _pending == null ? "" : _pending.Nonce;
+		view.PendingSong = _pending == null ? "" : (_pending.Title ?? _pending.Song);
+		bool host = _id != null && _id.Host;
+		view.VoteEnabled = host ? (_voting && _members.Count >= 2)
+			: (_voteRemote != null && _voteRemote.Enabled);
+		view.VoteCount = host ? _votes.Count : (_voteRemote == null ? 0 : (int)_voteRemote.Count);
+		view.VoteNeeded = host ? Math.Max(2, _members.Count / 2 + 1)
+			: (_voteRemote == null ? 2 : (int)_voteRemote.Needed);
+		view.Voted = host ? _votes.Contains(_id == null ? "" : _id.Sender) : _voted;
+		view.VotingOn = _voting;
+		view.RequestsOn = _requests;
+		view.ReviewOn = _review;
+		view.Public = _listed;
+		// Like the helper: the host draws its own queue window (_queue), a guest draws its
+		// requested page or falls back to the host's broadcast window (_queue). The current row
+		// is the host's own index for a host and the host window's first row for a guest, never
+		// the requested page start.
+		RoomQueuePage shown = host ? _queue : (_page ?? _queue);
+		view.QueueFirst = shown == null ? 1 : shown.First;
+		view.QueueTotal = shown == null ? 0 : shown.Total;
+		view.QueueOrder = shown == null ? "order" : shown.Order;
+		if (host)
+		{
+			view.QueueCurrent = shown == null ? 0 : (hostCurrent > 0 ? hostCurrent : shown.First);
+		}
+		else
+		{
+			view.QueueCurrent = _queue == null ? 0 : _queue.First;
+		}
+		view.QueueRows.Clear();
+		if (shown != null)
+		{
+			view.QueueRows.AddRange(shown.Rows);
+		}
+		view.QueuePending = _pageRequest == null ? 0 : _pageRequest.Value.Value;
+		view.QueueError = _pageError;
+		view.Members.Clear();
+		foreach (RoomCue member in _members.Values)
+		{
+			view.Members.Add(new RoomMember
+			{
+				Role = member.Role,
+				Name = member.Name,
+				Self = member.Sender == (_id == null ? "" : _id.Sender)
+			});
+		}
+		view.Suggestions.Clear();
+		foreach (KeyValuePair<string, RoomCue> suggestion in _suggestions)
+		{
+			view.Suggestions.Add(new RoomSuggestion
+			{
+				Nonce = suggestion.Key,
+				Name = suggestion.Value.Name,
+				Title = suggestion.Value.Title
+			});
+		}
+		view.Chat.Clear();
+		foreach (RoomChatLine line in _chat)
+		{
+			view.Chat.Add(line);
+		}
+		view.ChatDraft = _chatDraft;
+		view.ChatDraftId = _chatDraftId;
+		view.ChatDraftKind = _chatDraftKind;
+		view.LobbyState = _lobbyState;
+		view.LobbyRooms.Clear();
+		foreach (RoomListing row in _lobby)
+		{
+			view.LobbyRooms.Add(new LobbyRoom
+			{
+				Invitation = row.Invitation,
+				Host = row.Host,
+				Members = row.Members,
+				Track = row.Track,
+				Title = row.Title,
+				At = row.Time
+			});
+		}
+		view.LastInvitation = _lastInvitation;
+		view.LastRole = _lastRole;
+		view.LastSavedAt = _lastSavedAt;
+		view.RejoinState = string.IsNullOrEmpty(_lastInvitation) ? "idle"
+			: (InRoom ? "in-room" : "ready");
 	}
 
 	/// <summary>The UI's copy of the view, taken under the room gate. Publish() and this copy are
@@ -537,6 +568,7 @@ internal sealed class RoomSession : IDisposable
 					if (_id != null && !_reconnecting)
 					{
 						_reconnecting = true;
+						_refreshAt = Wall();
 						_notice = "房间正在重连…";
 					}
 				}
@@ -707,15 +739,27 @@ internal sealed class RoomSession : IDisposable
 				int.TryParse(argument, out first);
 				if (_id != null && _id.Host)
 				{
-					_queueFirst = Math.Max(1, first);
+					// 0 selects the window starting at the current row (IRoomHost.Queue).
+					_queueFirst = Math.Max(0, first);
 				}
-				else if (_id != null && _current != null && first > 0)
+				else if (_id != null && _current != null)
 				{
-					_pageRequest = new KeyValuePair<string, int>(_current.Song, first);
-					_pageRequestAt = Wall();
-					_page = null;
-					_pageSent = false;
 					_pageError = false;
+					if (first <= 0 || (_queue != null && first == _queue.First))
+					{
+						// No page requested (or the host window itself): drop the page reply and
+						// fall back to the live host window.
+						_page = null;
+						_pageRequest = null;
+						_pageSent = false;
+					}
+					else
+					{
+						_pageRequest = new KeyValuePair<string, int>(_current.Song, first);
+						_pageRequestAt = Wall();
+						_page = null;
+						_pageSent = false;
+					}
 				}
 			}
 			break;
@@ -729,15 +773,37 @@ internal sealed class RoomSession : IDisposable
 				}
 				if (_id != null && _id.Host)
 				{
-					_queueFirst = Math.Max(1, _queueFirst + delta);
+					// No window to page yet (no current queue): ignore the click so the first real
+					// queue opens at its current row instead of at row 13.
+					if (_queueFirst == 0 && _queue == null)
+					{
+						break;
+					}
+					int shown = _queueFirst > 0 ? _queueFirst : _queue.First;
+					_queueFirst = Math.Max(1, shown + delta);
 				}
-				else if (_id != null && _current != null && _page != null)
+				else if (_id != null && _current != null)
 				{
-					int first = Math.Max(1, _page.First + delta);
-					_pageRequest = new KeyValuePair<string, int>(_current.Song, first);
-					_pageRequestAt = Wall();
-					_pageSent = false;
-					_pageError = false;
+					// The pager works off whatever the guest is shown: its requested page, or the
+					// host window when no page reply is held.
+					RoomQueuePage shown = _page ?? _queue;
+					if (shown != null)
+					{
+						int first = Math.Max(1, shown.First + delta);
+						_pageError = false;
+						if (_queue != null && first == _queue.First)
+						{
+							_page = null;
+							_pageRequest = null;
+							_pageSent = false;
+						}
+						else
+						{
+							_pageRequest = new KeyValuePair<string, int>(_current.Song, first);
+							_pageRequestAt = Wall();
+							_pageSent = false;
+						}
+					}
 				}
 			}
 			break;
@@ -781,6 +847,7 @@ internal sealed class RoomSession : IDisposable
 			lock (_gate)
 			{
 				_reconnecting = true;
+				_refreshAt = Wall();
 				_resume = _id != null && !_id.Host && _followed != null;
 				_pollAt = _sendAt = _probeAt = 0L;
 				_notice = "房间正在重连…";
@@ -966,7 +1033,7 @@ internal sealed class RoomSession : IDisposable
 			_pageRequest = null;
 			_pageSent = false;
 			_pageError = false;
-			_queueFirst = 1;
+			_queueFirst = 0;
 			_hostSender = "";
 			_requests = _review = _voting = true;
 			_voteRemote = null;
@@ -1087,6 +1154,7 @@ internal sealed class RoomSession : IDisposable
 			_lastPlay = null;
 				_handoffFollow = "";
 			_queue = _page = null;
+			_queueFirst = 0;
 			_pageRequest = null;
 			_lobbyState = "idle";
 			_listed = false;
@@ -1197,6 +1265,7 @@ internal sealed class RoomSession : IDisposable
 				_members[next.Sender] = Own(next, "host");
 				_current = _pending = _followed = null;
 				_queue = _page = null;
+				_queueFirst = 0;
 				_pageRequest = null;
 				_outbox.Clear();
 				_reconnecting = true;
@@ -1483,7 +1552,8 @@ internal sealed class RoomSession : IDisposable
 		if (_id != null && _id.Host)
 		{
 			RoomCue cue = _host.Cue();
-			song = cue == null || !cue.Ready ? "" : cue.Song;
+			song = cue == null || !cue.Ready || !RoomHex.Hex(cue.Song, 1, 18, "[1-9][0-9]{0,17}")
+				? "" : cue.Song;
 			epoch = cue == null ? 0L : cue.Epoch;
 			return;
 		}
@@ -1521,7 +1591,14 @@ internal sealed class RoomSession : IDisposable
 		}
 		try
 		{
-			RoomTransport.Send(RoomPacket.LobbyUrl, payload);
+			if (_lobbySendHook != null)
+			{
+				_lobbySendHook(payload);
+			}
+			else
+			{
+				RoomTransport.Send(RoomPacket.LobbyUrl, payload);
+			}
 		}
 		catch
 		{
@@ -1692,6 +1769,7 @@ internal sealed class RoomSession : IDisposable
 			if (!string.IsNullOrEmpty(_hostSender) && !_members.ContainsKey(_hostSender) && !_reconnecting)
 			{
 				_reconnecting = true;
+				_refreshAt = Wall();
 				_resume = !id.Host && _followed != null;
 				_hostSender = "";
 				_current = _pending = null;
@@ -1708,23 +1786,32 @@ internal sealed class RoomSession : IDisposable
 		}
 
 		RoomFeed feed;
+		bool live;
 		lock (_gate)
 		{
+			// Accept() writes _members/_chat/_suggestions, which Publish()/Snapshot() enumerate
+			// under this same gate: the feed drain has to hold it like the Poll() fallback does.
 			feed = _feed;
-		}
-		bool live = feed != null && feed.Ready;
-		if (feed != null)
-		{
-			foreach (RoomPacket packet in feed.Drain())
+			live = feed != null && feed.Ready;
+			if (feed != null)
 			{
-				try
+				foreach (RoomPacket packet in feed.Drain())
 				{
-					Accept(id, packet, mono, Wall());
+					try
+					{
+						Accept(id, packet, mono, Wall());
+					}
+					catch (Exception e)
+					{
+						Util.Log("room feed receive error: " + e.Message);
+					}
 				}
-				catch (Exception e)
-				{
-					Util.Log("room feed receive error: " + e.Message);
-				}
+			}
+			// A live feed is the acknowledgement a successful poll would be: without this a
+			// reconnect (or a lapsed host presence) never recovers while the stream stays open.
+			if (live && _id == id)
+			{
+				RecoverLocked(id, mono);
 			}
 		}
 		if (!live)
@@ -1766,6 +1853,7 @@ internal sealed class RoomSession : IDisposable
 				if (_id == id && !_reconnecting)
 				{
 					_reconnecting = true;
+					_refreshAt = Wall();
 					_notice = "房间正在重连…";
 				}
 				_pollAt = mono + RetryDelay(e, 6000L);
@@ -1791,34 +1879,42 @@ internal sealed class RoomSession : IDisposable
 					Util.Log("room receive error: " + e.Message);
 				}
 			}
-			// A host has no peer to confirm recovery. Matching the helper, the next
-			// successful poll is the acknowledgement: without this a single timeout
+			// A host has no peer to confirm recovery. Matching the helper, the next successful
+			// read (live feed or poll) is the acknowledgement: without this a single timeout
 			// leaves F7 stuck on 正在重连… until the plugin is restarted.
-			if (_reconnecting && id.Host)
-			{
-				_reconnecting = false;
-				_notice = "房间已重新连接";
-				_sendAt = 0L;
-				_voteSent = null;
-				_settingsSent = null;
-			}
-			else if (_reconnecting && !id.Host && mono >= _probeAt)
-			{
-				// A guest has no successful poll to confirm recovery: it must ping the host
-				// with sync_get and remember when it started, then wait for a fresh host play
-				// packet (Receive's recovered branch) to clear the flag. Matching the helper;
-				// without this _refreshAt stays 0 and the guest is stuck on 正在重连… forever.
-				if (Enqueue("sync_get", null) != null)
-				{
-					if (_refreshAt == 0L)
-					{
-						_refreshAt = Wall();
-					}
-					_probeAt = mono + 20000L;
-				}
-			}
+			RecoverLocked(id, mono);
 			bool chatFast = mono < _chatWatch + 15000L;
 			_pollAt = mono + (chatFast ? 6000L : 12000L);
+		}
+	}
+
+	/// <summary>Confirms reconnection after the relay delivered something: a live feed tick or a
+	/// successful poll. Runs under _gate and never calls back into the engine, so the lock order
+	/// stays Snapshot's.</summary>
+	void RecoverLocked(RoomIdentity id, long mono)
+	{
+		if (_reconnecting && id.Host)
+		{
+			_reconnecting = false;
+			_notice = "房间已重新连接";
+			_sendAt = 0L;
+			_voteSent = null;
+			_settingsSent = null;
+		}
+		else if (_reconnecting && !id.Host && mono >= _probeAt)
+		{
+			// A guest has no successful read to confirm recovery: it must ping the host
+			// with sync_get and remember when it started, then wait for a fresh host play
+			// packet (Receive's recovered branch) to clear the flag. Matching the helper;
+			// without this _refreshAt stays 0 and the guest is stuck on 正在重连… forever.
+			if (Enqueue("sync_get", null) != null)
+			{
+				if (_refreshAt == 0L)
+				{
+					_refreshAt = Wall();
+				}
+				_probeAt = mono + 20000L;
+			}
 		}
 	}
 
@@ -1953,6 +2049,11 @@ internal sealed class RoomSession : IDisposable
 		if (previous == null && wall - packet.Time <= RequestMs)
 		{
 			_sendAt = Math.Min(_sendAt, Math.Max(0L, _lastSend + 2500L));
+			// A fresh member's pulled-forward beat may land while the host is not ready (presence
+			// only). Clearing _queueSent makes the next ready publish re-send the window, so a
+			// guest that joined after the relay history expired does not sit on an empty queue
+			// until the 120 s heartbeat; a steady-state tick keeps it quiet once re-populated.
+			_queueSent = null;
 		}
 		if (id.Host || packet.Role != "host")
 		{
@@ -1970,13 +2071,23 @@ internal sealed class RoomSession : IDisposable
 		RoomCue cue = null;
 		if (kind == "play")
 		{
-			if (_queue != null && _queue.Song != packet.Text("song"))
+			string song = packet.Text("song");
+			if (_queue != null && _queue.Song != song)
 			{
 				_queue = null;
 			}
+			// Upstream clears room_page/room_page_request/room_page_error when the host moves to
+			// a different song: the guest's old page reply belongs to the previous queue and
+			// would otherwise keep showing its rows as the new song's window.
+			if (_current != null && _current.Song != song)
+			{
+				_page = null;
+				_pageRequest = null;
+				_pageError = false;
+			}
 			_current = new RoomCue
 			{
-				Song = packet.Text("song"),
+				Song = song,
 				Title = packet.Text("title"),
 				Artist = packet.Text("artist"),
 				Epoch = packet.Num("epoch"),
@@ -2455,10 +2566,38 @@ internal sealed class RoomSession : IDisposable
 		}
 		bool host = id.Host;
 		RoomCue cue = _host.Cue();
-		bool ready = host && cue != null && cue.Ready && !string.IsNullOrEmpty(cue.Song);
-		RoomQueuePage queue = ready ? _host.Queue(_queueFirst, QueueLimit) : null;
+		// Only a protocol-valid room song id is broadcast: a local-library track (24-hex hash)
+		// fails every guest's packet validation, so guests would prune the host and a later
+		// handoff would carry the invalid _lastPlay.
+		bool ready = host && cue != null && cue.Ready && RoomHex.Hex(cue.Song, 1, 18, "[1-9][0-9]{0,17}");
+		// The host's own queue window exists whenever its queue is non-empty: the host view and
+		// the F7 room_queue_* rows draw it even while the decoder is not ready to broadcast.
+		RoomQueuePage queue = null;
+		if (host)
+		{
+			queue = _host.Queue(_queueFirst, QueueLimit);
+			if (queue == null && _queueFirst > 0)
+			{
+				// The stored start is past the queue end (shorter queue or a click past the
+				// last page): fall back to the current-row window and forget the stale start
+				// so the next pager click bases itself on the shown window.
+				_queueFirst = 0;
+				queue = _host.Queue(0, QueueLimit);
+			}
+		}
+		// The queue packet tells guests where the host is now, so it always starts at the current
+		// row (upstream room_queue_snapshot()), independent of the host's own browse page.
+		RoomQueuePage sentQueue = queue;
+		if (host && ready && _queueFirst > 0)
+		{
+			sentQueue = _host.Queue(0, QueueLimit);
+		}
 		string stamp = ready ? cue.Epoch + ":" + (cue.Playing ? "1" : "0") + ":" + cue.Song : "";
-		if (!heartbeat && (!host || (stamp == _revision && SameQueue(queue, _queueSent))))
+		// A queue packet only leaves the host when ready, so the sent window can only be compared
+		// then: _queueSent is never written while not ready while sentQueue is built for any
+		// non-empty host queue, which otherwise turned every 2.5 s tick into a presence publish.
+		if (!heartbeat && (!host || (stamp == _revision && SameQueue(queue, _queue)
+			&& (!ready || SameQueue(sentQueue, _queueSent)))))
 		{
 			return;
 		}
@@ -2487,14 +2626,14 @@ internal sealed class RoomSession : IDisposable
 				{ "song", cue.Song }, { "epoch", cue.Epoch }, { "playing", cue.Playing },
 				{ "position_ms", cue.PositionMs }, { "title", cue.Title }, { "artist", cue.Artist }
 			});
-			if (queue != null && (heartbeat || !SameQueue(queue, _queueSent))
+			if (sentQueue != null && (heartbeat || !SameQueue(sentQueue, _queueSent))
 				&& Enqueue("queue", new Dictionary<string, object>
 				{
-					{ "song", queue.Song }, { "first", queue.First }, { "total", queue.Total },
-					{ "order", queue.Order }, { "rows", queue.Rows.ToArray() }
+					{ "song", sentQueue.Song }, { "first", sentQueue.First }, { "total", sentQueue.Total },
+					{ "order", sentQueue.Order }, { "rows", sentQueue.Rows.ToArray() }
 				}) != null)
 			{
-				_queueSent = queue;
+				_queueSent = sentQueue;
 			}
 		}
 		else
@@ -2507,15 +2646,24 @@ internal sealed class RoomSession : IDisposable
 			{
 				return;
 			}
-			_queue = queue;
+			if (host)
+			{
+				_queue = queue;
+			}
 			_lastSend = mono;
-			if (host && heartbeat)
+			if (heartbeat)
 			{
 				_sendAt = mono + 120000L;
 			}
+			if (host)
+			{
+				// Upstream sets room_revision = stamp for the host on every publish, including the
+				// empty stamp when nothing is playing. Keeping the old stamp after playback stops
+				// made every 2.5 s tick look like a state change and flooded the room with presence.
+				_revision = stamp;
+			}
 			if (host && ready)
 			{
-				_revision = stamp;
 				_lastPlay = new RoomCue
 				{
 					Song = cue.Song, Title = cue.Title, Artist = cue.Artist,
@@ -2534,7 +2682,12 @@ internal sealed class RoomSession : IDisposable
 
 	static bool SameQueue(RoomQueuePage a, RoomQueuePage b)
 	{
-		return a != null && b != null && a.Song == b.Song && a.First == b.First && a.Total == b.Total
+		if (a == null || b == null)
+		{
+			// Upstream compares None == None as unchanged: two absent windows are the same state.
+			return a == null && b == null;
+		}
+		return a.Song == b.Song && a.First == b.First && a.Total == b.Total
 			&& a.Order == b.Order && a.Rows.SequenceEqual(b.Rows);
 	}
 
@@ -2658,7 +2811,8 @@ internal sealed class RoomSession : IDisposable
 		}
 		if (listed)
 		{
-			RoomQueuePage page = _host.Queue(1, 1);
+			// first = 0 is the current-row window: a host playing row 15 must list Q15, not row 1.
+			RoomQueuePage page = _host.Queue(0, 1);
 			string track = page == null ? "" : page.Rows.FirstOrDefault() ?? "";
 			string listing = RoomListing.Build(id, true, _name, LobbyMembers(_members.Count), track, _title);
 			// Publishing must not block a poll behind it: the upstream helper uses a second pool.

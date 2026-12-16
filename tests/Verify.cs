@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -167,6 +168,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckHttpJsonExtractCode(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
+            CheckCliPlayPause(asm);
             CheckFloatingTransport(asm);
             CheckFmStation(asm);
             CheckPlaylistBrowse(asm);
@@ -234,6 +236,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRadioSort(asm);
             CheckRadioSortUi(asm);
             CheckRadioSortRuntime(asm);
+            try { CheckPodcastChannelSwitchRefresh(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("podcast channel switch check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckBrowseUi(asm);
             CheckVerificationUi(asm);
             CheckI18n(asm);
@@ -243,6 +251,7 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRawTextSurvivesI18n(asm);
             CheckSnapshotCaching(asm);
             CheckImportSizeCaps(asm);
+            CheckImportVersionEntryCap(asm);
             CheckVolumePersistence(asm);
             CheckVolumeFlushPersists(asm);
             CheckQualityStampAfterLoad(asm);
@@ -279,6 +288,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("bilingual pages check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             CheckRecentCardLayout(asm);
+            try { CheckPeekTracksRefresh(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("upcoming peek check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckHistoryIds(asm);
             CheckManiaRedirect(asm);
             CheckHistoryCover(asm);
@@ -346,11 +361,23 @@ namespace Hd2Qd.HD2Music.Verify
             CheckLyricScroll(asm);
             CheckTogetherUi(asm);
             CheckNavigationFeedback(asm);
+            try { CheckRoomQueueCurrentReset(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room queue current reset check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckRoomToggleFlicker(asm);
             try { CheckLayoutPolish(asm); }
             catch (Exception e) { Fail("layout polish threw " + (e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e).GetType().FullName + ": " + (e is System.Reflection.TargetInvocationException tie2 ? tie2.InnerException : e).Message); }
             CheckConsoleRailFits(asm);
             CheckLocalFolderBar(asm);
+            try { CheckLocalFooterCount(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("local footer count check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckLocalMusicUi(asm);
             CheckLocalMusicEngine(asm);
             try { CheckUpstreamMusicCandidate(asm); }
@@ -540,6 +567,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("Mania PC UI check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaModeControlRemoved(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Mania mode control check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckManiaOnline(asm); }
             catch (Exception e)
             {
@@ -597,6 +630,48 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("room act locked-out check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckTogetherReadOnlyLockedOut(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Together read-only check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckTogetherQueueRequest(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Together queue request check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckTogetherLobbyReadOnlyLockedOut(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("Together lobby read-only check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomPresenceHeartbeat(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room heartbeat check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomFreshMemberQueueResend(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room fresh member queue resend check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomGuestPageClearedOnSongChange(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room guest page check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomHostLocalTrackNotBroadcast(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room host local track check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckHttpBodyCap(asm); }
             catch (Exception e)
             {
@@ -623,6 +698,54 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("room feed malformed line check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomFeedApplyUnderGate(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room feed gate check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomQueueVisibility(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room queue view check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomHostPagerBeforeQueue(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room host pager check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomHostQueuePagerReset(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room host pager reset check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomFeedReconnectRecovery(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room live feed reconnect check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomReconnectRefreshStamp(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room reconnect refresh stamp check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomLobbyCurrentTrack(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room lobby current track check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomHostLocalTrackBallot(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room host local ballot check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             try { CheckSpectrumBandsShortChunk(asm); }
             catch (Exception e)
@@ -852,6 +975,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("play epoch", () => CheckPlayEpochGuard(asm));
             gate("play intent follow-up", () => CheckPlayIntentFollowUp(asm));
             gate("rust2 key/import guards", () => CheckRust2ChannelKeyAndImportGuards(asm));
+            gate("import version cap", () => CheckImportVersionEntryCap(asm));
             gate("audition lyric", () => CheckAuditionLyricSource(asm));
             gate("stop on game exit", () => CheckStopOnGameExit(asm));
             gate("rust2 receipt", () => CheckRust2Receipt(asm));
@@ -874,6 +998,17 @@ namespace Hd2Qd.HD2Music.Verify
             gate("lyric supersede", () => CheckSupersededLyricWorkStops(asm));
             gate("online lyric persists", () => CheckOnlineLyricMatchPersists(asm));
             gate("audit guards", () => CheckAuditStateGuards(asm));
+            gate("room queue visibility", () => CheckRoomQueueVisibility(asm));
+            gate("room host pager before queue", () => CheckRoomHostPagerBeforeQueue(asm));
+            gate("room host pager reset", () => CheckRoomHostQueuePagerReset(asm));
+            gate("room presence heartbeat", () => CheckRoomPresenceHeartbeat(asm));
+            gate("room fresh member queue resend", () => CheckRoomFreshMemberQueueResend(asm));
+            gate("room guest page on song change", () => CheckRoomGuestPageClearedOnSongChange(asm));
+            gate("room host local track", () => CheckRoomHostLocalTrackNotBroadcast(asm));
+            gate("room live feed reconnect", () => CheckRoomFeedReconnectRecovery(asm));
+            gate("room reconnect refresh stamp", () => CheckRoomReconnectRefreshStamp(asm));
+            gate("room lobby current track", () => CheckRoomLobbyCurrentTrack(asm));
+            gate("room host local ballot", () => CheckRoomHostLocalTrackBallot(asm));
             gate("play cancels lyrics", () => CheckPlayCancelsLyricLookup(asm));
             gate("seek serial per play", () => CheckSeekSerialOnPlay(asm));
             gate("fm refill stats", () => CheckFmRefillRecordsNewSong(asm));
@@ -973,6 +1108,16 @@ namespace Hd2Qd.HD2Music.Verify
             return plugin;
         }
 
+        static Stream ReadResource(Assembly asm, string name)
+        {
+            Stream s = asm.GetManifestResourceStream(name);
+            if (s == null) return null;
+            int b0 = s.ReadByte(), b1 = s.ReadByte();
+            s.Position = 0;
+            if (b0 == 0x1f && b1 == 0x8b) return new GZipStream(s, CompressionMode.Decompress);
+            return s;
+        }
+
         static void CheckResources(Assembly asm)
         {
             var names = asm.GetManifestResourceNames();
@@ -998,7 +1143,7 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("no embedded ffmpeg resource: system decoder or external ffmpeg");
-            using (Stream icon = asm.GetManifestResourceStream("app.ico"))
+            using (Stream icon = ReadResource(asm, "app.ico"))
             {
                 if (icon == null || icon.Length < 6)
                 {
@@ -1089,7 +1234,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string tag in new[] { "en", "zh-CN" })
             {
                 string name = "Lang." + tag + ".json";
-                using (Stream stream = asm.GetManifestResourceStream(name))
+                using (Stream stream = ReadResource(asm, name))
                 using (var reader = new StreamReader(stream))
                 {
                     var words = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
@@ -1295,6 +1440,94 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("transport toggles back from 暂停 to 播放 even before the decoder is ready");
+        }
+
+        /// <summary>The CLI advertises play, pause and toggle as distinct actions; play and
+        /// pause must not both flip the transport like toggle. Play leaves a playing player
+        /// alone and starts a paused one; pause leaves a paused player alone and pauses a
+        /// playing one; only toggle always flips.</summary>
+        static void CheckCliPlayPause(Assembly asm)
+        {
+            Type pluginType = asm.GetType("Hd2Qd.HD2Music.Plugin", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo run = pluginType.GetMethod("Run", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo engineField = pluginType.GetField("_engine", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo stateField = engineType.GetField("_state", BindingFlags.NonPublic | BindingFlags.Instance);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Public | BindingFlags.Instance);
+            if (run == null || engineField == null || stateField == null || playerField == null)
+            {
+                Fail("cli play/pause: Plugin.Run or Engine transport seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            object savedEngine = engineField.GetValue(null);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-cli-play-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            engineType.GetField("Root").SetValue(engine, root);
+            playerField.SetValue(engine, Activator.CreateInstance(playerType,
+                Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+            try
+            {
+                engineField.SetValue(null, engine);
+                Func<string, string, string> command = (action, startState) =>
+                {
+                    stateField.SetValue(engine, startState);
+                    var output = new StringWriter();
+                    int code;
+                    try
+                    {
+                        code = (int)run.Invoke(null, new object[]
+                        {
+                            "hd2music", new[] { action }, output, new Dictionary<string, object>()
+                        });
+                    }
+                    catch (Exception e)
+                    {
+                        Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e;
+                        Fail("hd2music " + action + " from " + startState + " threw " + cause.GetType().Name + ": " + cause.Message);
+                        return null;
+                    }
+                    if (code != 0)
+                    {
+                        Fail("hd2music " + action + " from " + startState + " returned " + code + ": " + output);
+                        return null;
+                    }
+                    return (string)stateField.GetValue(engine);
+                };
+                if (command("play", "playing") != "playing")
+                {
+                    Fail("hd2music play paused a playing player instead of leaving it playing");
+                    return;
+                }
+                if (command("pause", "paused") != "paused")
+                {
+                    Fail("hd2music pause resumed a paused player instead of leaving it paused");
+                    return;
+                }
+                if (command("pause", "playing") != "paused")
+                {
+                    Fail("hd2music pause did not pause a playing player");
+                    return;
+                }
+                if (command("play", "paused") != "playing")
+                {
+                    Fail("hd2music play did not resume a paused player");
+                    return;
+                }
+                if (command("toggle", "playing") != "paused" || command("toggle", "paused") != "playing")
+                {
+                    Fail("hd2music toggle no longer flips the transport");
+                    return;
+                }
+            }
+            finally
+            {
+                engineField.SetValue(null, savedEngine);
+                try { ((IDisposable)engine).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("hd2music play/pause are idempotent and toggle flips the transport");
         }
 
         static void CheckFloatingTransport(Assembly asm)
@@ -3390,7 +3623,7 @@ namespace Hd2Qd.HD2Music.Verify
                 // embedded dictionaries rather than through Get
                 foreach (string tag in new[] { "zh-CN", "en" })
                 {
-                    using (Stream stream = asm.GetManifestResourceStream("Lang." + tag + ".json"))
+                    using (Stream stream = ReadResource(asm, "Lang." + tag + ".json"))
                     using (var reader = new StreamReader(stream))
                     {
                         var words = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
@@ -4715,6 +4948,105 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("recent list, audio card and charts card are separate and bounded");
         }
 
+        /// <summary>The upcoming list rebuilt only when its signature changed, and the signature
+        /// held row indices (and the language) only. A queue reorder keeps Upcoming at [1,2,3]
+        /// while the rows under those indices swap, and a new playlist played from index 0 ends
+        /// with the same index and Upcoming too, so the list kept showing the previous titles
+        /// under the new songs' click handlers. QueueRevision and the shown row identities must
+        /// rebuild it.</summary>
+        static void CheckPeekTracksRefresh(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string savedMode = (string)mode.GetValue(null);
+            MethodInfo refresh = player.GetMethod("RefreshPeek", nf);
+            FieldInfo peekField = player.GetField("_peek", nf);
+            MethodInfo stop = player.GetMethod("Stop", nf);
+            if (refresh == null || peekField == null)
+            {
+                Fail("upcoming peek: PlayerView.RefreshPeek/_peek is missing");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            if (stop != null) stop.Invoke(view, null);
+            object state = Activator.CreateInstance(stateType);
+            var queue = (System.Collections.IList)stateType.GetField("Queue").GetValue(state);
+            var upcoming = (List<int>)stateType.GetField("Upcoming").GetValue(state);
+            Func<string, string, string, object> makeTrack = (id, title, artist) =>
+            {
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, id);
+                trackType.GetField("Title").SetValue(track, title);
+                trackType.GetField("Artist").SetValue(track, artist);
+                return track;
+            };
+            Func<int, string> titleAt = index =>
+            {
+                var peek = (ListBox)peekField.GetValue(view);
+                if (index < 0 || index >= peek.Items.Count) return "";
+                if (!(peek.Items[index] is ListBoxItem row) || !(row.Content is Grid grid)
+                    || grid.Children.Count == 0 || !(grid.Children[0] is StackPanel words)
+                    || words.Children.Count == 0 || !(words.Children[0] is TextBlock title))
+                {
+                    return "";
+                }
+                return title.Text;
+            };
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                queue.Add(makeTrack("A", "Title A", "Artist A"));
+                queue.Add(makeTrack("B", "Title B", "Artist B"));
+                queue.Add(makeTrack("C", "Title C", "Artist C"));
+                queue.Add(makeTrack("D", "Title D", "Artist D"));
+                stateType.GetField("Index").SetValue(state, 0);
+                stateType.GetField("Count").SetValue(state, 4);
+                stateType.GetField("QueueRevision").SetValue(state, 1);
+                upcoming.AddRange(new[] { 1, 2, 3 });
+                refresh.Invoke(view, new object[] { state });
+                if (titleAt(0) != "Title B" || titleAt(1) != "Title C" || titleAt(2) != "Title D")
+                {
+                    Fail("upcoming peek: fresh queue rendered \"" + titleAt(0) + "\", \"" + titleAt(1)
+                        + "\", \"" + titleAt(2) + "\" instead of B, C, D");
+                    return;
+                }
+                // Swap rows 1 and 2 like ApplyQueueEditLocked does: QueueRevision bumps, index
+                // stays 0 and Upcoming stays [1,2,3], but the rows under them are now C then B.
+                object second = queue[1];
+                queue[1] = queue[2];
+                queue[2] = second;
+                stateType.GetField("QueueRevision").SetValue(state, 2);
+                refresh.Invoke(view, new object[] { state });
+                if (titleAt(0) != "Title C" || titleAt(1) != "Title B")
+                {
+                    Fail("upcoming peek kept stale titles after the queue was reordered: row 0=\""
+                        + titleAt(0) + "\" row 1=\"" + titleAt(1) + "\", expected C then B");
+                    return;
+                }
+                // Play another four-track playlist: index 0 and Upcoming [1,2,3] are the same,
+                // only the queue rows (and QueueRevision) differ.
+                queue.Clear();
+                queue.Add(makeTrack("E", "New E", "Artist E"));
+                queue.Add(makeTrack("F", "New F", "Artist F"));
+                queue.Add(makeTrack("G", "New G", "Artist G"));
+                queue.Add(makeTrack("H", "New H", "Artist H"));
+                stateType.GetField("QueueRevision").SetValue(state, 3);
+                refresh.Invoke(view, new object[] { state });
+                if (titleAt(0) != "New F" || titleAt(1) != "New G" || titleAt(2) != "New H")
+                {
+                    Fail("upcoming peek kept the previous playlist's titles after the queue was replaced: row 0=\""
+                        + titleAt(0) + "\", expected New F");
+                    return;
+                }
+                Pass("the upcoming list rebuilds when the queue is reordered or replaced");
+            }
+            finally { mode.SetValue(null, savedMode); }
+        }
+
         static void CheckHistoryIds(Assembly asm)
         {
             Type engine = asm.GetType("Hd2Qd.HD2Music.Engine", true);
@@ -5039,7 +5371,7 @@ namespace Hd2Qd.HD2Music.Verify
                 // hard-coded branch in the view.
                 foreach (string tag in new[] { "zh-CN", "en" })
                 {
-                    using (Stream stream = asm.GetManifestResourceStream("Lang." + tag + ".json"))
+                    using (Stream stream = ReadResource(asm, "Lang." + tag + ".json"))
                     using (var reader = new StreamReader(stream))
                     {
                         var words = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
@@ -6195,6 +6527,73 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("import reads are size-capped");
+        }
+
+        /// <summary>The release ZIP's version note is a short version string (IsVersion allows
+        /// at most 16 characters). ReadEntry must reject an empty or over-sized entry before
+        /// reading it, so a hostile/corrupt archive cannot allocate unbounded memory; the
+        /// caller then falls back to "unknown" like any other invalid version.</summary>
+        static void CheckImportVersionEntryCap(Assembly asm)
+        {
+            Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            MethodInfo readEntry = hub.GetMethod("ReadEntry", BindingFlags.Static | BindingFlags.NonPublic);
+            if (readEntry == null || readEntry.GetParameters().Length != 2)
+            {
+                Fail("DataHub.ReadEntry(List<ZipArchiveEntry>, string) is missing");
+                return;
+            }
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-version-entry-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try
+            {
+                Func<string, byte[], string> read = (name, payload) =>
+                {
+                    string zipPath = Path.Combine(temp, name + ".zip");
+                    using (var stream = new FileStream(zipPath, FileMode.Create, FileAccess.ReadWrite))
+                    using (var created = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create))
+                    {
+                        var entry = created.CreateEntry("release/ncm_update_version.txt");
+                        using (Stream target = entry.Open())
+                        {
+                            target.Write(payload, 0, payload.Length);
+                        }
+                    }
+                    using (var zip = new System.IO.Compression.ZipArchive(new FileStream(zipPath, FileMode.Open, FileAccess.Read), System.IO.Compression.ZipArchiveMode.Read))
+                    {
+                        var entries = new List<System.IO.Compression.ZipArchiveEntry>(zip.Entries);
+                        try
+                        {
+                            return readEntry.Invoke(null, new object[] { entries, "ncm_update_version.txt" }) as string;
+                        }
+                        catch (TargetInvocationException e)
+                        {
+                            throw e.InnerException ?? e;
+                        }
+                    }
+                };
+                string small = read("small", Encoding.UTF8.GetBytes(" 1.5.4 \n"));
+                if (small != "1.5.4")
+                {
+                    Fail("a normal ncm_update_version.txt entry did not read as \"1.5.4\": " + (small ?? "null"));
+                    return;
+                }
+                if (read("empty", new byte[0]) != null)
+                {
+                    Fail("an empty ncm_update_version.txt entry was not rejected");
+                    return;
+                }
+                string large = read("large", Encoding.UTF8.GetBytes(new string('9', 1024)));
+                if (large != null)
+                {
+                    Fail("an over-sized ncm_update_version.txt entry (" + large.Length + " chars) was read into memory instead of rejected");
+                    return;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            Pass("import version entry is size-capped and falls back to unknown");
         }
 
         static void CheckSnapshotCaching(Assembly asm)
@@ -11466,7 +11865,7 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("Task 1: UiState lacks ManiaOnlineRows or ManiaAuto");
                 return;
             }
-            foreach (string key in new[] { "在线谱面", "更多结果", "下载", "演奏模式", "手动", "自动", "暂无结果", "重玩准备中" })
+            foreach (string key in new[] { "在线谱面", "更多结果", "下载", "暂无结果", "重玩准备中" })
             {
                 if (!WordsHas(key))
                 {
@@ -11491,7 +11890,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string anchor in new[]
             {
                 "_maniaOnlinePanel", "_maniaSearch", "mania search ", "mania paste", "mania download ", "mania more",
-                "ManiaOnlineRows", "演奏模式", "mania info"
+                "ManiaOnlineRows", "mania info"
             })
             {
                 if (!source.Contains(anchor))
@@ -11506,6 +11905,50 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("Task 1 PC UI: online search/paste/download list and bilingual difficulty/mode selector present");
+        }
+
+        /// <summary>Round 2 R2-3: the Mania "play mode" button only flipped a view-private flag
+        /// that nothing read, so it lied about the mod-chosen run mode and kept a second copy of
+        /// state (AGENTS §3). The dead control, its refresh hook and its lang keys are removed.</summary>
+        static void CheckManiaModeControlRemoved(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                    root = Directory.GetParent(root).FullName;
+            }
+            string viewPath = Path.Combine(root, "src", "PlayerView.cs");
+            if (!File.Exists(viewPath))
+            {
+                Fail("Mania mode control: src/PlayerView.cs not found");
+                return;
+            }
+            string source = File.ReadAllText(viewPath);
+            foreach (string dead in new[] { "_maniaAuto", "_maniaModeButton", "RefreshManiaMode", "演奏模式", "手动 / 自动演奏" })
+            {
+                if (source.Contains(dead))
+                {
+                    Fail("Mania mode control: PlayerView.cs still declares or paints the dead local toggle \"" + dead + "\"");
+                    return;
+                }
+            }
+            foreach (string lang in new[] { "zh-CN.json", "en.json" })
+            {
+                string path = Path.Combine(root, "src", "Lang", lang);
+                if (!File.Exists(path)) { Fail("Mania mode control: src/Lang/" + lang + " not found"); return; }
+                string text = File.ReadAllText(path);
+                foreach (string key in new[] { "\"演奏模式\"", "\"演奏模式 · 手动\"", "\"演奏模式 · 自动\"", "\"手动 / 自动演奏\"", "\"手动\"", "\"自动\"" })
+                {
+                    if (text.Contains(key))
+                    {
+                        Fail("Mania mode control: " + lang + " still carries the unused key " + key);
+                        return;
+                    }
+                }
+            }
+            Pass("Mania mode control: dead view-local play-mode toggle and its lang keys are removed");
         }
 
         /// <summary>Task 2: the 1.3.9 F7 Mania page reads mania_result / mania_art / flags from
@@ -11827,14 +12270,7 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(root, true); } catch { }
             }
 
-            // (2) A raw bilingual key per mode state and a raw tooltip key survive I18n.Apply.
-            foreach (string key in new[] { "演奏模式 · 手动", "演奏模式 · 自动" })
-            {
-                if (!WordsHas(key))
-                {
-                    Fail("Task 1 fix: mode label key \"" + key + "\" is not bilingual");
-                }
-            }
+            // (2) A raw tooltip key survives I18n.Apply.
             string viewRoot = Directory.GetCurrentDirectory();
             if (!File.Exists(Path.Combine(viewRoot, "src", "PlayerView.cs")))
             {
@@ -11843,17 +12279,13 @@ namespace Hd2Qd.HD2Music.Verify
                     viewRoot = Directory.GetParent(viewRoot).FullName;
             }
             string source = File.ReadAllText(Path.Combine(viewRoot, "src", "PlayerView.cs"));
-            if (source.Contains("I18n.Text(\"演奏模式\") + \" · \""))
-            {
-                Fail("Task 1 fix: the mode button still composes an untranslatable key at runtime");
-            }
             if (!source.Contains("MiniAction(\"下载\", \"下载\""))
             {
                 Fail("Task 1 fix: the download tooltip must pass the raw key \"下载\"");
             }
             if (_failed == before)
             {
-                Pass("Task 1 fix: numeric F7 index, loading frame, off-loop prepare, re-translatable mode label and full online mirror");
+                Pass("Task 1 fix: numeric F7 index, loading frame, off-loop prepare, raw tooltip key and full online mirror");
             }
         }
 
@@ -13020,6 +13452,56 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("local folder bar shows the full count and a left list of readable folder rows");
+        }
+
+        /// <summary>The local footer count printed LocalRows.Count on both sides of the slash,
+        /// so a filtered library always read N / N and the denominator carried no information.
+        /// It must show the visible rows over the library total (LocalTotal).</summary>
+        static void CheckLocalFooterCount(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type rowType = asm.GetType("Hd2Qd.HD2Music.LocalTrackView", true);
+            MethodInfo refresh = player.GetMethod("RefreshLocal", nf);
+            MethodInfo show = player.GetMethod("ShowPage", nf);
+            MethodInfo stop = player.GetMethod("Stop", nf);
+            FieldInfo countField = player.GetField("_localCount", nf);
+            if (refresh == null || show == null || countField == null)
+            {
+                Fail("local footer count: PlayerView.RefreshLocal/_localCount is missing");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            show.Invoke(view, new object[] { "library" });
+            if (stop != null) stop.Invoke(view, null);
+            object state = Activator.CreateInstance(stateType);
+            var rows = (System.Collections.IList)stateType.GetField("LocalRows").GetValue(state);
+            for (int i = 0; i < 12; i++)
+            {
+                object row = Activator.CreateInstance(rowType);
+                rowType.GetField("Id").SetValue(row, i.ToString("x24", CultureInfo.InvariantCulture));
+                rowType.GetField("Path").SetValue(row, Path.Combine("C:\\music", "track" + i + ".mp3"));
+                rowType.GetField("Title").SetValue(row, "曲" + i);
+                rowType.GetField("Artist").SetValue(row, "艺" + i);
+                rows.Add(row);
+            }
+            stateType.GetField("LocalTotal").SetValue(state, 300);
+            refresh.Invoke(view, new object[] { state });
+            var count = (TextBlock)countField.GetValue(view);
+            if (count.Text != "12 / 300")
+            {
+                Fail("local footer count reads \"" + count.Text + "\" instead of \"12 / 300\" (visible / total)");
+                return;
+            }
+            stateType.GetField("LocalTotal").SetValue(state, 12);
+            refresh.Invoke(view, new object[] { state });
+            if (count.Text != "12 / 12")
+            {
+                Fail("local footer count reads \"" + count.Text + "\" with every row visible (expected \"12 / 12\")");
+                return;
+            }
+            Pass("local footer count shows visible rows over the library total");
         }
 
         static void CheckLocalMusicUi(Assembly asm)
@@ -14745,6 +15227,133 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("chat jumps to the newest line and the room queue to the current track in both logical-row and pixel viewports, without touching state");
         }
 
+        /// <summary>Once the room queue is paged away from the current row, no rendered row
+        /// carries the current number. 「回当前」 must then ask the room to reopen its window
+        /// at the current row (queue 0) instead of returning silently; when the current row is
+        /// on screen the click still only scrolls and sends no room command.</summary>
+        static void CheckRoomQueueCurrentReset(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView");
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState");
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView");
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession");
+            MethodInfo refresh = playerType?.GetMethod("RefreshTogether", priv);
+            MethodInfo showPage = playerType?.GetMethod("ShowPage", priv);
+            MethodInfo queueJump = playerType?.GetMethod("ScrollRoomQueueToCurrent", priv);
+            FieldInfo queueListField = playerType?.GetField("_roomQueueList", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo workerField = sessionType?.GetField("_worker", priv);
+            FieldInfo commandsField = sessionType?.GetField("_commands", priv);
+            if (engineType == null || playerType == null || stateType == null || roomType == null
+                || sessionType == null || refresh == null || showPage == null || queueJump == null
+                || queueListField == null || sessionField == null || workerField == null || commandsField == null)
+            {
+                Fail("room queue current reset: the refresh/command seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            object session = sessionField.GetValue(engine);
+            object savedWorker = workerField.GetValue(session);
+            // Keep RoomAct from starting a real room worker: the probe inspects the command queue.
+            workerField.SetValue(session, Thread.CurrentThread);
+            try
+            {
+                var view = (FrameworkElement)Activator.CreateInstance(playerType, engine);
+                showPage.Invoke(view, new object[] { "together" });
+                Layout(view);
+                object state = Activator.CreateInstance(stateType);
+                object room = stateType.GetField("Room").GetValue(state);
+                roomType.GetField("Role").SetValue(room, "host");
+                var rows = (List<string>)roomType.GetField("QueueRows").GetValue(room);
+                Func<int> queueZeroRequests = () =>
+                {
+                    int count = 0;
+                    foreach (object item in (System.Collections.IEnumerable)commandsField.GetValue(session))
+                    {
+                        var pair = (KeyValuePair<string, string>)item;
+                        if (pair.Key == "queue" && pair.Value == "0")
+                        {
+                            count++;
+                        }
+                    }
+                    return count;
+                };
+                // Host paged to rows 13..24 while row 1 is current: no row matches the current number.
+                rows.Clear();
+                for (int i = 13; i <= 24; i++) rows.Add("track " + i);
+                roomType.GetField("QueueFirst").SetValue(room, 13);
+                roomType.GetField("QueueTotal").SetValue(room, 30);
+                roomType.GetField("QueueCurrent").SetValue(room, 1);
+                refresh.Invoke(view, new object[] { state });
+                Layout(view);
+                var queue = (ListBox)queueListField.GetValue(view);
+                if (queue == null || queue.Items.Count != 12)
+                {
+                    Fail("room queue current reset: the paged window was not rendered (items="
+                        + (queue == null ? "null" : queue.Items.Count.ToString()) + ", expected 12)");
+                    return;
+                }
+                for (int i = 0; i < queue.Items.Count; i++)
+                {
+                    if (queue.Items[i] is ListBoxItem row && row.Tag is int number && number == 1)
+                    {
+                        Fail("room queue current reset: the harness still rendered current row 1 in the paged window");
+                        return;
+                    }
+                }
+                if (ViewerOf(queue) == null)
+                {
+                    Fail("room queue current reset: the queue list has no ScrollViewer");
+                    return;
+                }
+                int beforePaged = queueZeroRequests();
+                queueJump.Invoke(view, null);
+                if (queueZeroRequests() != beforePaged + 1)
+                {
+                    Fail("回当前 did not request queue 0 when the current row is paged out: requests="
+                        + (queueZeroRequests() - beforePaged) + " (expected 1)");
+                    return;
+                }
+                // The current row is on screen: the click scrolls, and issues no further command.
+                rows.Clear();
+                for (int i = 1; i <= 60; i++) rows.Add("track " + i);
+                roomType.GetField("QueueFirst").SetValue(room, 1);
+                roomType.GetField("QueueTotal").SetValue(room, 60);
+                roomType.GetField("QueueCurrent").SetValue(room, 55);
+                refresh.Invoke(view, new object[] { state });
+                Layout(view);
+                ScrollViewer queueViewer = ViewerOf(queue);
+                if (queueViewer == null || queueViewer.ScrollableHeight <= 0.0)
+                {
+                    Fail("room queue current reset: the in-view queue is not scrollable");
+                    return;
+                }
+                queueViewer.ScrollToVerticalOffset(0.0);
+                Layout(view);
+                int beforeInView = queueZeroRequests();
+                queueJump.Invoke(view, null);
+                Layout(view);
+                if (OffsetOf(queue) < 10.0)
+                {
+                    Fail("回当前 did not scroll to the current track when it is in view: offset " + OffsetOf(queue));
+                    return;
+                }
+                if (queueZeroRequests() != beforeInView)
+                {
+                    Fail("回当前 issued a room command while the current row was already in the window: extra requests="
+                        + (queueZeroRequests() - beforeInView));
+                    return;
+                }
+            }
+            finally
+            {
+                workerField.SetValue(session, savedWorker);
+            }
+            Pass("回当前 resets the room queue window when the current row is paged out and only scrolls when it is in view");
+        }
+
         /// <summary>Interop with the real 1.3.0 helper, not with a C# copy of it. The vectors are
         /// generated by ncm_together.py in .analysis/upstream130/vectors.py and embedded here so
         /// the check runs without the Python package installed.</summary>
@@ -15093,6 +15702,1144 @@ namespace Hd2Qd.HD2Music.Verify
                 locked.SetValue(engine, false);
             }
             Pass("a Together click while the helper holds the lock starts no worker, creates no room and shows the locked-out notice");
+        }
+
+        /// <summary>While the online helper owns the lock the Together tab is read-only (plan
+        /// §2.2/§3.1) and RoomAct refuses every command. The room page still looked live: a host
+        /// setting toggle flipped IsChecked and recorded _togglePending, which the helper's mirror
+        /// never acks, so the tick stayed flipped forever; typing chat and pressing Enter ran
+        /// RoomAct (refused) and then cleared the input. RefreshRoom has to disable the
+        /// interactive room controls while locked out, the click handlers must leave local state
+        /// alone, and SendRoomChat must keep the text when the command was refused.</summary>
+        static void CheckTogetherReadOnlyLockedOut(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            Type suggestionType = asm.GetType("Hd2Qd.HD2Music.RoomSuggestion", true);
+            MethodInfo refresh = playerType?.GetMethod("RefreshTogether", priv);
+            MethodInfo sendChat = playerType?.GetMethod("SendRoomChat", priv);
+            MethodInfo showPage = playerType?.GetMethod("ShowPage", priv);
+            FieldInfo lockedField = engineType?.GetField("_lockedOut", priv);
+            FieldInfo pendingField = playerType?.GetField("_togglePending", priv);
+            FieldInfo suggestPanelField = playerType?.GetField("_roomSuggestions", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            FieldInfo workerField = sessionType?.GetField("_worker", priv);
+            if (engineType == null || playerType == null || stateType == null || roomType == null
+                || suggestionType == null || refresh == null || sendChat == null || showPage == null
+                || lockedField == null || pendingField == null || suggestPanelField == null
+                || sessionField == null || sessionType == null || workerField == null)
+            {
+                Fail("Together read-only: the refresh/chat/toggle reflection seams are missing");
+                return;
+            }
+            string[] controlNames =
+            {
+                "_roomVoteTick", "_roomRequestTick", "_roomReviewTick", "_roomPublicTick", "_roomAutoTick",
+                "_roomChatInput", "_roomTitleInput", "_roomSend", "_roomChatPaste",
+                "_roomQueuePrev", "_roomQueueNext", "_roomFollow", "_roomDeny", "_roomCopy",
+                "_roomVote", "_roomConfirm", "_roomReconnect", "_roomLeave"
+            };
+            Func<DependencyObject, List<Button>> buttonsIn = null;
+            buttonsIn = node =>
+            {
+                var found = new List<Button>();
+                if (node is Button button) found.Add(button);
+                if (node is Panel panel)
+                {
+                    foreach (UIElement child in panel.Children)
+                    {
+                        if (child is DependencyObject d) found.AddRange(buttonsIn(d));
+                    }
+                }
+                else if (node is ContentControl content && content.Content is DependencyObject inner)
+                {
+                    found.AddRange(buttonsIn(inner));
+                }
+                return found;
+            };
+            object engine = engineOf(asm);
+            object session = sessionField.GetValue(engine);
+            object savedWorker = workerField.GetValue(session);
+            // Keep RoomAct from starting a real room worker while the probe drives the page.
+            workerField.SetValue(session, Thread.CurrentThread);
+            var view = (FrameworkElement)Activator.CreateInstance(playerType, engine);
+            showPage.Invoke(view, new object[] { "together" });
+            Layout(view);
+            var controls = new Dictionary<string, Control>();
+            object state = Activator.CreateInstance(stateType);
+            object room = stateType.GetField("Room").GetValue(state);
+            roomType.GetField("Role").SetValue(room, "host");
+            roomType.GetField("VotingOn").SetValue(room, false);
+            roomType.GetField("RequestsOn").SetValue(room, false);
+            roomType.GetField("ReviewOn").SetValue(room, false);
+            roomType.GetField("Public").SetValue(room, false);
+            roomType.GetField("QueueTotal").SetValue(room, 2);
+            roomType.GetField("QueueRows").SetValue(room, new List<string> { "Queue A", "Queue B" });
+            var suggestions = (System.Collections.IList)roomType.GetField("Suggestions").GetValue(room);
+            object suggestion = Activator.CreateInstance(suggestionType);
+            suggestionType.GetField("Nonce").SetValue(suggestion, "s1");
+            suggestionType.GetField("Name").SetValue(suggestion, "friend");
+            suggestionType.GetField("Title").SetValue(suggestion, "Song");
+            suggestions.Add(suggestion);
+            try
+            {
+                lockedField.SetValue(engine, true);
+                refresh.Invoke(view, new object[] { state });
+                Layout(view);
+                foreach (string name in controlNames)
+                {
+                    FieldInfo field = playerType.GetField(name, priv);
+                    if (field == null)
+                    {
+                        Fail("Together read-only: PlayerView." + name + " is missing");
+                        return;
+                    }
+                    Control control = field.GetValue(view) as Control;
+                    controls[name] = control;
+                    if (control == null || control.IsEnabled)
+                    {
+                        Fail("Together page is not read-only while the helper owns the lock: "
+                            + name + " is still enabled (clicking it flips local state and then RoomAct refuses the command silently)");
+                        return;
+                    }
+                }
+                var suggestPanel = (StackPanel)suggestPanelField.GetValue(view);
+                foreach (Button button in buttonsIn(suggestPanel))
+                {
+                    if (button.IsEnabled)
+                    {
+                        Fail("a suggestion action button stays enabled while the helper owns the lock");
+                        return;
+                    }
+                }
+                // A click delivered after the lock flipped must not flip the tick or latch a
+                // pending value the mirror will never acknowledge.
+                var voteTick = (CheckBox)controls["_roomVoteTick"];
+                var autoTick = (CheckBox)controls["_roomAutoTick"];
+                foreach (CheckBox tick in new[] { voteTick, autoTick })
+                {
+                    tick.IsChecked = true;
+                    tick.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    refresh.Invoke(view, new object[] { state });
+                    var pending = (System.Collections.IDictionary)pendingField.GetValue(view);
+                    if (tick.IsChecked == true || pending.Contains(tick))
+                    {
+                        Fail("a room toggle clicked while the helper owns the lock stuck at the flipped value (IsChecked="
+                            + tick.IsChecked + ", pending=" + pending.Contains(tick) + ")");
+                        return;
+                    }
+                }
+                var chatInput = (TextBox)controls["_roomChatInput"];
+                chatInput.Text = "hello room";
+                sendChat.Invoke(view, null);
+                if (chatInput.Text != "hello room")
+                {
+                    Fail("SendRoomChat discarded the typed line while the helper owned the lock: text=\""
+                        + chatInput.Text + "\"");
+                    return;
+                }
+                // Releasing the lock re-enables the page so a normal click works again.
+                lockedField.SetValue(engine, false);
+                refresh.Invoke(view, new object[] { state });
+                Layout(view);
+                if (!voteTick.IsEnabled || !chatInput.IsEnabled || !controls["_roomSend"].IsEnabled)
+                {
+                    Fail("room controls stayed disabled after the helper released the lock");
+                    return;
+                }
+                foreach (Button button in buttonsIn((StackPanel)suggestPanelField.GetValue(view)))
+                {
+                    if (!button.IsEnabled)
+                    {
+                        Fail("a suggestion action button stayed disabled after the helper released the lock");
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                lockedField.SetValue(engine, false);
+                workerField.SetValue(session, savedWorker);
+            }
+            Pass("the Together page is read-only while the helper owns the lock: controls disabled, toggles do not stick, chat text is kept");
+        }
+
+        /// <summary>The Together tab never asked the room for its queue window: the UI sent
+        /// neither queue nor queue_get, so a guest's ROOM QUEUE card could stay empty and the
+        /// pager did nothing. The first in-room frame has to send queue 0 (host: the current
+        /// window; guest: the live host window), once per room, never while the helper owns the
+        /// lock, and again after leaving and rejoining.</summary>
+        static void CheckTogetherQueueRequest(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            MethodInfo refresh = playerType?.GetMethod("RefreshTogether", priv);
+            MethodInfo showPage = playerType?.GetMethod("ShowPage", priv);
+            FieldInfo lockedField = engineType?.GetField("_lockedOut", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo workerField = sessionType?.GetField("_worker", priv);
+            FieldInfo commandsField = sessionType?.GetField("_commands", priv);
+            if (engineType == null || playerType == null || stateType == null || roomType == null
+                || sessionType == null || refresh == null || showPage == null || lockedField == null
+                || sessionField == null || workerField == null || commandsField == null)
+            {
+                Fail("Together queue request: the refresh/command seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            object session = sessionField.GetValue(engine);
+            object savedWorker = workerField.GetValue(session);
+            // Keep RoomAct from starting a real room worker: the probe inspects the command queue.
+            workerField.SetValue(session, Thread.CurrentThread);
+            try
+            {
+                var view = (FrameworkElement)Activator.CreateInstance(playerType, engine);
+                showPage.Invoke(view, new object[] { "together" });
+                Layout(view);
+                object state = Activator.CreateInstance(stateType);
+                object room = stateType.GetField("Room").GetValue(state);
+                roomType.GetField("Role").SetValue(room, "guest");
+                Func<int> queueZeroRequests = () =>
+                {
+                    int count = 0;
+                    foreach (object item in (System.Collections.IEnumerable)commandsField.GetValue(session))
+                    {
+                        var pair = (KeyValuePair<string, string>)item;
+                        if (pair.Key == "queue" && pair.Value == "0")
+                        {
+                            count++;
+                        }
+                    }
+                    return count;
+                };
+                lockedField.SetValue(engine, true);
+                refresh.Invoke(view, new object[] { state });
+                if (queueZeroRequests() != 0)
+                {
+                    Fail("the Together tab issued a room command while the helper owned the lock");
+                    return;
+                }
+                lockedField.SetValue(engine, false);
+                refresh.Invoke(view, new object[] { state });
+                refresh.Invoke(view, new object[] { state });
+                if (queueZeroRequests() != 1)
+                {
+                    Fail("the Together tab did not request the room queue exactly once on its first in-room frame: requests="
+                        + queueZeroRequests() + " (expected queue 0 once)");
+                    return;
+                }
+                roomType.GetField("Role").SetValue(room, "");
+                refresh.Invoke(view, new object[] { state });
+                roomType.GetField("Role").SetValue(room, "guest");
+                refresh.Invoke(view, new object[] { state });
+                if (queueZeroRequests() != 2)
+                {
+                    Fail("leaving and rejoining the room did not request the queue window again: requests="
+                        + queueZeroRequests() + " (expected 2)");
+                    return;
+                }
+            }
+            finally
+            {
+                lockedField.SetValue(engine, false);
+                workerField.SetValue(session, savedWorker);
+            }
+            Pass("the Together tab requests queue 0 once per room and never while the helper owns the lock");
+        }
+
+        /// <summary>The lobby half of the Together tab never looked at the helper lock: create,
+        /// join (and its split), refresh, rejoin, the invite/nickname boxes and 保存昵称 still
+        /// looked live, their clicks died silently behind RoomAct on the console page, and
+        /// 保存昵称 called SetRoomNickname, which wrote ncm_room_nickname.txt and queued a room
+        /// command while AGENTS §3 says the plugin side is read-only. RefreshLobby has to
+        /// disable every idle control while locked and unlock has to bring the lobby back.</summary>
+        static void CheckTogetherLobbyReadOnlyLockedOut(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            MethodInfo refresh = playerType?.GetMethod("RefreshTogether", priv);
+            MethodInfo showPage = playerType?.GetMethod("ShowPage", priv);
+            MethodInfo setNick = engineType?.GetMethod("SetRoomNickname", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo lockedField = engineType?.GetField("_lockedOut", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo workerField = sessionType?.GetField("_worker", priv);
+            FieldInfo commandsField = sessionType?.GetField("_commands", priv);
+            FieldInfo rootField = engineType?.GetField("Root");
+            PropertyInfo roomNameProperty = engineType?.GetProperty("RoomName");
+            if (engineType == null || playerType == null || stateType == null || roomType == null
+                || sessionType == null || refresh == null || showPage == null || setNick == null
+                || lockedField == null || sessionField == null || workerField == null
+                || commandsField == null || rootField == null || roomNameProperty == null)
+            {
+                Fail("Together lobby read-only: the refresh/command reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-lobby-lock-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            rootField.SetValue(engine, root);
+            object session = sessionField.GetValue(engine);
+            object savedWorker = workerField.GetValue(session);
+            // Keep SetRoomNickname/RoomAct from starting a real room worker while the probe
+            // drives the page: the probe inspects the command queue instead.
+            workerField.SetValue(session, Thread.CurrentThread);
+            string savedName = (string)roomNameProperty.GetValue(engine);
+            try
+            {
+                var view = (FrameworkElement)Activator.CreateInstance(playerType, engine);
+                showPage.Invoke(view, new object[] { "together" });
+                Layout(view);
+                object state = Activator.CreateInstance(stateType);
+                string[] controlNames =
+                {
+                    "_roomInviteInput", "_roomJoin", "_roomCreate", "_roomRefresh", "_roomRejoin",
+                    "_roomNickInput", "_roomSaveNick", "_roomLobbyList"
+                };
+                var controls = new Dictionary<string, UIElement>();
+                lockedField.SetValue(engine, true);
+                refresh.Invoke(view, new object[] { state });
+                Layout(view);
+                foreach (string name in controlNames)
+                {
+                    FieldInfo field = playerType.GetField(name, priv);
+                    if (field == null)
+                    {
+                        Fail("Together lobby read-only: PlayerView." + name + " is missing");
+                        return;
+                    }
+                    UIElement control = field.GetValue(view) as UIElement;
+                    if (control == null || control.IsEnabled)
+                    {
+                        Fail("Together lobby is not read-only while the helper owns the lock: " + name
+                            + " is still enabled (its click silently does nothing on this tab)");
+                        return;
+                    }
+                    controls[name] = control;
+                }
+                var joinGroup = (Panel)controls["_roomJoin"];
+                Button joinFace = joinGroup.Children.Count > 0 ? joinGroup.Children[0] as Button : null;
+                if (joinFace == null || joinFace.IsEnabled)
+                {
+                    Fail("the join split button's face is still enabled while the helper owns the lock");
+                    return;
+                }
+                Func<int> commandCount = () =>
+                {
+                    int count = 0;
+                    foreach (object item in (System.Collections.IEnumerable)commandsField.GetValue(session))
+                    {
+                        count++;
+                    }
+                    return count;
+                };
+                var nickInput = (TextBox)controls["_roomNickInput"];
+                nickInput.Text = "locked-nick";
+                string nickFile = Path.Combine(root, "ncm_room_nickname.txt");
+                ((Button)controls["_roomSaveNick"]).RaiseEvent(new RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                if (File.Exists(nickFile) || (string)roomNameProperty.GetValue(engine) != savedName
+                    || commandCount() != 0)
+                {
+                    Fail("保存昵称 wrote the nickname or queued a room command while the helper owned the lock: file="
+                        + File.Exists(nickFile) + " commands=" + commandCount());
+                    return;
+                }
+                // Every lobby button must stay off the command queue while locked, even when a
+                // click is delivered after the lock flipped.
+                ((Button)controls["_roomCreate"]).RaiseEvent(new RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                joinFace.RaiseEvent(new RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                ((Button)controls["_roomRefresh"]).RaiseEvent(new RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                ((Button)controls["_roomRejoin"]).RaiseEvent(new RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                if (commandCount() != 0)
+                {
+                    Fail("a lobby click queued " + commandCount() + " room command(s) while the helper owned the lock");
+                    return;
+                }
+                // SetRoomNickname is the one lobby action that mutated files even without the UI.
+                setNick.Invoke(engine, new object[] { "locked-direct" });
+                if (File.Exists(nickFile) || (string)roomNameProperty.GetValue(engine) != savedName
+                    || commandCount() != 0)
+                {
+                    Fail("Engine.SetRoomNickname was not lock-gated: it wrote the nickname file or queued a command while the helper owned the lock");
+                    return;
+                }
+                // Releasing the lock re-enables the lobby and lets 保存昵称 work again.
+                lockedField.SetValue(engine, false);
+                refresh.Invoke(view, new object[] { state });
+                Layout(view);
+                foreach (string name in controlNames)
+                {
+                    if (!controls[name].IsEnabled)
+                    {
+                        Fail("Together lobby control " + name + " stayed disabled after the helper released the lock");
+                        return;
+                    }
+                }
+                if (!joinFace.IsEnabled)
+                {
+                    Fail("the join split button stayed disabled after the helper released the lock");
+                    return;
+                }
+                nickInput.Text = "unlocked-nick";
+                ((Button)controls["_roomSaveNick"]).RaiseEvent(new RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                if ((string)roomNameProperty.GetValue(engine) != "unlocked-nick（离线插件）"
+                    || commandCount() != 1)
+                {
+                    Fail("保存昵称 stopped working after the helper released the lock: name="
+                        + (string)roomNameProperty.GetValue(engine) + " commands=" + commandCount());
+                    return;
+                }
+            }
+            finally
+            {
+                lockedField.SetValue(engine, false);
+                workerField.SetValue(session, savedWorker);
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("the Together lobby is read-only while the helper owns the lock: idle controls disabled, 保存昵称 lock-gated, unlock restores it");
+        }
+
+        /// <summary>PublishRoom is supposed to send play/presence on changes and otherwise one
+        /// heartbeat per 120 s, like the upstream helper. Escapes that turned it into a 2.5 s
+        /// loop: a guest never advanced _sendAt (heartbeat always true), an idle host compared
+        /// SameQueue(null, null) as changed, a host that stopped kept its stale _revision so
+        /// the empty stamp looked new forever, and a host whose queue windows exist while it is
+        /// not ready compared a live window against _queueSent, which is only written when a
+        /// queue packet is actually sent. Each shows up as an extra presence in the outbox.</summary>
+        static void CheckRoomPresenceHeartbeat(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo publishRoom = sessionType?.GetMethod("PublishRoom", priv);
+            MethodInfo handle = sessionType?.GetMethod("Handle", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo outboxField = sessionType?.GetField("_outbox", priv);
+            FieldInfo queueTracksField = engineType?.GetField("_queueTracks", priv);
+            FieldInfo indexField = engineType?.GetField("_index", priv);
+            FieldInfo stateField = engineType?.GetField("_state", priv);
+            FieldInfo seekingField = engineType?.GetField("_seeking", priv);
+            FieldInfo playerField = engineType?.GetField("Player");
+            FieldInfo rootField = engineType?.GetField("Root");
+            if (engineType == null || sessionType == null || idType == null || trackType == null
+                || playerType == null || publishRoom == null || handle == null || sessionField == null || idField == null
+                || outboxField == null || queueTracksField == null || indexField == null
+                || stateField == null || seekingField == null || playerField == null || rootField == null)
+            {
+                Fail("room heartbeat: the publish/outbox reflection seams are missing");
+                return;
+            }
+            Func<object, int> outboxCount = session =>
+                (int)outboxField.GetValue(session).GetType().GetProperty("Count").GetValue(outboxField.GetValue(session));
+            Action<object> clearOutbox = session =>
+                outboxField.GetValue(session).GetType().GetMethod("Clear", BindingFlags.Instance | BindingFlags.Public)
+                    .Invoke(outboxField.GetValue(session), null);
+            var roots = new List<string>();
+            var ids = new List<object>();
+            Func<string, object> newEngine = tag =>
+            {
+                string dir = Path.Combine(Path.GetTempPath(), "hd2qd-hb-" + tag + "-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(dir);
+                roots.Add(dir);
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, dir);
+                return engine;
+            };
+            Func<object, bool, object> newIdentity = (seed, host) =>
+            {
+                object id;
+                if (host)
+                {
+                    id = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                }
+                else
+                {
+                    string invitation = (string)idType.GetField("Invitation").GetValue(seed);
+                    id = Activator.CreateInstance(idType, new object[] { false, invitation, null, null });
+                }
+                ids.Add(id);
+                return id;
+            };
+            try
+            {
+                long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                object seed = newIdentity(null, true);
+
+                // (a) Guest: 10 s after the first publish is inside the 120 s heartbeat window,
+                // so nothing may be sent; 125 s later the heartbeat must fire once.
+                object guestEngine = newEngine("guest");
+                object guestSession = sessionField.GetValue(guestEngine);
+                object guestId = newIdentity(seed, false);
+                idField.SetValue(guestSession, guestId);
+                long mono = 100000L;
+                publishRoom.Invoke(guestSession, new object[] { mono, wall });
+                if (outboxCount(guestSession) != 1)
+                {
+                    Fail("guest heartbeat: the first publish enqueued " + outboxCount(guestSession)
+                        + " packets, expected one presence");
+                    return;
+                }
+                clearOutbox(guestSession);
+                mono += 10000L;
+                publishRoom.Invoke(guestSession, new object[] { mono, wall });
+                if (outboxCount(guestSession) != 0)
+                {
+                    Fail("guest published " + outboxCount(guestSession)
+                        + " extra presence packet(s) 10 s after its last send: the 120 s heartbeat is a 2.5 s loop");
+                    return;
+                }
+                mono += 125000L;
+                publishRoom.Invoke(guestSession, new object[] { mono, wall });
+                if (outboxCount(guestSession) != 1)
+                {
+                    Fail("guest sent " + outboxCount(guestSession)
+                        + " packets after 125 s, expected one heartbeat presence");
+                    return;
+                }
+
+                // (b) Idle host that was never ready: stamp and _revision are both empty and the
+                // queues are both null, so 5 s after the heartbeat nothing changed.
+                object idleEngine = newEngine("idle");
+                object idleSession = sessionField.GetValue(idleEngine);
+                object idleId = newIdentity(seed, true);
+                idField.SetValue(idleSession, idleId);
+                mono = 100000L;
+                publishRoom.Invoke(idleSession, new object[] { mono, wall });
+                clearOutbox(idleSession);
+                mono += 5000L;
+                publishRoom.Invoke(idleSession, new object[] { mono, wall });
+                if (outboxCount(idleSession) != 0)
+                {
+                    Fail("idle host published " + outboxCount(idleSession)
+                        + " presence packet(s) 5 s after its last send: SameQueue(null, null) counts as a change");
+                    return;
+                }
+                mono += 125000L;
+                publishRoom.Invoke(idleSession, new object[] { mono, wall });
+                if (outboxCount(idleSession) != 1)
+                {
+                    Fail("idle host sent " + outboxCount(idleSession)
+                        + " packets after 125 s, expected one heartbeat presence");
+                    return;
+                }
+
+                // (c) Host that played and then stopped: the cleared stamp must replace the old
+                // _revision, otherwise every later tick looks like a state change.
+                object stoppedEngine = newEngine("stopped");
+                object stoppedSession = sessionField.GetValue(stoppedEngine);
+                object stoppedId = newIdentity(seed, true);
+                idField.SetValue(stoppedSession, stoppedId);
+                var tracks = (System.Collections.IList)queueTracksField.GetValue(stoppedEngine);
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "123456789");
+                trackType.GetField("Title").SetValue(track, "Q1");
+                trackType.GetField("Artist").SetValue(track, "A");
+                tracks.Clear();
+                tracks.Add(track);
+                stateField.SetValue(stoppedEngine, "playing");
+                indexField.SetValue(stoppedEngine, 0);
+                seekingField.SetValue(stoppedEngine, false);
+                object player = Activator.CreateInstance(playerType, new object[]
+                {
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"),
+                    Path.Combine(roots[roots.Count - 1], "ncm_game_alive.txt")
+                });
+                player.GetType().GetField("Active").SetValue(player, true);
+                player.GetType().GetField("AwaitingPlay").SetValue(player, false);
+                playerField.SetValue(stoppedEngine, player);
+                mono = 100000L;
+                publishRoom.Invoke(stoppedSession, new object[] { mono, wall });
+                clearOutbox(stoppedSession);
+                stateField.SetValue(stoppedEngine, "idle");
+                mono += 5000L;
+                publishRoom.Invoke(stoppedSession, new object[] { mono, wall });
+                if (outboxCount(stoppedSession) != 1)
+                {
+                    Fail("host stopping playback enqueued " + outboxCount(stoppedSession)
+                        + " packets, expected one presence");
+                    return;
+                }
+                clearOutbox(stoppedSession);
+                mono += 3000L;
+                publishRoom.Invoke(stoppedSession, new object[] { mono, wall });
+                if (outboxCount(stoppedSession) != 0)
+                {
+                    Fail("stopped host published " + outboxCount(stoppedSession)
+                        + " presence packet(s) 3 s after stopping: its stale _revision keeps looking changed");
+                    return;
+                }
+
+                // (d) Host that restored a saved queue in the paused no-decoder state: the queue
+                // window is non-null while ready is false and _queueSent stays null, so comparing
+                // sentQueue with _queueSent made every tick look like a change.
+                object pausedEngine = newEngine("paused");
+                object pausedSession = sessionField.GetValue(pausedEngine);
+                object pausedId = newIdentity(seed, true);
+                idField.SetValue(pausedSession, pausedId);
+                var pausedTracks = (System.Collections.IList)queueTracksField.GetValue(pausedEngine);
+                object pausedTrack = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(pausedTrack, "123456789");
+                trackType.GetField("Title").SetValue(pausedTrack, "P1");
+                trackType.GetField("Artist").SetValue(pausedTrack, "A");
+                pausedTracks.Clear();
+                pausedTracks.Add(pausedTrack);
+                stateField.SetValue(pausedEngine, "paused");
+                indexField.SetValue(pausedEngine, 0);
+                seekingField.SetValue(pausedEngine, false);
+                mono = 100000L;
+                publishRoom.Invoke(pausedSession, new object[] { mono, wall });
+                clearOutbox(pausedSession);
+                mono += 5000L;
+                publishRoom.Invoke(pausedSession, new object[] { mono, wall });
+                if (outboxCount(pausedSession) != 0)
+                {
+                    Fail("host with a restored paused queue published " + outboxCount(pausedSession)
+                        + " presence packet(s) 5 s after its last send: sentQueue (non-null) vs _queueSent (null) looks changed");
+                    return;
+                }
+
+                // (e) Host that played, paged its queue window past the current row and then
+                // stopped: _queueFirst > 0 makes the live window differ from _queueSent even
+                // though no queue packet can be sent while not ready.
+                object pagedEngine = newEngine("paged");
+                object pagedSession = sessionField.GetValue(pagedEngine);
+                object pagedId = newIdentity(seed, true);
+                idField.SetValue(pagedSession, pagedId);
+                var pagedTracks = (System.Collections.IList)queueTracksField.GetValue(pagedEngine);
+                pagedTracks.Clear();
+                for (int i = 1; i <= 20; i++)
+                {
+                    object pagedEntry = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(pagedEntry, (200000 + i).ToString(CultureInfo.InvariantCulture));
+                    trackType.GetField("Title").SetValue(pagedEntry, "P" + i);
+                    trackType.GetField("Artist").SetValue(pagedEntry, "A");
+                    pagedTracks.Add(pagedEntry);
+                }
+                stateField.SetValue(pagedEngine, "playing");
+                indexField.SetValue(pagedEngine, 0);
+                seekingField.SetValue(pagedEngine, false);
+                object pagedPlayer = Activator.CreateInstance(playerType, new object[]
+                {
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"),
+                    Path.Combine(roots[roots.Count - 1], "ncm_game_alive.txt")
+                });
+                playerType.GetField("Active").SetValue(pagedPlayer, true);
+                playerType.GetField("AwaitingPlay").SetValue(pagedPlayer, false);
+                playerField.SetValue(pagedEngine, pagedPlayer);
+                mono = 100000L;
+                publishRoom.Invoke(pagedSession, new object[] { mono, wall });
+                clearOutbox(pagedSession);
+                handle.Invoke(pagedSession, new object[] { "queue_page", "12" });
+                stateField.SetValue(pagedEngine, "idle");
+                mono += 5000L;
+                publishRoom.Invoke(pagedSession, new object[] { mono, wall });
+                if (outboxCount(pagedSession) != 1)
+                {
+                    Fail("host stopping after paging enqueued " + outboxCount(pagedSession)
+                        + " packets, expected one presence");
+                    return;
+                }
+                clearOutbox(pagedSession);
+                mono += 3000L;
+                publishRoom.Invoke(pagedSession, new object[] { mono, wall });
+                if (outboxCount(pagedSession) != 0)
+                {
+                    Fail("stopped host with a paged queue published " + outboxCount(pagedSession)
+                        + " presence packet(s) 3 s later: the live window no longer matches _queueSent");
+                    return;
+                }
+
+                // (f) Host that played and then cleared the queue: sentQueue goes null while
+                // _queueSent still holds the last broadcast window; no queue packet can be sent.
+                object clearedEngine = newEngine("cleared");
+                object clearedSession = sessionField.GetValue(clearedEngine);
+                object clearedId = newIdentity(seed, true);
+                idField.SetValue(clearedSession, clearedId);
+                var clearedTracks = (System.Collections.IList)queueTracksField.GetValue(clearedEngine);
+                object clearedTrack = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(clearedTrack, "123456789");
+                trackType.GetField("Title").SetValue(clearedTrack, "C1");
+                trackType.GetField("Artist").SetValue(clearedTrack, "A");
+                clearedTracks.Clear();
+                clearedTracks.Add(clearedTrack);
+                stateField.SetValue(clearedEngine, "playing");
+                indexField.SetValue(clearedEngine, 0);
+                seekingField.SetValue(clearedEngine, false);
+                object clearedPlayer = Activator.CreateInstance(playerType, new object[]
+                {
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"),
+                    Path.Combine(roots[roots.Count - 1], "ncm_game_alive.txt")
+                });
+                playerType.GetField("Active").SetValue(clearedPlayer, true);
+                playerType.GetField("AwaitingPlay").SetValue(clearedPlayer, false);
+                playerField.SetValue(clearedEngine, clearedPlayer);
+                mono = 100000L;
+                publishRoom.Invoke(clearedSession, new object[] { mono, wall });
+                clearOutbox(clearedSession);
+                clearedTracks.Clear();
+                stateField.SetValue(clearedEngine, "idle");
+                mono += 5000L;
+                publishRoom.Invoke(clearedSession, new object[] { mono, wall });
+                if (outboxCount(clearedSession) != 1)
+                {
+                    Fail("host clearing its queue enqueued " + outboxCount(clearedSession)
+                        + " packets, expected one presence");
+                    return;
+                }
+                clearOutbox(clearedSession);
+                mono += 3000L;
+                publishRoom.Invoke(clearedSession, new object[] { mono, wall });
+                if (outboxCount(clearedSession) != 0)
+                {
+                    Fail("host with a cleared queue published " + outboxCount(clearedSession)
+                        + " presence packet(s) 3 s later: sentQueue null vs the old _queueSent looks changed");
+                    return;
+                }
+            }
+            finally
+            {
+                foreach (object id in ids)
+                {
+                    try { idType.GetMethod("Dispose").Invoke(id, null); } catch { }
+                }
+                foreach (string dir in roots)
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            Pass("room presence heartbeat fires once per 120 s for guests and for idle, restored, paged or cleared hosts, not on every tick");
+        }
+
+        /// <summary>A fresh member's presence pulls the host's next beat forward by 2.5 s, but
+        /// when the host is not ready that beat is presence-only and _queueSent kept the previous
+        /// window. A guest that joins after the 270 s relay history expired then gets no queue
+        /// packet when the host later resumes the same queue/song (sentQueue equals the stale
+        /// _queueSent and heartbeat is false), leaving its ROOM QUEUE empty for up to 120 s.
+        /// Accept must clear _queueSent for a fresh member so the next ready publish re-sends the
+        /// window, while steady-state ticks stay quiet because the resend re-populates it.</summary>
+        static void CheckRoomFreshMemberQueueResend(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            MethodInfo publishRoom = sessionType?.GetMethod("PublishRoom", priv);
+            MethodInfo accept = sessionType?.GetMethod("Accept", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo rootField = engineType?.GetField("Root");
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo outboxField = sessionType?.GetField("_outbox", priv);
+            FieldInfo queueSentField = sessionType?.GetField("_queueSent", priv);
+            FieldInfo queueTracksField = engineType?.GetField("_queueTracks", priv);
+            FieldInfo indexField = engineType?.GetField("_index", priv);
+            FieldInfo stateField = engineType?.GetField("_state", priv);
+            FieldInfo seekingField = engineType?.GetField("_seeking", priv);
+            FieldInfo playerField = engineType?.GetField("Player");
+            if (engineType == null || sessionType == null || idType == null || trackType == null
+                || playerType == null || packetType == null || publishRoom == null || accept == null
+                || sessionField == null || rootField == null || idField == null || outboxField == null
+                || queueSentField == null || queueTracksField == null || indexField == null
+                || stateField == null || seekingField == null || playerField == null)
+            {
+                Fail("room fresh member queue: the publish/accept/outbox reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-freshqueue-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object hostId = null;
+            object guestId = null;
+            try
+            {
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                object session = sessionField.GetValue(engine);
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                idField.SetValue(session, hostId);
+                var tracks = (System.Collections.IList)queueTracksField.GetValue(engine);
+                tracks.Clear();
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "123456789");
+                trackType.GetField("Title").SetValue(track, "Q1");
+                trackType.GetField("Artist").SetValue(track, "A");
+                tracks.Add(track);
+                indexField.SetValue(engine, 0);
+                seekingField.SetValue(engine, false);
+                object player = Activator.CreateInstance(playerType, new object[]
+                {
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"),
+                    Path.Combine(root, "ncm_game_alive.txt")
+                });
+                playerType.GetField("Active").SetValue(player, true);
+                playerType.GetField("AwaitingPlay").SetValue(player, false);
+                playerField.SetValue(engine, player);
+
+                var packetBody = new Dictionary<string, object>
+                {
+                    { "kind", "presence" }, { "role", "guest" }, { "name", "guest" },
+                    { "nonce", "abcdef0123456789abcdef01" }
+                };
+                object guestPacket = Activator.CreateInstance(packetType, new object[] { packetBody });
+                Action clearOutbox = () =>
+                    outboxField.GetValue(session).GetType().GetMethod("Clear", BindingFlags.Instance | BindingFlags.Public)
+                        .Invoke(outboxField.GetValue(session), null);
+                Func<int> outboxCount = () =>
+                    (int)outboxField.GetValue(session).GetType().GetProperty("Count").GetValue(outboxField.GetValue(session));
+                Func<string, bool> outboxHas = kind =>
+                {
+                    foreach (object item in (System.Collections.IEnumerable)outboxField.GetValue(session))
+                    {
+                        var pair = (KeyValuePair<long, string>)item;
+                        if (pair.Value.Contains("\"kind\":\"" + kind + "\""))
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+
+                // 1. Ready host plays row 1 and broadcasts its queue window W.
+                long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long mono = 100000L;
+                stateField.SetValue(engine, "playing");
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                if (!outboxHas("queue") || queueSentField.GetValue(session) == null)
+                {
+                    Fail("fresh member queue: the ready host did not broadcast its first queue window");
+                    return;
+                }
+                clearOutbox();
+
+                // 2. The host stops (not ready): one presence packet, _queueSent keeps W.
+                stateField.SetValue(engine, "idle");
+                mono += 5000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                if (outboxCount() != 1)
+                {
+                    Fail("fresh member queue: stopping playback enqueued " + outboxCount() + " packets, expected one presence");
+                    return;
+                }
+                clearOutbox();
+
+                // 3. A fresh guest's presence arrives while the host is not ready: the
+                // pulled-forward beat is presence-only and must still invalidate the sent window.
+                string invitation = (string)idType.GetField("Invitation").GetValue(hostId);
+                guestId = Activator.CreateInstance(idType, new object[] { false, invitation, null, null });
+                packetBody["sender"] = (string)idType.GetField("Sender").GetValue(guestId);
+                packetBody["time_ms"] = wall;
+                accept.Invoke(session, new object[] { hostId, guestPacket, mono, wall });
+                mono += 3000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                if (queueSentField.GetValue(session) != null)
+                {
+                    Fail("fresh member queue: a fresh guest's presence did not clear _queueSent, so the next ready publish reuses the old window and the guest's empty queue waits for the 120 s heartbeat");
+                    return;
+                }
+                clearOutbox();
+
+                // 4. The host resumes the same song and row 1: the stamp changes, and the queue
+                // window must be re-sent because _queueSent was cleared.
+                stateField.SetValue(engine, "playing");
+                mono += 3000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                if (!outboxHas("play") || !outboxHas("queue") || queueSentField.GetValue(session) == null)
+                {
+                    Fail("fresh member queue: the host resumed the same queue/song without re-sending the queue window (play="
+                        + outboxHas("play") + " queue=" + outboxHas("queue") + " _queueSent="
+                        + (queueSentField.GetValue(session) == null ? "null" : "set") + ")");
+                    return;
+                }
+                clearOutbox();
+
+                // 5. Steady state: the resend re-populated _queueSent, so the next tick is quiet.
+                mono += 3000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                if (outboxCount() != 0)
+                {
+                    Fail("fresh member queue: steady-state tick after the resend published " + outboxCount()
+                        + " packet(s), expected none");
+                    return;
+                }
+                Pass("a fresh member's presence clears the host's sent queue window so resuming the same queue re-sends it, and steady-state ticks stay quiet");
+            }
+            finally
+            {
+                if (guestId != null) { try { idType.GetMethod("Dispose").Invoke(guestId, null); } catch { } }
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>A guest's requested queue page (_page/_pageRequest/_pageError) belongs to the
+        /// song it was requested for. When the host's play packet changes song, upstream clears
+        /// all three (room_page/room_page_request/room_page_error); the plugin only cleared
+        /// _queue, so the guest kept showing the old song's page rows in the Together card and
+        /// F7 until they manually returned to current. A play packet for the same song must
+        /// leave the page untouched.</summary>
+        static void CheckRoomGuestPageClearedOnSongChange(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type pageType = asm.GetType("Hd2Qd.HD2Music.RoomQueuePage", true);
+            Type cueType = asm.GetType("Hd2Qd.HD2Music.RoomCue", true);
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            MethodInfo accept = sessionType?.GetMethod("Accept", priv);
+            MethodInfo now = packetType?.GetMethod("Now", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo hostSenderField = sessionType?.GetField("_hostSender", priv);
+            FieldInfo queueField = sessionType?.GetField("_queue", priv);
+            FieldInfo pageField = sessionType?.GetField("_page", priv);
+            FieldInfo requestField = sessionType?.GetField("_pageRequest", priv);
+            FieldInfo errorField = sessionType?.GetField("_pageError", priv);
+            FieldInfo currentField = sessionType?.GetField("_current", priv);
+            if (engineType == null || sessionType == null || idType == null || pageType == null
+                || cueType == null || packetType == null || accept == null || now == null
+                || sessionField == null || idField == null || hostSenderField == null || queueField == null
+                || pageField == null || requestField == null || errorField == null || currentField == null)
+            {
+                Fail("room guest page: the accept/paging reflection seams are missing");
+                return;
+            }
+            object hostId = null;
+            object guestId = null;
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-guestpage-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object engine = engineOf(asm);
+            engineType.GetField("Root").SetValue(engine, root);
+            object session = sessionField.GetValue(engine);
+            Func<string, int, object> makePage = (song, first) =>
+            {
+                object page = Activator.CreateInstance(pageType);
+                pageType.GetField("Song").SetValue(page, song);
+                pageType.GetField("First").SetValue(page, first);
+                pageType.GetField("Total").SetValue(page, 60);
+                pageType.GetField("Order").SetValue(page, "order");
+                var rows = (System.Collections.IList)pageType.GetField("Rows").GetValue(page);
+                for (int i = first; i < first + 12; i++)
+                {
+                    rows.Add("Q" + i);
+                }
+                return page;
+            };
+            try
+            {
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                string invitation = (string)idType.GetField("Invitation").GetValue(hostId);
+                guestId = Activator.CreateInstance(idType, new object[] { false, invitation, null, null });
+                string hostSender = (string)idType.GetField("Sender").GetValue(hostId);
+                idField.SetValue(session, guestId);
+                hostSenderField.SetValue(session, hostSender);
+                long wall = (long)now.Invoke(null, null);
+                object oldCue = Activator.CreateInstance(cueType);
+                cueType.GetField("Song").SetValue(oldCue, "111111111");
+                cueType.GetField("TimeMs").SetValue(oldCue, wall - 1000L);
+                cueType.GetField("Playing").SetValue(oldCue, true);
+                cueType.GetField("Sender").SetValue(oldCue, hostSender);
+                currentField.SetValue(session, oldCue);
+                queueField.SetValue(session, makePage("111111111", 15));
+                object stalePage = makePage("111111111", 27);
+                pageField.SetValue(session, stalePage);
+                requestField.SetValue(session, new KeyValuePair<string, int>("111111111", 39));
+                errorField.SetValue(session, true);
+
+                Func<string, long, object> playPacket = (song, time) =>
+                {
+                    var body = new Dictionary<string, object>
+                    {
+                        { "kind", "play" }, { "sender", hostSender }, { "role", "host" },
+                        { "name", "host" }, { "nonce", "abcdef0123456789abcdef01" },
+                        { "time_ms", time }, { "song", song }, { "epoch", 1L },
+                        { "playing", true }, { "position_ms", 0L },
+                        { "title", "Song " + song }, { "artist", "Artist" }
+                    };
+                    return Activator.CreateInstance(packetType, new object[] { body });
+                };
+                long mono = 100000L;
+                accept.Invoke(session, new object[] { guestId, playPacket("222222222", wall), mono, wall });
+                object current = currentField.GetValue(session);
+                string currentSong = current == null ? "" : (string)cueType.GetField("Song").GetValue(current);
+                if (currentSong != "222222222")
+                {
+                    Fail("guest play handling did not switch the current song: song=" + currentSong);
+                    return;
+                }
+                if (pageField.GetValue(session) != null || requestField.GetValue(session) != null
+                    || (bool)errorField.GetValue(session))
+                {
+                    Fail("a guest kept the old song's queue page after the host changed song: page="
+                        + (pageField.GetValue(session) != null) + " request="
+                        + (requestField.GetValue(session) != null) + " error="
+                        + errorField.GetValue(session)
+                        + " (upstream clears room_page/room_page_request/room_page_error on a song change)");
+                    return;
+                }
+
+                // Same song: another play packet for 222222222 must keep the guest's page.
+                object freshPage = makePage("222222222", 27);
+                pageField.SetValue(session, freshPage);
+                var freshRequest = new KeyValuePair<string, int>("222222222", 39);
+                requestField.SetValue(session, freshRequest);
+                errorField.SetValue(session, false);
+                long wall2 = (long)now.Invoke(null, null);
+                accept.Invoke(session, new object[] { guestId, playPacket("222222222", wall2), mono, wall2 });
+                if (!ReferenceEquals(pageField.GetValue(session), freshPage)
+                    || requestField.GetValue(session) == null)
+                {
+                    Fail("a play packet for the same song dropped the guest's queue page");
+                    return;
+                }
+            }
+            finally
+            {
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                if (guestId != null) { try { idType.GetMethod("Dispose").Invoke(guestId, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
+            Pass("a host song change clears the guest's stale queue page/request/error; a same-song play keeps the page");
+        }
+
+        /// <summary>A host playing a local-library track returned the 24-hex local hash as the cue
+        /// song id and PublishRoom treated any non-empty id as ready. The play packet then carried
+        /// an id guests reject (RoomPacket.Accept requires ^[1-9][0-9]{0,17}$), so guests dropped
+        /// every host packet and pruned the host, and _lastPlay kept the invalid id for a later
+        /// handoff. PublishRoom has to require a protocol-valid room song id before it is ready.</summary>
+        static void CheckRoomHostLocalTrackNotBroadcast(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type cueType = asm.GetType("Hd2Qd.HD2Music.RoomCue", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo publishRoom = sessionType?.GetMethod("PublishRoom", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo outboxField = sessionType?.GetField("_outbox", priv);
+            FieldInfo lastPlayField = sessionType?.GetField("_lastPlay", priv);
+            FieldInfo queueTracksField = engineType?.GetField("_queueTracks", priv);
+            FieldInfo indexField = engineType?.GetField("_index", priv);
+            FieldInfo stateField = engineType?.GetField("_state", priv);
+            FieldInfo seekingField = engineType?.GetField("_seeking", priv);
+            FieldInfo playerField = engineType?.GetField("Player");
+            FieldInfo rootField = engineType?.GetField("Root");
+            if (engineType == null || sessionType == null || idType == null || trackType == null
+                || cueType == null || playerType == null || publishRoom == null || sessionField == null
+                || idField == null || outboxField == null || lastPlayField == null || queueTracksField == null
+                || indexField == null || stateField == null || seekingField == null || playerField == null
+                || rootField == null)
+            {
+                Fail("room local track: the publish/outbox reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-localtrack-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object hostId = null;
+            try
+            {
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                object session = sessionField.GetValue(engine);
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                idField.SetValue(session, hostId);
+                var tracks = (System.Collections.IList)queueTracksField.GetValue(engine);
+                // Engine.LocalKey: a 24-char lowercase hex id for a local library track.
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "0123456789abcdef01234567");
+                trackType.GetField("Title").SetValue(track, "Local song");
+                trackType.GetField("Artist").SetValue(track, "Local artist");
+                tracks.Clear();
+                tracks.Add(track);
+                stateField.SetValue(engine, "playing");
+                indexField.SetValue(engine, 0);
+                seekingField.SetValue(engine, false);
+                object player = Activator.CreateInstance(playerType, new object[]
+                {
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"),
+                    Path.Combine(root, "ncm_game_alive.txt")
+                });
+                playerType.GetField("Active").SetValue(player, true);
+                playerType.GetField("AwaitingPlay").SetValue(player, false);
+                playerField.SetValue(engine, player);
+                long mono = 100000L;
+                long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                Func<string, bool> outboxHas = kind =>
+                {
+                    foreach (object item in (System.Collections.IEnumerable)outboxField.GetValue(session))
+                    {
+                        var pair = (KeyValuePair<long, string>)item;
+                        if (pair.Value.Contains("\"kind\":\"" + kind + "\""))
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                Action clearOutbox = () =>
+                    outboxField.GetValue(session).GetType().GetMethod("Clear", BindingFlags.Instance | BindingFlags.Public)
+                        .Invoke(outboxField.GetValue(session), null);
+                if (outboxHas("play"))
+                {
+                    Fail("host playing a local-library track broadcast a play packet with the 24-hex local id: guests reject it and prune the host");
+                    return;
+                }
+                if (!outboxHas("presence"))
+                {
+                    Fail("host playing a local-library track sent no presence packet: it should stay connected with the last synced state");
+                    return;
+                }
+                if (lastPlayField.GetValue(session) != null)
+                {
+                    Fail("host playing a local-library track recorded _lastPlay with an invalid song id: a later handoff would be rejected");
+                    return;
+                }
+                // A real NetEase song id in the same slot must still become ready and set _lastPlay.
+                clearOutbox();
+                trackType.GetField("Id").SetValue(track, "123456789");
+                mono += 5000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                object lastPlay = lastPlayField.GetValue(session);
+                string lastSong = lastPlay == null ? "" : (string)cueType.GetField("Song").GetValue(lastPlay);
+                if (!outboxHas("play") || lastSong != "123456789")
+                {
+                    Fail("a protocol-valid room song id did not become ready: play=" + outboxHas("play")
+                        + " lastPlay=" + lastSong + " (expected a play packet and _lastPlay 123456789)");
+                    return;
+                }
+                Pass("host playing a local-library track stays on presence (no invalid play packet or _lastPlay); a valid room song id still broadcasts");
+            }
+            finally
+            {
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         /// <summary>ReadToEnd() inside the 8 s window lets a broken endpoint or an env proxy
@@ -18051,6 +19798,1301 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("room feed skips bad JSON and a key-less JSON envelope, keeps the batch and does not back off");
         }
 
+        static readonly ManualResetEventSlim _roomFeedGateRelease = new ManualResetEventSlim(false);
+
+        /// <summary>The fake ntfy stream for the feed-gate probe: blocks until the check releases
+        /// it, then ends the way a closed relay does.</summary>
+        static void RoomFeedGateSource(string url, string since, Action<string> line)
+        {
+            _roomFeedGateRelease.Wait(5000);
+            throw new IOException("verify feed gate end");
+        }
+
+        /// <summary>Packets drained from the ntfy feed were handed to Accept() without _gate,
+        /// while Publish()/Snapshot() enumerate _members/_chat under it: a host with a live feed
+        /// threw "Collection was modified" out of Publish (swallowed, skipping a state frame) or
+        /// out of Snapshot (aborting the UI refresh). Step() has to apply feed packets under
+        /// _gate exactly like the Poll() fallback, so a concurrent Publish stays consistent.</summary>
+        static void CheckRoomFeedApplyUnderGate(Assembly asm)
+        {
+            string root = Directory.GetCurrentDirectory();
+            if (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")))
+            {
+                root = AppDomain.CurrentDomain.BaseDirectory;
+                while (!File.Exists(Path.Combine(root, "src", "HD2QD.HD2Music.csproj")) && Directory.GetParent(root) != null)
+                {
+                    root = Directory.GetParent(root).FullName;
+                }
+            }
+            string roomPath = Path.Combine(root, "src", "Room.cs");
+            string stepBody = File.Exists(roomPath) ? MethodBody(File.ReadAllText(roomPath), "void Step()") : null;
+            if (stepBody == null)
+            {
+                Fail("room feed gate: src/Room.cs or RoomSession.Step() not found");
+                return;
+            }
+            int drainAt = stepBody.IndexOf("feed.Drain()", StringComparison.Ordinal);
+            int acceptAt = stepBody.IndexOf("Accept(id, packet", StringComparison.Ordinal);
+            if (drainAt < 0 || acceptAt < 0)
+            {
+                Fail("room feed gate: Step() no longer drains the feed and applies its packets");
+                return;
+            }
+            List<int[]> spans = LockSpans(stepBody, "_gate");
+            bool drainGated = spans.Any(span => drainAt > span[0] && drainAt < span[1]);
+            bool acceptGated = spans.Any(span => acceptAt > span[0] && acceptAt < span[1]);
+
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            Type identityType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type feedType = asm.GetType("Hd2Qd.HD2Music.RoomFeed", true);
+            Type transportType = asm.GetType("Hd2Qd.HD2Music.RoomTransport", true);
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo sessionField = engineType.GetField("_session", priv);
+            FieldInfo rootField = engineType.GetField("Root");
+            MethodInfo step = sessionType.GetMethod("Step", priv);
+            MethodInfo publish = sessionType.GetMethod("Publish", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo feedField = sessionType.GetField("_feed", priv);
+            FieldInfo idField = sessionType.GetField("_id", priv);
+            FieldInfo checksField = sessionType.GetField("_checks", priv);
+            FieldInfo lastSendField = sessionType.GetField("_lastSend", priv);
+            FieldInfo pollAtField = sessionType.GetField("_pollAt", priv);
+            FieldInfo streamSource = transportType == null ? null
+                : transportType.GetField("StreamSource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo eventsField = feedType == null ? null : feedType.GetField("_events", priv);
+            FieldInfo readyField = feedType == null ? null : feedType.GetField("_ready", priv);
+            if (sessionField == null || rootField == null || step == null || publish == null || feedField == null
+                || idField == null || checksField == null || lastSendField == null || pollAtField == null
+                || streamSource == null || eventsField == null || readyField == null)
+            {
+                Fail("room feed gate: the Step/Publish/feed reflection seams are missing");
+                return;
+            }
+            MethodInfo enqueue = eventsField.FieldType.GetMethod("Enqueue");
+            if (enqueue == null)
+            {
+                Fail("room feed gate: RoomFeed._events has no Enqueue");
+                return;
+            }
+
+            object engine = engineOf(asm);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-feedgate-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            rootField.SetValue(engine, temp);
+            object session = sessionField.GetValue(engine);
+            object host = Activator.CreateInstance(identityType, new object[] { true, null, null, null });
+            idField.SetValue(session, host);
+            checksField.SetValue(session, Activator.CreateInstance(packetType, new object[] { null }));
+            // Keep Step() from publishing a heartbeat or polling: this probe only drives the
+            // feed drain and the UI copy.
+            lastSendField.SetValue(session, long.MaxValue / 2);
+            pollAtField.SetValue(session, long.MaxValue / 2);
+            object previousSource = streamSource.GetValue(null);
+            Delegate blocker = Delegate.CreateDelegate(typeof(Action<string, string, Action<string>>),
+                typeof(Program).GetMethod("RoomFeedGateSource", BindingFlags.Static | BindingFlags.NonPublic));
+            object feed = null;
+            Exception publishError = null;
+            Exception workerError = null;
+            int copies = 0;
+            try
+            {
+                _roomFeedGateRelease.Reset();
+                streamSource.SetValue(null, blocker);
+                feed = Activator.CreateInstance(feedType, new object[] { "https://ntfy.sh/verify-feed-gate", null });
+                readyField.SetValue(feed, true);
+                feedField.SetValue(session, feed);
+                object events = eventsField.GetValue(feed);
+                object view = Activator.CreateInstance(roomType);
+                var stop = new ManualResetEventSlim(false);
+                var done = new ManualResetEventSlim(false);
+                var worker = new Thread(() =>
+                {
+                    try
+                    {
+                        for (int round = 0; round < 250 && !stop.IsSet; round++)
+                        {
+                            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                            for (int j = 0; j < 16; j++)
+                            {
+                                string sender = "peer-" + round.ToString(CultureInfo.InvariantCulture) + "-"
+                                    + j.ToString(CultureInfo.InvariantCulture);
+                                var body = new Dictionary<string, object>
+                                {
+                                    { "kind", "presence" }, { "sender", sender }, { "role", "guest" },
+                                    { "name", sender }, { "nonce", sender }, { "time_ms", now }
+                                };
+                                object packet = Activator.CreateInstance(packetType, new object[] { body });
+                                enqueue.Invoke(events, new object[] { packet });
+                            }
+                            step.Invoke(session, null);
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        workerError = e;
+                    }
+                    finally
+                    {
+                        done.Set();
+                    }
+                })
+                { IsBackground = true, Name = "verify-room-feed-gate" };
+                worker.Start();
+                var deadline = Stopwatch.StartNew();
+                while (publishError == null && (!done.IsSet || copies < 50) && deadline.ElapsedMilliseconds < 5000)
+                {
+                    try
+                    {
+                        publish.Invoke(session, new object[] { view });
+                        copies++;
+                    }
+                    catch (TargetInvocationException tie)
+                    {
+                        publishError = tie.InnerException ?? tie;
+                        break;
+                    }
+                    catch (Exception e)
+                    {
+                        publishError = e;
+                        break;
+                    }
+                }
+                stop.Set();
+                done.Wait(3000);
+                worker.Join(3000);
+            }
+            finally
+            {
+                try { feedField.SetValue(session, null); } catch { }
+                _roomFeedGateRelease.Set();
+                if (feed is IDisposable disposable)
+                {
+                    try { disposable.Dispose(); } catch { }
+                }
+                try { identityType.GetMethod("Dispose").Invoke(host, null); } catch { }
+                streamSource.SetValue(null, previousSource);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            if (publishError != null)
+            {
+                Exception cause = publishError is TargetInvocationException tie ? (tie.InnerException ?? tie) : publishError;
+                Fail("room feed gate: Publish threw " + cause.GetType().Name + " (" + cause.Message
+                    + ") while Step() applied feed packets: the feed path mutates the room outside _gate"
+                    + (acceptGated && drainGated ? "" : " and Step()'s feed loop is outside lock (_gate)"));
+                return;
+            }
+            if (workerError != null)
+            {
+                Exception cause = workerError is TargetInvocationException tie ? (tie.InnerException ?? tie) : workerError;
+                Fail("room feed gate: Step() threw " + cause.GetType().Name + ": " + cause.Message);
+                return;
+            }
+            if (!drainGated || !acceptGated)
+            {
+                Fail("room feed gate: Step() drains or applies feed packets outside lock (_gate); a concurrent Publish/Snapshot enumerating the room collections can throw Collection was modified");
+                return;
+            }
+            Pass("room feed applies packets under _gate: concurrent Publish stayed consistent across " + copies + " copies");
+        }
+
+        /// <summary>Both UIs draw the room queue from RoomView, but Publish() filled it from the
+        /// guest queue_page reply only: the host's own window (_queue) was never copied into the
+        /// view, so a host saw no queue at all in the Together tab or the F7 room_queue_* rows.
+        /// A guest without a queue_get reply saw nothing, and after a reply the rows were numbered
+        /// from _queueFirst (always 1) while the current row pointed at the requested page start
+        /// instead of the host window's first row. A host window must default to the current row,
+        /// be computed whenever the queue is non-empty (even before the decoder is ready), and a
+        /// guest's pager must base itself on the shown host window, not refuse to page.</summary>
+        static void CheckRoomQueueVisibility(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type pageType = asm.GetType("Hd2Qd.HD2Music.RoomQueuePage", true);
+            Type cueType = asm.GetType("Hd2Qd.HD2Music.RoomCue", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo publishRoom = sessionType?.GetMethod("PublishRoom", priv);
+            MethodInfo publish = sessionType?.GetMethod("Publish", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo handle = sessionType?.GetMethod("Handle", priv);
+            MethodInfo snapshotRoom = engineType?.GetMethod("SnapshotRoom", priv, null, new[] { typeof(bool) }, null);
+            MethodInfo appendRows = engineType?.GetMethod("AppendRoomRows", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo rootField = engineType?.GetField("Root");
+            FieldInfo queueTracksField = engineType?.GetField("_queueTracks", priv);
+            FieldInfo indexField = engineType?.GetField("_index", priv);
+            FieldInfo stateField = engineType?.GetField("_state", priv);
+            FieldInfo seekingField = engineType?.GetField("_seeking", priv);
+            FieldInfo lockedField = engineType?.GetField("_lockedOut", priv);
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo queueField = sessionType?.GetField("_queue", priv);
+            FieldInfo pageField = sessionType?.GetField("_page", priv);
+            FieldInfo requestField = sessionType?.GetField("_pageRequest", priv);
+            FieldInfo currentField = sessionType?.GetField("_current", priv);
+            if (engineType == null || sessionType == null || roomType == null || idType == null || pageType == null
+                || cueType == null || trackType == null || publishRoom == null || publish == null || handle == null
+                || snapshotRoom == null || appendRows == null || sessionField == null || rootField == null
+                || queueTracksField == null || indexField == null || stateField == null || seekingField == null
+                || lockedField == null || idField == null || queueField == null || pageField == null
+                || requestField == null || currentField == null)
+            {
+                Fail("room queue view: the room/paging reflection seams are missing");
+                return;
+            }
+            string hostRoot = Path.Combine(Path.GetTempPath(), "hd2qd-rq-host-" + Guid.NewGuid().ToString("N"));
+            string guestRoot = Path.Combine(Path.GetTempPath(), "hd2qd-rq-guest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(hostRoot);
+            Directory.CreateDirectory(guestRoot);
+            object hostEngine = engineOf(asm);
+            object guestEngine = engineOf(asm);
+            rootField.SetValue(hostEngine, hostRoot);
+            rootField.SetValue(guestEngine, guestRoot);
+            object hostSession = sessionField.GetValue(hostEngine);
+            object guestSession = sessionField.GetValue(guestEngine);
+            object hostId = null;
+            object guestId = null;
+            try
+            {
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                idField.SetValue(hostSession, hostId);
+                string invitation = (string)idType.GetField("Invitation").GetValue(hostId);
+                guestId = Activator.CreateInstance(idType, new object[] { false, invitation, null, null });
+                idField.SetValue(guestSession, guestId);
+
+                // 60 tracks; the host is on track 15 (index 14), so the current row is 15.
+                var tracks = (System.Collections.IList)queueTracksField.GetValue(hostEngine);
+                tracks.Clear();
+                for (int i = 1; i <= 60; i++)
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, (200000 + i).ToString(CultureInfo.InvariantCulture));
+                    trackType.GetField("Title").SetValue(track, "Q" + i);
+                    trackType.GetField("Artist").SetValue(track, "A");
+                    tracks.Add(track);
+                }
+                indexField.SetValue(hostEngine, 14);
+                stateField.SetValue(hostEngine, "playing");
+                seekingField.SetValue(hostEngine, false);
+                // No Player is attached: the host is not "ready", yet its queue window must exist.
+                long mono = 100000L;
+                long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                publishRoom.Invoke(hostSession, new object[] { mono, wall });
+
+                Func<object, string, object> field = (obj, name) => obj.GetType().GetField(name).GetValue(obj);
+                Func<object, string> describeQueue = view =>
+                    "role=" + field(view, "Role") + " first=" + field(view, "QueueFirst")
+                    + " total=" + field(view, "QueueTotal") + " order=" + field(view, "QueueOrder")
+                    + " current=" + field(view, "QueueCurrent")
+                    + " rows=" + ((System.Collections.IList)field(view, "QueueRows")).Count;
+
+                object hostView = snapshotRoom.Invoke(hostEngine, new object[] { false });
+                var hostRows = (System.Collections.IList)field(hostView, "QueueRows");
+                if ((string)field(hostView, "Role") != "host" || (int)field(hostView, "QueueTotal") != 60
+                    || (int)field(hostView, "QueueFirst") != 15 || hostRows.Count != 12
+                    || (string)hostRows[0] != "Q15" || (int)field(hostView, "QueueCurrent") != 15)
+                {
+                    Fail("host room queue view is not its own window at the current row: " + describeQueue(hostView)
+                        + " rows[0]=" + (hostRows.Count > 0 ? hostRows[0] : "-")
+                        + " (expected first=15 total=60 current=15 rows=12 rows[0]=Q15; the host window was only built when ready and never copied into the view)");
+                    return;
+                }
+                var stateRows = new List<string>();
+                appendRows.Invoke(hostEngine, new object[] { stateRows, 15 });
+                if (!stateRows.Contains("room_queue_total=60") || !stateRows.Contains("room_queue_current=15")
+                    || !stateRows.Contains("room_queue_row=15\tQ15"))
+                {
+                    Fail("F7 room state has no host queue rows: "
+                        + string.Join(" | ", stateRows.FindAll(r => r.StartsWith("room_queue", StringComparison.Ordinal)).ToArray()));
+                    return;
+                }
+
+                // Host paging: next page starts at 15+12=27, rows keep their absolute numbers,
+                // and QueueCurrent stays on the engine's current row (15), not the page start.
+                handle.Invoke(hostSession, new object[] { "queue_page", "12" });
+                mono += 130000L;
+                publishRoom.Invoke(hostSession, new object[] { mono, wall });
+                hostView = snapshotRoom.Invoke(hostEngine, new object[] { false });
+                hostRows = (System.Collections.IList)field(hostView, "QueueRows");
+                if ((int)field(hostView, "QueueFirst") != 27 || hostRows.Count != 12
+                    || (string)hostRows[0] != "Q27" || (int)field(hostView, "QueueCurrent") != 15)
+                {
+                    Fail("host queue page 2 is mis-numbered or lost its current row: " + describeQueue(hostView)
+                        + " rows[0]=" + (hostRows.Count > 0 ? hostRows[0] : "-") + " (expected first=27 rows[0]=Q27 current=15)");
+                    return;
+                }
+                // queue 0 means "back to the current row" for the host window.
+                handle.Invoke(hostSession, new object[] { "queue", "0" });
+                mono += 130000L;
+                publishRoom.Invoke(hostSession, new object[] { mono, wall });
+                hostView = snapshotRoom.Invoke(hostEngine, new object[] { false });
+                if ((int)field(hostView, "QueueFirst") != 15 || (int)field(hostView, "QueueCurrent") != 15)
+                {
+                    Fail("host queue 0 did not return to the current row: " + describeQueue(hostView));
+                    return;
+                }
+                object hostQueue = queueField.GetValue(hostSession);
+
+                // Guest: the host's broadcast window is shown until the guest pages.
+                queueField.SetValue(guestSession, hostQueue);
+                object cue = Activator.CreateInstance(cueType);
+                cueType.GetField("Song").SetValue(cue, "200015");
+                cueType.GetField("TimeMs").SetValue(cue, wall);
+                cueType.GetField("Playing").SetValue(cue, true);
+                currentField.SetValue(guestSession, cue);
+                object guestView = Activator.CreateInstance(roomType);
+                publish.Invoke(guestSession, new object[] { guestView });
+                var guestRows = (System.Collections.IList)field(guestView, "QueueRows");
+                if ((string)field(guestView, "Role") != "guest" || (int)field(guestView, "QueueTotal") != 60
+                    || (int)field(guestView, "QueueFirst") != 15 || guestRows.Count != 12
+                    || (string)guestRows[0] != "Q15" || (int)field(guestView, "QueueCurrent") != 15)
+                {
+                    Fail("guest queue view is empty or mis-numbered before its own page reply: " + describeQueue(guestView)
+                        + " rows[0]=" + (guestRows.Count > 0 ? guestRows[0] : "-")
+                        + " (expected the host window first=15 total=60 current=15 rows=12)");
+                    return;
+                }
+                // With a page reply: numbering comes from the page, but current stays the host window's first row.
+                object page = Activator.CreateInstance(pageType);
+                pageType.GetField("Song").SetValue(page, "200015");
+                pageType.GetField("First").SetValue(page, 27);
+                pageType.GetField("Total").SetValue(page, 60);
+                pageType.GetField("Order").SetValue(page, "shuffle");
+                var pageRows = (System.Collections.IList)pageType.GetField("Rows").GetValue(page);
+                for (int i = 27; i <= 38; i++) pageRows.Add("Q" + i);
+                pageField.SetValue(guestSession, page);
+                guestView = Activator.CreateInstance(roomType);
+                publish.Invoke(guestSession, new object[] { guestView });
+                guestRows = (System.Collections.IList)field(guestView, "QueueRows");
+                if ((int)field(guestView, "QueueFirst") != 27 || (int)field(guestView, "QueueTotal") != 60
+                    || (string)field(guestView, "QueueOrder") != "shuffle" || guestRows.Count != 12
+                    || (string)guestRows[0] != "Q27" || (int)field(guestView, "QueueCurrent") != 15)
+                {
+                    Fail("guest queue page 2 rows are numbered from the wrong base or point current at the page: "
+                        + describeQueue(guestView) + " rows[0]=" + (guestRows.Count > 0 ? guestRows[0] : "-")
+                        + " (expected first=27 total=60 order=shuffle current=15 rows[0]=Q27)");
+                    return;
+                }
+
+                // Guest pager: next from page 27 requests 39 and keeps the old page until the reply.
+                handle.Invoke(guestSession, new object[] { "queue_page", "12" });
+                object request = requestField.GetValue(guestSession);
+                int requested = request == null ? -1 : ((KeyValuePair<string, int>)request).Value;
+                if (requested != 39 || pageField.GetValue(guestSession) == null)
+                {
+                    Fail("guest next page from page 27 requested " + requested + " (expected 39, previous page kept until the reply)");
+                    return;
+                }
+                // Previous from page 27 lands on the host window first (15): drop the page reply and use the live window.
+                requestField.SetValue(guestSession, null);
+                handle.Invoke(guestSession, new object[] { "queue_page", "-12" });
+                if (pageField.GetValue(guestSession) != null || requestField.GetValue(guestSession) != null)
+                {
+                    Fail("guest previous page back to the host window first did not clear the page reply");
+                    return;
+                }
+                // With no page reply the pager must base itself on the host window, not do nothing.
+                handle.Invoke(guestSession, new object[] { "queue_page", "12" });
+                request = requestField.GetValue(guestSession);
+                requested = request == null ? -1 : ((KeyValuePair<string, int>)request).Value;
+                if (requested != 27)
+                {
+                    Fail("guest pager without a page reply did nothing: requested=" + requested
+                        + " (expected 27 from the host window first 15)");
+                    return;
+                }
+                // queue 0 and queue <host window first> fall back to the live host window.
+                pageField.SetValue(guestSession, page);
+                requestField.SetValue(guestSession, null);
+                handle.Invoke(guestSession, new object[] { "queue", "0" });
+                if (pageField.GetValue(guestSession) != null || requestField.GetValue(guestSession) != null)
+                {
+                    Fail("guest queue 0 did not fall back to the host window");
+                    return;
+                }
+                pageField.SetValue(guestSession, page);
+                handle.Invoke(guestSession, new object[] { "queue", "15" });
+                if (pageField.GetValue(guestSession) != null || requestField.GetValue(guestSession) != null)
+                {
+                    Fail("guest queue <host window first> kept the stale page instead of showing the live host window");
+                    return;
+                }
+                handle.Invoke(guestSession, new object[] { "queue", "27" });
+                request = requestField.GetValue(guestSession);
+                requested = request == null ? -1 : ((KeyValuePair<string, int>)request).Value;
+                if (requested != 27 || pageField.GetValue(guestSession) != null)
+                {
+                    Fail("guest queue 27 did not request page 27 with the old page cleared: requested=" + requested);
+                    return;
+                }
+            }
+            finally
+            {
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                if (guestId != null) { try { idType.GetMethod("Dispose").Invoke(guestId, null); } catch { } }
+                try { Directory.Delete(hostRoot, true); } catch { }
+                try { Directory.Delete(guestRoot, true); } catch { }
+            }
+            Pass("the room queue view shows the host window, guest paging keeps host numbering/current row and falls back to the host window");
+        }
+
+        /// <summary>The host queue pager could be clicked before any queue window existed: the
+        /// queue_page handler stored _queueFirst = 1 + 12 = 13 while _queue stayed null, so the
+        /// first real queue opened at row 13 instead of the current row. A pager click with no
+        /// window to page must do nothing.</summary>
+        static void CheckRoomHostPagerBeforeQueue(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type pageType = asm.GetType("Hd2Qd.HD2Music.RoomQueuePage", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo publishRoom = sessionType?.GetMethod("PublishRoom", priv);
+            MethodInfo handle = sessionType?.GetMethod("Handle", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo queueFirstField = sessionType?.GetField("_queueFirst", priv);
+            FieldInfo queueField = sessionType?.GetField("_queue", priv);
+            FieldInfo queueTracksField = engineType?.GetField("_queueTracks", priv);
+            FieldInfo indexField = engineType?.GetField("_index", priv);
+            FieldInfo stateField = engineType?.GetField("_state", priv);
+            FieldInfo rootField = engineType?.GetField("Root");
+            if (engineType == null || sessionType == null || idType == null || pageType == null
+                || trackType == null || publishRoom == null || handle == null || sessionField == null
+                || idField == null || queueFirstField == null || queueField == null || queueTracksField == null
+                || indexField == null || stateField == null || rootField == null)
+            {
+                Fail("room host pager: the paging reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-hostpager-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object hostId = null;
+            try
+            {
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                object session = sessionField.GetValue(engine);
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                idField.SetValue(session, hostId);
+                var tracks = (System.Collections.IList)queueTracksField.GetValue(engine);
+                tracks.Clear();
+                stateField.SetValue(engine, "idle");
+                indexField.SetValue(engine, 0);
+                long mono = 100000L;
+                long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                if (queueField.GetValue(session) != null)
+                {
+                    Fail("room host pager: the empty host queue already produced a window");
+                    return;
+                }
+                handle.Invoke(session, new object[] { "queue_page", "12" });
+                if ((int)queueFirstField.GetValue(session) != 0)
+                {
+                    Fail("host queue pager before any queue moved _queueFirst to " + queueFirstField.GetValue(session)
+                        + ": the first real queue would open at row 13 instead of the current row");
+                    return;
+                }
+                for (int i = 1; i <= 30; i++)
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, (200000 + i).ToString(CultureInfo.InvariantCulture));
+                    trackType.GetField("Title").SetValue(track, "Q" + i);
+                    trackType.GetField("Artist").SetValue(track, "A");
+                    tracks.Add(track);
+                }
+                indexField.SetValue(engine, 14);
+                stateField.SetValue(engine, "playing");
+                mono += 5000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                object queue = queueField.GetValue(session);
+                int first = queue == null ? -1 : (int)pageType.GetField("First").GetValue(queue);
+                if (first != 15)
+                {
+                    Fail("the first real host queue opened at row " + first
+                        + " after a pager click in the empty room (expected the current row 15)");
+                    return;
+                }
+                // Normal paging must still work once the window exists.
+                handle.Invoke(session, new object[] { "queue_page", "12" });
+                if ((int)queueFirstField.GetValue(session) != 27)
+                {
+                    Fail("host queue pager stopped working after the queue appeared: _queueFirst="
+                        + queueFirstField.GetValue(session) + " (expected 27)");
+                    return;
+                }
+                Pass("the host queue pager ignores a click before any queue exists; the first real queue opens at the current row");
+            }
+            finally
+            {
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The host pager could page past the end of the queue: PublishRoom fell back
+        /// to the current-row window while _queueFirst kept the out-of-range start, so the next
+        /// previous click jumped forward instead of staying on the first page. Leaving and
+        /// rejoining a host room cleared _queue but not _queueFirst, so the rejoined queue
+        /// opened on the old page. The fallback, leave and host rejoin must reset _queueFirst
+        /// to 0 (the current-row window).</summary>
+        static void CheckRoomHostQueuePagerReset(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type pageType = asm.GetType("Hd2Qd.HD2Music.RoomQueuePage", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            MethodInfo publishRoom = sessionType?.GetMethod("PublishRoom", priv);
+            MethodInfo handle = sessionType?.GetMethod("Handle", priv);
+            MethodInfo rejoin = sessionType?.GetMethod("Rejoin", priv);
+            MethodInfo leaveRoom = sessionType?.GetMethod("LeaveRoom", priv);
+            MethodInfo saveHostKey = sessionType?.GetMethod("SaveHostKey", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo queueFirstField = sessionType?.GetField("_queueFirst", priv);
+            FieldInfo queueField = sessionType?.GetField("_queue", priv);
+            FieldInfo lastInvitationField = sessionType?.GetField("_lastInvitation", priv);
+            FieldInfo lastRoleField = sessionType?.GetField("_lastRole", priv);
+            FieldInfo workerField = sessionType?.GetField("_worker", priv);
+            FieldInfo queueTracksField = engineType?.GetField("_queueTracks", priv);
+            FieldInfo indexField = engineType?.GetField("_index", priv);
+            FieldInfo stateField = engineType?.GetField("_state", priv);
+            FieldInfo rootField = engineType?.GetField("Root");
+            if (engineType == null || sessionType == null || idType == null || pageType == null
+                || trackType == null || publishRoom == null || handle == null || rejoin == null
+                || leaveRoom == null || saveHostKey == null || sessionField == null || idField == null
+                || queueFirstField == null || queueField == null || lastInvitationField == null
+                || lastRoleField == null || workerField == null || queueTracksField == null
+                || indexField == null || stateField == null || rootField == null)
+            {
+                Fail("room host pager reset: the paging/rejoin reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-pagerreset-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string keyFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "HD2Phone", "ncm_room_key.dat");
+            byte[] oldKey = File.Exists(keyFile) ? File.ReadAllBytes(keyFile) : null;
+            object session = null;
+            object hostId = null;
+            object rejoinedId = null;
+            bool hostDisposed = false;
+            bool workerHooked = false;
+            try
+            {
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                session = sessionField.GetValue(engine);
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                idField.SetValue(session, hostId);
+                var tracks = (System.Collections.IList)queueTracksField.GetValue(engine);
+                tracks.Clear();
+                for (int i = 1; i <= 15; i++)
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, (200000 + i).ToString(CultureInfo.InvariantCulture));
+                    trackType.GetField("Title").SetValue(track, "Q" + i);
+                    trackType.GetField("Artist").SetValue(track, "A");
+                    tracks.Add(track);
+                }
+                indexField.SetValue(engine, 0);
+                stateField.SetValue(engine, "playing");
+                long mono = 100000L;
+                long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                // Page 1 -> page 2 (rows 13-15) -> page 3 (start 25, past the 15-track end).
+                handle.Invoke(session, new object[] { "queue_page", "12" });
+                if ((int)queueFirstField.GetValue(session) != 13)
+                {
+                    Fail("host queue pager: first next page did not move _queueFirst to 13 (got "
+                        + queueFirstField.GetValue(session) + ")");
+                    return;
+                }
+                mono += 130000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                handle.Invoke(session, new object[] { "queue_page", "12" });
+                mono += 130000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                object queue = queueField.GetValue(session);
+                int first = queue == null ? -1 : (int)pageType.GetField("First").GetValue(queue);
+                if (first != 1)
+                {
+                    Fail("host queue pager past the end did not fall back to the current-row window: first=" + first);
+                    return;
+                }
+                if ((int)queueFirstField.GetValue(session) != 0)
+                {
+                    Fail("host queue pager kept the out-of-range page start after the fallback: _queueFirst="
+                        + queueFirstField.GetValue(session) + " (expected 0, the current-row window)");
+                    return;
+                }
+                // Previous from the fallback window must stay on page 1, not jump to row 13.
+                handle.Invoke(session, new object[] { "queue_page", "-12" });
+                if ((int)queueFirstField.GetValue(session) != 1)
+                {
+                    Fail("host previous page after the past-end fallback jumped to row "
+                        + queueFirstField.GetValue(session) + " instead of staying at row 1");
+                    return;
+                }
+                // Leave: the page start must not survive into the next room.
+                handle.Invoke(session, new object[] { "queue_page", "12" });
+                string invitation = (string)idType.GetField("Invitation").GetValue(hostId);
+                lastInvitationField.SetValue(session, invitation);
+                lastRoleField.SetValue(session, "host");
+                saveHostKey.Invoke(session, new object[] { true, hostId });
+                leaveRoom.Invoke(session, new object[] { "", false });
+                hostDisposed = true;
+                if ((int)queueFirstField.GetValue(session) != 0)
+                {
+                    Fail("leaving a host room kept the host pager start: _queueFirst="
+                        + queueFirstField.GetValue(session) + " (expected 0)");
+                    return;
+                }
+                // Host rejoin: a stale start would open the rejoined queue on the old page.
+                queueFirstField.SetValue(session, 13);
+                workerField.SetValue(session, Thread.CurrentThread);
+                workerHooked = true;
+                rejoin.Invoke(session, null);
+                workerField.SetValue(session, null);
+                workerHooked = false;
+                rejoinedId = idField.GetValue(session);
+                if (rejoinedId == null || !(bool)idType.GetField("Host").GetValue(rejoinedId))
+                {
+                    Fail("host rejoin did not restore the host room: id="
+                        + (rejoinedId == null ? "null" : "present"));
+                    return;
+                }
+                if ((int)queueFirstField.GetValue(session) != 0)
+                {
+                    Fail("rejoining a host room kept the host pager start: _queueFirst="
+                        + queueFirstField.GetValue(session) + " (expected 0; the rejoined queue opens on the old page)");
+                    return;
+                }
+                Pass("the host queue pager resets its page start on the past-end fallback, leave and host rejoin");
+            }
+            finally
+            {
+                if (session != null && workerHooked)
+                {
+                    try { workerField.SetValue(session, null); } catch { }
+                }
+                if (rejoinedId != null) { try { idType.GetMethod("Dispose").Invoke(rejoinedId, null); } catch { } }
+                if (hostId != null && !hostDisposed) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                try
+                {
+                    if (oldKey != null) File.WriteAllBytes(keyFile, oldKey);
+                    else if (File.Exists(keyFile)) File.Delete(keyFile);
+                }
+                catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Step() only polls when the ntfy stream feed is not ready, and the reconnection
+        /// recovery (host clears the banner, guest sends the sync_get probe) lived only in Poll's
+        /// success block. In the normal steady state the feed stays live, so clicking reconnect
+        /// on a host left the banner forever and a guest never probed or followed the host again.
+        /// A presence lapse had the same result. Recovery must also run after the live feed drain.</summary>
+        static void CheckRoomFeedReconnectRecovery(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            Type feedType = asm.GetType("Hd2Qd.HD2Music.RoomFeed", true);
+            Type transportType = asm.GetType("Hd2Qd.HD2Music.RoomTransport", true);
+            MethodInfo step = sessionType?.GetMethod("Step", priv);
+            MethodInfo handle = sessionType?.GetMethod("Handle", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo rootField = engineType?.GetField("Root");
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo checksField = sessionType?.GetField("_checks", priv);
+            FieldInfo feedField = sessionType?.GetField("_feed", priv);
+            FieldInfo reconnectingField = sessionType?.GetField("_reconnecting", priv);
+            FieldInfo noticeField = sessionType?.GetField("_notice", priv);
+            FieldInfo sendAtField = sessionType?.GetField("_sendAt", priv);
+            FieldInfo voteSentField = sessionType?.GetField("_voteSent", priv);
+            FieldInfo settingsSentField = sessionType?.GetField("_settingsSent", priv);
+            FieldInfo outboxField = sessionType?.GetField("_outbox", priv);
+            FieldInfo lastSendField = sessionType?.GetField("_lastSend", priv);
+            FieldInfo pollAtField = sessionType?.GetField("_pollAt", priv);
+            FieldInfo controlAtField = sessionType?.GetField("_controlAt", priv);
+            FieldInfo probeAtField = sessionType?.GetField("_probeAt", priv);
+            FieldInfo refreshAtField = sessionType?.GetField("_refreshAt", priv);
+            FieldInfo hostSenderField = sessionType?.GetField("_hostSender", priv);
+            FieldInfo membersField = sessionType?.GetField("_members", priv);
+            FieldInfo streamSource = transportType == null ? null
+                : transportType.GetField("StreamSource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo eventsField = feedType?.GetField("_events", priv);
+            FieldInfo readyField = feedType?.GetField("_ready", priv);
+            if (engineType == null || sessionType == null || idType == null || packetType == null
+                || feedType == null || transportType == null || step == null || handle == null
+                || sessionField == null || rootField == null || idField == null || checksField == null
+                || feedField == null || reconnectingField == null || noticeField == null
+                || sendAtField == null || voteSentField == null || settingsSentField == null
+                || outboxField == null || lastSendField == null || pollAtField == null
+                || controlAtField == null || probeAtField == null || refreshAtField == null
+                || hostSenderField == null || membersField == null || streamSource == null
+                || eventsField == null || readyField == null)
+            {
+                Fail("room live feed reconnect: the Step/feed/state reflection seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-livereconnect-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            rootField.SetValue(engine, temp);
+            object session = sessionField.GetValue(engine);
+            object hostId = null;
+            object guestId = null;
+            object feed = null;
+            object previousSource = streamSource.GetValue(null);
+            try
+            {
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                string invitation = (string)idType.GetField("Invitation").GetValue(hostId);
+                guestId = Activator.CreateInstance(idType, new object[] { false, invitation, null, null });
+                idField.SetValue(session, hostId);
+                checksField.SetValue(session, Activator.CreateInstance(packetType, new object[] { null }));
+                // Keep Step() from polling, publishing or sending: this probe only drives the
+                // live feed path and the recovery that must follow it.
+                lastSendField.SetValue(session, long.MaxValue / 2);
+                pollAtField.SetValue(session, long.MaxValue / 2);
+                controlAtField.SetValue(session, long.MaxValue / 2);
+                _roomFeedGateRelease.Reset();
+                Delegate blocker = Delegate.CreateDelegate(typeof(Action<string, string, Action<string>>),
+                    typeof(Program).GetMethod("RoomFeedGateSource", BindingFlags.Static | BindingFlags.NonPublic));
+                streamSource.SetValue(null, blocker);
+                feed = Activator.CreateInstance(feedType, new object[] { "https://ntfy.sh/verify-live-reconnect", null });
+                readyField.SetValue(feed, true);
+                feedField.SetValue(session, feed);
+                Action clearOutbox = () =>
+                    outboxField.GetValue(session).GetType().GetMethod("Clear", BindingFlags.Instance | BindingFlags.Public)
+                        .Invoke(outboxField.GetValue(session), null);
+                Func<string, bool> outboxHas = kind =>
+                {
+                    foreach (object item in (System.Collections.IEnumerable)outboxField.GetValue(session))
+                    {
+                        var pair = (KeyValuePair<long, string>)item;
+                        if (pair.Value.Contains("\"kind\":\"" + kind + "\""))
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+
+                // (a) Host clicks reconnect: the live feed is the acknowledgement, so the next
+                // Step must clear the banner and reset the resend markers.
+                voteSentField.SetValue(session, "stale-vote");
+                settingsSentField.SetValue(session, "stale-settings");
+                handle.Invoke(session, new object[] { "reconnect", "" });
+                if (!(bool)reconnectingField.GetValue(session))
+                {
+                    Fail("room live feed reconnect: the reconnect command did not arm _reconnecting");
+                    return;
+                }
+                sendAtField.SetValue(session, 12345L);
+                step.Invoke(session, null);
+                bool reconnecting = (bool)reconnectingField.GetValue(session);
+                string notice = (string)noticeField.GetValue(session);
+                long sendAt = (long)sendAtField.GetValue(session);
+                if (reconnecting || notice != "房间已重新连接" || sendAt != 0L
+                    || voteSentField.GetValue(session) != null || settingsSentField.GetValue(session) != null)
+                {
+                    Fail("a host reconnect stayed armed while the ntfy stream feed is live: reconnecting=" + reconnecting
+                        + " notice=" + notice + " sendAt=" + sendAt + " voteSent=" + (voteSentField.GetValue(session) ?? "null")
+                        + " settingsSent=" + (settingsSentField.GetValue(session) ?? "null")
+                        + " (expected the live feed to recover the host like a successful poll)");
+                    return;
+                }
+
+                // (b) Guest clicks reconnect: the next Step must probe the host with sync_get
+                // and remember when it started, or the guest stays on 正在重连… forever.
+                idField.SetValue(session, guestId);
+                clearOutbox();
+                sendAtField.SetValue(session, 0L);
+                probeAtField.SetValue(session, 0L);
+                refreshAtField.SetValue(session, 0L);
+                handle.Invoke(session, new object[] { "reconnect", "" });
+                step.Invoke(session, null);
+                bool probed = outboxHas("sync_get");
+                long refreshAt = (long)refreshAtField.GetValue(session);
+                long probeAt = (long)probeAtField.GetValue(session);
+                if (!probed || refreshAt == 0L || probeAt == 0L)
+                {
+                    Fail("a guest reconnect sent no sync_get probe while the ntfy stream feed is live: sync_get="
+                        + probed + " refreshAt=" + refreshAt + " probeAt=" + probeAt
+                        + " (expected the probe, a refresh stamp and a probe deadline like a successful poll)");
+                    return;
+                }
+
+                // (c) Guest whose host presence lapses: Step arms reconnecting, and the live feed
+                // tick must still send the probe.
+                idField.SetValue(session, guestId);
+                clearOutbox();
+                reconnectingField.SetValue(session, false);
+                hostSenderField.SetValue(session, "vanished-host");
+                ((System.Collections.IDictionary)membersField.GetValue(session)).Clear();
+                probeAtField.SetValue(session, 0L);
+                refreshAtField.SetValue(session, 0L);
+                step.Invoke(session, null);
+                probed = outboxHas("sync_get");
+                refreshAt = (long)refreshAtField.GetValue(session);
+                if (!probed || refreshAt == 0L)
+                {
+                    Fail("a guest whose host presence lapsed while the ntfy stream feed is live sent no sync_get probe: sync_get="
+                        + probed + " refreshAt=" + refreshAt);
+                    return;
+                }
+                Pass("host and guest recover from reconnect and host presence lapse on a live ntfy stream feed");
+            }
+            finally
+            {
+                try { feedField.SetValue(session, null); } catch { }
+                if (feed is IDisposable disposable)
+                {
+                    try { disposable.Dispose(); } catch { }
+                }
+                _roomFeedGateRelease.Set();
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                if (guestId != null) { try { idType.GetMethod("Dispose").Invoke(guestId, null); } catch { } }
+                streamSource.SetValue(null, previousSource);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+        }
+
+        /// <summary>Upstream's reconnect_room stamps room_refresh_at = now on every reconnect. The
+        /// port set _refreshAt only once per room (RecoverLocked's if (_refreshAt == 0L) guard), so a
+        /// guest's second reconnect in the same room kept the first stamp T1. The next poll returns
+        /// unseen host history from the gap: a stale host play packet older than RequestMs with
+        /// time_ms >= T1 - 4000 then "confirmed" recovery, cleared _reconnecting, dropped _resume and
+        /// skipped RecoverLocked's sync_get probe, leaving the guest no longer following the host.
+        /// Every reconnect arm must refresh _refreshAt so the old packet is ignored and the probe
+        /// still runs.</summary>
+        static void CheckRoomReconnectRefreshStamp(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type packetType = asm.GetType("Hd2Qd.HD2Music.RoomPacket", true);
+            Type cueType = asm.GetType("Hd2Qd.HD2Music.RoomCue", true);
+            Type feedType = asm.GetType("Hd2Qd.HD2Music.RoomFeed", true);
+            Type transportType = asm.GetType("Hd2Qd.HD2Music.RoomTransport", true);
+            MethodInfo accept = sessionType?.GetMethod("Accept", priv);
+            MethodInfo handle = sessionType?.GetMethod("Handle", priv);
+            MethodInfo recover = sessionType?.GetMethod("RecoverLocked", priv);
+            MethodInfo step = sessionType?.GetMethod("Step", priv);
+            MethodInfo now = packetType?.GetMethod("Now", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo rootField = engineType?.GetField("Root");
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo checksField = sessionType?.GetField("_checks", priv);
+            FieldInfo feedField = sessionType?.GetField("_feed", priv);
+            FieldInfo reconnectingField = sessionType?.GetField("_reconnecting", priv);
+            FieldInfo resumeField = sessionType?.GetField("_resume", priv);
+            FieldInfo noticeField = sessionType?.GetField("_notice", priv);
+            FieldInfo probeAtField = sessionType?.GetField("_probeAt", priv);
+            FieldInfo refreshAtField = sessionType?.GetField("_refreshAt", priv);
+            FieldInfo hostSenderField = sessionType?.GetField("_hostSender", priv);
+            FieldInfo membersField = sessionType?.GetField("_members", priv);
+            FieldInfo followedField = sessionType?.GetField("_followed", priv);
+            FieldInfo outboxField = sessionType?.GetField("_outbox", priv);
+            FieldInfo lastSendField = sessionType?.GetField("_lastSend", priv);
+            FieldInfo pollAtField = sessionType?.GetField("_pollAt", priv);
+            FieldInfo controlAtField = sessionType?.GetField("_controlAt", priv);
+            FieldInfo streamSource = transportType == null ? null
+                : transportType.GetField("StreamSource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            FieldInfo readyField = feedType?.GetField("_ready", priv);
+            if (engineType == null || sessionType == null || idType == null || packetType == null
+                || cueType == null || feedType == null || transportType == null || accept == null
+                || handle == null || recover == null || step == null || now == null
+                || sessionField == null || rootField == null || idField == null || checksField == null
+                || feedField == null || reconnectingField == null || resumeField == null
+                || noticeField == null || probeAtField == null || refreshAtField == null
+                || hostSenderField == null || membersField == null || followedField == null
+                || outboxField == null || lastSendField == null || pollAtField == null
+                || controlAtField == null || streamSource == null || readyField == null)
+            {
+                Fail("room reconnect refresh stamp: the Step/Accept/state reflection seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-refreshstamp-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            rootField.SetValue(engine, temp);
+            object session = sessionField.GetValue(engine);
+            object hostId = null;
+            object guestId = null;
+            object feed = null;
+            object previousSource = streamSource.GetValue(null);
+            try
+            {
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                string invitation = (string)idType.GetField("Invitation").GetValue(hostId);
+                guestId = Activator.CreateInstance(idType, new object[] { false, invitation, null, null });
+                string hostSender = (string)idType.GetField("Sender").GetValue(hostId);
+                idField.SetValue(session, guestId);
+                checksField.SetValue(session, Activator.CreateInstance(packetType, new object[] { null }));
+                hostSenderField.SetValue(session, hostSender);
+                ((System.Collections.IDictionary)membersField.GetValue(session)).Clear();
+                // The guest followed a host cue, so the second reconnect arms _resume=true like a
+                // live room and the stale packet must not drop it.
+                object followed = Activator.CreateInstance(cueType);
+                cueType.GetField("Song").SetValue(followed, "123456789");
+                cueType.GetField("Sender").SetValue(followed, hostSender);
+                cueType.GetField("Epoch").SetValue(followed, 1L);
+                followedField.SetValue(session, followed);
+                Action clearOutbox = () =>
+                    outboxField.GetValue(session).GetType().GetMethod("Clear", BindingFlags.Instance | BindingFlags.Public)
+                        .Invoke(outboxField.GetValue(session), null);
+                Func<string, bool> outboxHas = kind =>
+                {
+                    foreach (object item in (System.Collections.IEnumerable)outboxField.GetValue(session))
+                    {
+                        var pair = (KeyValuePair<long, string>)item;
+                        if (pair.Value.Contains("\"kind\":\"" + kind + "\""))
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                Func<long, object> stalePacket = time =>
+                {
+                    var body = new Dictionary<string, object>
+                    {
+                        { "kind", "play" }, { "sender", hostSender }, { "role", "host" },
+                        { "name", "host" }, { "nonce", "abcdef0123456789abcdef01" },
+                        { "time_ms", time }, { "song", "111111111" }, { "epoch", 1L },
+                        { "playing", true }, { "position_ms", 0L },
+                        { "title", "Old song" }, { "artist", "Artist" }
+                    };
+                    return Activator.CreateInstance(packetType, new object[] { body });
+                };
+
+                // (a) Second reconnect in the same room, armed by the reconnect command after the
+                // first recovery left _refreshAt = T1 (two minutes ago, older than RequestMs).
+                long oldRefresh = (long)now.Invoke(null, null) - 120000L;
+                reconnectingField.SetValue(session, false);
+                resumeField.SetValue(session, false);
+                refreshAtField.SetValue(session, oldRefresh);
+                probeAtField.SetValue(session, 0L);
+                clearOutbox();
+                handle.Invoke(session, new object[] { "reconnect", "" });
+                bool armed = (bool)reconnectingField.GetValue(session)
+                    && (bool)resumeField.GetValue(session);
+                if (!armed)
+                {
+                    Fail("room reconnect refresh stamp: the reconnect command did not arm _reconnecting/_resume for a following guest");
+                    return;
+                }
+                long wall = (long)now.Invoke(null, null);
+                long mono = 100000L;
+                // A poll of the gap returns the old host play packet from T1; it is older than
+                // RequestMs (cue == null) and must not confirm the reconnect.
+                accept.Invoke(session, new object[] { guestId, stalePacket(oldRefresh), mono, wall });
+                bool reconnecting = (bool)reconnectingField.GetValue(session);
+                bool resume = (bool)resumeField.GetValue(session);
+                string notice = (string)noticeField.GetValue(session);
+                long refreshAt = (long)refreshAtField.GetValue(session);
+                if (!reconnecting || !resume || notice == "房间已重新连接")
+                {
+                    Fail("a second guest reconnect after _refreshAt was already set was cleared by a stale host packet older than RequestMs: reconnecting="
+                        + reconnecting + " resume=" + resume + " notice=" + notice + " refreshAt=" + refreshAt
+                        + " oldRefresh=" + oldRefresh
+                        + " (expected the stale packet to be ignored until a fresh host packet confirms the reconnect)");
+                    return;
+                }
+                // The probe path must still run, because the guest is still reconnecting.
+                clearOutbox();
+                recover.Invoke(session, new object[] { guestId, mono });
+                bool probed = outboxHas("sync_get");
+                long probeAt = (long)probeAtField.GetValue(session);
+                if (!probed || probeAt == 0L || !(bool)reconnectingField.GetValue(session))
+                {
+                    Fail("a second guest reconnect skipped the sync_get probe after a stale host packet: sync_get="
+                        + probed + " probeAt=" + probeAt
+                        + " (expected RecoverLocked to probe the host while still reconnecting)");
+                    return;
+                }
+
+                // (b) Second reconnect armed by the host-presence lapse in Step, with the same
+                // stale _refreshAt = T1 left by the earlier recovery.
+                reconnectingField.SetValue(session, false);
+                resumeField.SetValue(session, false);
+                probeAtField.SetValue(session, 0L);
+                long oldRefresh2 = (long)now.Invoke(null, null) - 120000L;
+                refreshAtField.SetValue(session, oldRefresh2);
+                hostSenderField.SetValue(session, "vanished-host");
+                ((System.Collections.IDictionary)membersField.GetValue(session)).Clear();
+                // Keep Step() from polling, sending or publishing: only the lapse arm and the
+                // live-feed recovery run here.
+                lastSendField.SetValue(session, long.MaxValue / 2);
+                pollAtField.SetValue(session, long.MaxValue / 2);
+                controlAtField.SetValue(session, long.MaxValue / 2);
+                _roomFeedGateRelease.Reset();
+                Delegate blocker = Delegate.CreateDelegate(typeof(Action<string, string, Action<string>>),
+                    typeof(Program).GetMethod("RoomFeedGateSource", BindingFlags.Static | BindingFlags.NonPublic));
+                streamSource.SetValue(null, blocker);
+                feed = Activator.CreateInstance(feedType, new object[] { "https://ntfy.sh/verify-refresh-stamp", null });
+                readyField.SetValue(feed, true);
+                feedField.SetValue(session, feed);
+                clearOutbox();
+                long wall2 = (long)now.Invoke(null, null);
+                step.Invoke(session, null);
+                bool lapseArmed = (bool)reconnectingField.GetValue(session);
+                long lapseRefresh = (long)refreshAtField.GetValue(session);
+                accept.Invoke(session, new object[] { guestId, stalePacket(oldRefresh2), mono, wall2 });
+                reconnecting = (bool)reconnectingField.GetValue(session);
+                resume = (bool)resumeField.GetValue(session);
+                notice = (string)noticeField.GetValue(session);
+                if (!lapseArmed || !reconnecting || !resume || notice == "房间已重新连接")
+                {
+                    Fail("a host-presence lapse after an earlier recovery kept the old _refreshAt and was cleared by a stale host packet: armed="
+                        + lapseArmed + " reconnecting=" + reconnecting + " resume=" + resume
+                        + " notice=" + notice + " refreshAt=" + lapseRefresh + " oldRefresh=" + oldRefresh2
+                        + " (expected the lapse arm to refresh _refreshAt like upstream reconnect_room)");
+                    return;
+                }
+                Pass("a second guest reconnect refreshes _refreshAt so stale host history cannot confirm it and the probe still runs");
+            }
+            finally
+            {
+                try { feedField.SetValue(session, null); } catch { }
+                if (feed is IDisposable disposable)
+                {
+                    try { disposable.Dispose(); } catch { }
+                }
+                _roomFeedGateRelease.Set();
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                if (guestId != null) { try { idType.GetMethod("Dispose").Invoke(guestId, null); } catch { } }
+                streamSource.SetValue(null, previousSource);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+        }
+
+        static string _lobbyListingCapture;
+
+        static void LobbySendStub(string payload)
+        {
+            _lobbyListingCapture = payload;
+        }
+
+        /// <summary>When a listed host republishes its lobby row, StepLobby asked the host for
+        /// Queue(1, 1), which is absolute queue row 1. A host playing row 15 published track 1's
+        /// title as the room's "now playing" track; it must ask for Queue(0, 1), the current row's
+        /// window (upstream publishes queue[index]'s title).</summary>
+        static void CheckRoomLobbyCurrentTrack(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type listingType = asm.GetType("Hd2Qd.HD2Music.RoomListing", true);
+            MethodInfo stepLobby = sessionType?.GetMethod("StepLobby", priv);
+            MethodInfo accept = listingType?.GetMethod("Accept", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo rootField = engineType?.GetField("Root");
+            FieldInfo queueTracksField = engineType?.GetField("_queueTracks", priv);
+            FieldInfo indexField = engineType?.GetField("_index", priv);
+            FieldInfo stateField = engineType?.GetField("_state", priv);
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo listedField = sessionType?.GetField("_listed", priv);
+            FieldInfo publishAtField = sessionType?.GetField("_lobbyPublishAt", priv);
+            FieldInfo requestedField = sessionType?.GetField("_lobbyRequested", priv);
+            FieldInfo jobField = sessionType?.GetField("_lobbyJob", priv);
+            FieldInfo writeField = sessionType?.GetField("_lobbyWrite", priv);
+            FieldInfo sendHookField = sessionType?.GetField("_lobbySendHook", BindingFlags.Static | BindingFlags.NonPublic);
+            if (engineType == null || sessionType == null || idType == null || trackType == null
+                || listingType == null || stepLobby == null || accept == null || sessionField == null
+                || rootField == null || queueTracksField == null || indexField == null || stateField == null
+                || idField == null || listedField == null || publishAtField == null || requestedField == null
+                || jobField == null || writeField == null || sendHookField == null)
+            {
+                Fail("room lobby current track: the StepLobby/listing/seam reflection members are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-lobby-track-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object hostId = null;
+            try
+            {
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                object session = sessionField.GetValue(engine);
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                idField.SetValue(session, hostId);
+                var tracks = (System.Collections.IList)queueTracksField.GetValue(engine);
+                tracks.Clear();
+                for (int i = 1; i <= 60; i++)
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, (200000 + i).ToString(CultureInfo.InvariantCulture));
+                    trackType.GetField("Title").SetValue(track, "Q" + i);
+                    trackType.GetField("Artist").SetValue(track, "A");
+                    tracks.Add(track);
+                }
+                // Host is playing queue row 15 (index 14).
+                indexField.SetValue(engine, 14);
+                stateField.SetValue(engine, "playing");
+                listedField.SetValue(session, true);
+                publishAtField.SetValue(session, 0L);
+                requestedField.SetValue(session, false);
+                jobField.SetValue(session, null);
+                writeField.SetValue(session, null);
+                _lobbyListingCapture = null;
+                sendHookField.SetValue(null, Delegate.CreateDelegate(typeof(Action<string>), typeof(Program)
+                    .GetMethod("LobbySendStub", BindingFlags.Static | BindingFlags.NonPublic)));
+                stepLobby.Invoke(session, new object[] { hostId, 100000L });
+                for (int i = 0; i < 80; i++)
+                {
+                    object task = writeField.GetValue(session);
+                    if (task == null || (bool)task.GetType().GetProperty("IsCompleted").GetValue(task))
+                    {
+                        break;
+                    }
+                    Thread.Sleep(25);
+                }
+                string payload = _lobbyListingCapture;
+                if (payload == null)
+                {
+                    Fail("a listed host stepping its lobby publish sent nothing (no listing payload captured)");
+                    return;
+                }
+                object listing = accept.Invoke(null, new object[] { payload, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+                string trackName = listing == null ? "<rejected>"
+                    : (string)listingType.GetField("Track").GetValue(listing);
+                if (trackName != "Q15")
+                {
+                    Fail("a public lobby listing for a host playing queue row 15 (Q15) carried track=\""
+                        + trackName + "\" (expected the current row's title Q15; StepLobby asked for the wrong queue window)");
+                    return;
+                }
+                Pass("a listed host publishes the track playing now (Q15) in its lobby listing, not the first queue row");
+            }
+            finally
+            {
+                try { if (sendHookField != null) sendHookField.SetValue(null, null); } catch { }
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>CurrentBallot returned the engine cue's song whenever Ready, so a host on a
+        /// local-library track (24-hex hash) fed that id into UpdateVote/the signed vote_status
+        /// packet. Guests reject any control with a non-room song id and the host's ballot
+        /// bookkeeping tracked an id that can never be voted on. Upstream's room_vote_track
+        /// returns None unless the id matches the room song pattern.</summary>
+        static void CheckRoomHostLocalTrackBallot(Assembly asm)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.RoomSession", true);
+            Type idType = asm.GetType("Hd2Qd.HD2Music.RoomIdentity", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo publishRoom = sessionType?.GetMethod("PublishRoom", priv);
+            FieldInfo sessionField = engineType?.GetField("_session", priv);
+            FieldInfo idField = sessionType?.GetField("_id", priv);
+            FieldInfo outboxField = sessionType?.GetField("_outbox", priv);
+            FieldInfo queueTracksField = engineType?.GetField("_queueTracks", priv);
+            FieldInfo indexField = engineType?.GetField("_index", priv);
+            FieldInfo stateField = engineType?.GetField("_state", priv);
+            FieldInfo seekingField = engineType?.GetField("_seeking", priv);
+            FieldInfo playerField = engineType?.GetField("Player");
+            FieldInfo rootField = engineType?.GetField("Root");
+            if (engineType == null || sessionType == null || idType == null || trackType == null
+                || playerType == null || publishRoom == null || sessionField == null || idField == null
+                || outboxField == null || queueTracksField == null || indexField == null
+                || stateField == null || seekingField == null || playerField == null || rootField == null)
+            {
+                Fail("room host local ballot: the publish/outbox reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-localballot-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object hostId = null;
+            try
+            {
+                object engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                object session = sessionField.GetValue(engine);
+                hostId = Activator.CreateInstance(idType, new object[] { true, null, null, null });
+                idField.SetValue(session, hostId);
+                var tracks = (System.Collections.IList)queueTracksField.GetValue(engine);
+                object track = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(track, "0123456789abcdef01234567");
+                trackType.GetField("Title").SetValue(track, "Local song");
+                trackType.GetField("Artist").SetValue(track, "Local artist");
+                tracks.Clear();
+                tracks.Add(track);
+                stateField.SetValue(engine, "playing");
+                indexField.SetValue(engine, 0);
+                seekingField.SetValue(engine, false);
+                object player = Activator.CreateInstance(playerType, new object[]
+                {
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"),
+                    Path.Combine(root, "ncm_game_alive.txt")
+                });
+                playerType.GetField("Active").SetValue(player, true);
+                playerType.GetField("AwaitingPlay").SetValue(player, false);
+                playerField.SetValue(engine, player);
+                Func<string> voteStatus = () =>
+                {
+                    foreach (object item in (System.Collections.IEnumerable)outboxField.GetValue(session))
+                    {
+                        var pair = (KeyValuePair<long, string>)item;
+                        if (pair.Value.Contains("\"kind\":\"vote_status\""))
+                        {
+                            return pair.Value;
+                        }
+                    }
+                    return null;
+                };
+                Action clearOutbox = () =>
+                    outboxField.GetValue(session).GetType().GetMethod("Clear", BindingFlags.Instance | BindingFlags.Public)
+                        .Invoke(outboxField.GetValue(session), null);
+                long mono = 100000L;
+                long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                string status = voteStatus();
+                if (status != null)
+                {
+                    Fail("host on a local-library track enqueued a vote_status packet with its 24-hex id: "
+                        + status.Substring(0, Math.Min(status.Length, 220))
+                        + " (guests reject any control whose song is not a room song id)");
+                    return;
+                }
+                // A protocol-valid room song id must still produce the ballot status.
+                clearOutbox();
+                trackType.GetField("Id").SetValue(track, "123456789");
+                mono += 5000L;
+                publishRoom.Invoke(session, new object[] { mono, wall });
+                status = voteStatus();
+                if (status == null || !status.Contains("\"song\":\"123456789\""))
+                {
+                    Fail("a protocol-valid room song id did not produce a vote_status ballot: " + (status ?? "none"));
+                    return;
+                }
+                Pass("host on a local-library track keeps the 24-hex id out of the vote ballot; a valid room song id still publishes vote_status");
+            }
+            finally
+            {
+                if (hostId != null) { try { idType.GetMethod("Dispose").Invoke(hostId, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         /// <summary>Gapless advance passes SpectrumBands the first part of a ~7k-byte crossfade,
         /// but the band count used 4 bytes per band while every read needs 8. A short chunk threw
         /// IndexOutOfRangeException -> "读取音频失败" and no crossfade.</summary>
@@ -18531,6 +21573,113 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("radio sort runtime: order, no-refetch, and program throttling correct");
         }
 
+        /// <summary>Round 2 R2-2: switching to another channel whose page has the same episode
+        /// count, sort and load state still replaces the rendered rows. The UI tick reads a live
+        /// snapshot, so when the new channel's first page lands between two ticks the old
+        /// signature (sort:desc:count:state) is identical; the fetch serial published as
+        /// UiState.PodcastSerial is the channel identity that must force the rebuild, or row
+        /// clicks play the previous channel's episode list.</summary>
+        static void CheckPodcastChannelSwitchRefresh(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            var mode = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            string savedMode = (string)mode.GetValue(null);
+            FieldInfo serialState = stateType.GetField("PodcastSerial");
+            MethodInfo refresh = player.GetMethod("RefreshRadio", nf);
+            FieldInfo episodesField = player.GetField("_episodes", nf);
+            MethodInfo stop = player.GetMethod("Stop", nf);
+            if (refresh == null || episodesField == null)
+            {
+                Fail("podcast switch: PlayerView.RefreshRadio/_episodes is missing");
+                return;
+            }
+            var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+            if (stop != null) stop.Invoke(view, null);
+            var episodes = (ListBox)episodesField.GetValue(view);
+            Func<int, string> titleAt = index =>
+            {
+                if (index < 0 || index >= episodes.Items.Count) return "";
+                if (!(episodes.Items[index] is ListBoxItem row) || !(row.Content is Grid grid)
+                    || grid.Children.Count == 0 || !(grid.Children[0] is TextBlock title))
+                {
+                    return "";
+                }
+                return title.Text;
+            };
+            Func<string, int, object> stateFor = (label, serial) =>
+            {
+                object state = Activator.CreateInstance(stateType);
+                stateType.GetField("PodcastSortKey").SetValue(state, "time");
+                stateType.GetField("PodcastSortDesc").SetValue(state, false);
+                stateType.GetField("PodcastState").SetValue(state, "ready");
+                if (serialState != null) serialState.SetValue(state, serial);
+                var tracks = (System.Collections.IList)stateType.GetField("PodcastTracks").GetValue(state);
+                for (int i = 0; i < 20; i++)
+                {
+                    object track = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(track, label + "_" + i);
+                    trackType.GetField("Title").SetValue(track, label + " Episode " + (i + 1));
+                    trackType.GetField("Duration").SetValue(track, 120.0);
+                    tracks.Add(track);
+                }
+                return state;
+            };
+            try
+            {
+                mode.SetValue(null, "zh-CN");
+                refresh.Invoke(view, new object[] { stateFor("Channel A", 1) });
+                if (episodes.Items.Count != 20 || titleAt(0) != "Channel A Episode 1")
+                {
+                    Fail("podcast switch: channel A rendered " + episodes.Items.Count + " rows, first=\"" + titleAt(0) + "\"");
+                    return;
+                }
+                // Channel B has the same sort, count and "ready" state; the old list must not survive.
+                refresh.Invoke(view, new object[] { stateFor("Channel B", 2) });
+                if (episodes.Items.Count != 20 || titleAt(0) != "Channel B Episode 1")
+                {
+                    Fail("podcast switch: channel B with the same episode count kept the old list: first=\""
+                        + titleAt(0) + "\", expected \"Channel B Episode 1\"");
+                    return;
+                }
+                if (serialState == null)
+                {
+                    Fail("podcast switch: UiState.PodcastSerial is missing; the UI signature cannot tell channels apart");
+                    return;
+                }
+                // The engine publishes the fetch serial on the snapshot so the view follows it.
+                object probe = engineOf(asm);
+                try
+                {
+                    FieldInfo serialEngine = engineType.GetField("_podcastSerial", nf);
+                    MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+                    if (serialEngine == null || snapshot == null)
+                    {
+                        Fail("podcast switch: Engine._podcastSerial/Snapshot is missing");
+                        return;
+                    }
+                    serialEngine.SetValue(probe, 43);
+                    object published = snapshot.Invoke(probe, null);
+                    int publishedSerial = (int)serialState.GetValue(published);
+                    if (publishedSerial != 43)
+                    {
+                        Fail("podcast switch: Engine.Snapshot published PodcastSerial=" + publishedSerial + ", expected 43");
+                        return;
+                    }
+                }
+                finally
+                {
+                    if (probe is IDisposable disposableProbe) disposableProbe.Dispose();
+                }
+                Pass("podcast channel switch: same-count channel B rebuilds the episode rows from its published serial");
+            }
+            finally { mode.SetValue(null, savedMode); }
+        }
+
         /// <summary>Slice a method body by brace matching instead of stopping at the next
         /// "public void", so a local function or a reordered method cannot truncate the guard.
         /// Returns null when the signature or a balanced closing brace is absent.</summary>
@@ -18914,7 +22063,7 @@ namespace Hd2Qd.HD2Music.Verify
             var byTag = new Dictionary<string, Dictionary<string, string>>();
             foreach (string tag in new[] { "zh-CN", "en" })
             {
-                using (Stream stream = asm.GetManifestResourceStream("Lang." + tag + ".json"))
+                using (Stream stream = ReadResource(asm, "Lang." + tag + ".json"))
                 {
                     if (stream == null)
                     {
@@ -18971,7 +22120,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string tag in new[] { "zh-CN", "en" })
             {
                 string name = "Lang." + tag + ".json";
-                using (Stream stream = asm.GetManifestResourceStream(name))
+                using (Stream stream = ReadResource(asm, name))
                 {
                     if (stream == null)
                     {
@@ -19004,7 +22153,7 @@ namespace Hd2Qd.HD2Music.Verify
         }
 
         /// <summary>AGENTS.md §1: a key present in only one language ships Chinese text in English
-        /// mode (or the key itself when Words.Get misses). The embedded dictionaries are plain
+        /// mode (or the key itself when Words.Get misses). The embedded dictionaries are gzip-compressed
         /// manifest resources, so their key sets and values can be compared in CI without any WPF
         /// window or dispatcher timing.</summary>
         static void CheckEmbeddedLangKeyParity(Assembly asm)
@@ -19013,7 +22162,7 @@ namespace Hd2Qd.HD2Music.Verify
             foreach (string tag in new[] { "zh-CN", "en" })
             {
                 string name = "Lang." + tag + ".json";
-                using (Stream stream = asm.GetManifestResourceStream(name))
+                using (Stream stream = ReadResource(asm, name))
                 {
                     if (stream == null)
                     {

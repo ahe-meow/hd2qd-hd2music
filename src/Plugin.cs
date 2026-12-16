@@ -132,10 +132,28 @@ namespace Hd2Qd.HD2Music
                     output.WriteLine(I18n.Text("open the player from the manager's Plugins page; a command line has no window"));
                     return 1;
                 case "toggle":
-                case "play":
-                case "pause":
                     engine.Toggle();
                     return 0;
+                case "play":
+                {
+                    // Already playing (or starting/buffering) means toggle would pause it.
+                    // finished has nothing running, so play restarts it like idle or paused.
+                    string state = engine.Snapshot().State;
+                    if (state != "playing" && state != "loading" && state != "buffering")
+                    {
+                        engine.Toggle();
+                    }
+                    return 0;
+                }
+                case "pause":
+                {
+                    string state = engine.Snapshot().State;
+                    if (state == "playing" || state == "loading" || state == "buffering")
+                    {
+                        engine.Toggle();
+                    }
+                    return 0;
+                }
                 case "next":
                     engine.Next();
                     return 0;

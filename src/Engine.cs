@@ -5550,6 +5550,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				RadioKeyword = _radioKeyword,
 				PodcastFilter = _podcastFilter,
 				PodcastFilterSerial = _podcastFilterSerial,
+				PodcastSerial = _podcastSerial,
 				RecommendMore = _recommendMore,
 				AccountLoading = _accountLoading,
 				RadioState = _radioState,

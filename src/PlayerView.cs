@@ -167,8 +167,6 @@ namespace Hd2Qd.HD2Music
         TextBox _maniaSearch;
         ListBox _maniaList;
         StackPanel _maniaOnlinePanel;
-        Button _maniaModeButton;
-        bool _maniaAuto;
 
         ListBox _detailTracks;
         TextBlock _detailEmpty;
@@ -1932,12 +1930,6 @@ namespace Hd2Qd.HD2Music
             };
             maniaActions.Children.Add(MiniAction("扫描", "扫描本地谱面", delegate { LocalCmd("mania scan"); }));
             maniaActions.Children.Add(MiniAction("打开目录", "打开谱面目录", delegate { LocalCmd("mania folder"); }));
-            _maniaModeButton = MiniAction("演奏模式", "手动 / 自动演奏", delegate
-            {
-                _maniaAuto = !_maniaAuto;
-                RefreshManiaMode();
-            });
-            maniaActions.Children.Add(_maniaModeButton);
             Grid.SetRow(maniaActions, 2);
             local.Children.Add(maniaActions);
             _maniaList = new ListBox
@@ -2009,7 +2001,6 @@ namespace Hd2Qd.HD2Music
             onlineCard.Child = online;
             Grid.SetColumn(onlineCard, 2);
             page.Children.Add(onlineCard);
-            RefreshManiaMode();
             return page;
         }
 
@@ -2196,25 +2187,6 @@ namespace Hd2Qd.HD2Music
             TextBlock status = Mono(I18n.Text(state.AudioTest), 11.0, Theme.Muted);
             status.VerticalAlignment = VerticalAlignment.Center;
             _audioPanel.Children.Add(SettingRow(I18n.Text("状态"), status));
-        }
-
-        void RefreshManiaMode()
-        {
-            if (_maniaModeButton == null)
-            {
-                return;
-            }
-            // One raw bilingual key per state: composing two translated fragments makes a
-            // string Words.Get can never hit, so a language switch leaves the label behind.
-            string shown = I18n.Text(_maniaAuto ? "演奏模式 · 自动" : "演奏模式 · 手动");
-            _maniaModeButton.Content = shown;
-            // Ghost renders a string through a cached ContentPresenter/TextBlock that I18n.Walk
-            // has already rewritten; paint the visual too or the old state stays on screen.
-            TextBlock visual = FindText(_maniaModeButton);
-            if (visual != null && !string.Equals(visual.Text, shown, StringComparison.Ordinal))
-            {
-                visual.Text = shown;
-            }
         }
 
         void RefreshMania(UiState state)
@@ -3926,9 +3898,6 @@ namespace Hd2Qd.HD2Music
                 {
                     RefreshQualityLabel(state);
                 }
-                // State-dependent raw keys must be rebuilt after the tree walk so a language
-                // switch cannot leave the previous translation on the mode button.
-                RefreshManiaMode();
             }
             catch (Exception e)
             {
@@ -4267,7 +4236,9 @@ namespace Hd2Qd.HD2Music
         void RefreshPeek(UiState state)
         {
             _peekCount.Text = state.Count.ToString();
-            string signature = string.Join(",", state.Upcoming) + "|" + state.Index + "|" + I18n.CurrentLang;
+            string signature = string.Join(",", state.Upcoming) + "|" + state.Index + "|" + state.QueueRevision
+                + "|" + string.Join(",", state.Upcoming.Select(i => (i >= 0 && i < state.Queue.Count) ? state.Queue[i].Id : ""))
+                + "|" + I18n.CurrentLang;
             if (_peek.Tag as string == signature)
             {
                 return;
@@ -4438,7 +4409,7 @@ namespace Hd2Qd.HD2Music
                         StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
                 }
             }
-            _localCount.Text = state.LocalRows.Count + " / " + state.LocalRows.Count;
+            _localCount.Text = state.LocalRows.Count + " / " + state.LocalTotal;
             _localNotice.Text = string.IsNullOrEmpty(state.LocalNotice)
                 ? state.LocalBusy ? I18n.Text("正在扫描本地音乐…") : ""
                 : state.LocalNotice;
@@ -4872,9 +4843,12 @@ namespace Hd2Qd.HD2Music
             }
 
             // Sorting rewrites the same Track objects in place, so the row order must follow
-            // the published sort key/direction as well as the usual count and load state.
+            // the published sort key/direction as well as the usual count and load state. The
+            // fetch serial covers a channel switch whose page lands between two ticks with the
+            // same sort/count/state as the previous channel: count and state alone would keep
+            // the old channel's rows while row clicks play the new channel's tracks.
             string episodeSignature = state.PodcastSortKey + ":" + state.PodcastSortDesc + ":"
-                + state.PodcastTracks.Count + ":" + state.PodcastState;
+                + state.PodcastSerial + ":" + state.PodcastTracks.Count + ":" + state.PodcastState;
             if (episodeSignature != _radioEpisodeSignature)
             {
                 _radioEpisodeSignature = episodeSignature;

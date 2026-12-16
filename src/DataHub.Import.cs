@@ -79,6 +79,10 @@ sealed partial class DataHub
 	// any of its four values and keeps GetString off the rest of a 64 MB exe.
 	const int ManifestWindow = 4096;
 
+	// ncm_update_version.txt is a short version string (IsVersion allows 16 chars). A ZIP
+	// entry claiming more than this is a hostile or corrupt archive, not a version note.
+	const int MaxVersionEntryBytes = 256;
+
 	const string ProbeScript = @"
 import base64, json, os, sys
 runtime = os.environ['HD2QD_RUNTIME']
@@ -886,13 +890,24 @@ print(json.dumps({'session': m['session'], 'size': m['stream_size'], 'digest': m
 	{
 		ZipArchiveEntry entry = entries.Find(item => Normalize(item.FullName).EndsWith("/" + suffix, StringComparison.OrdinalIgnoreCase)
 			|| string.Equals(Normalize(item.FullName), suffix, StringComparison.OrdinalIgnoreCase));
-		if (entry == null)
+		if (entry == null || entry.Length <= 0 || entry.Length > MaxVersionEntryBytes)
 		{
 			return null;
 		}
-		using (StreamReader reader = new StreamReader(entry.Open(), Encoding.UTF8))
+		try
 		{
-			return reader.ReadToEnd().Trim();
+			using (Stream stream = entry.Open())
+			{
+				byte[] bytes = ReadAll(stream, MaxVersionEntryBytes);
+				using (StreamReader reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8))
+				{
+					return reader.ReadToEnd().Trim();
+				}
+			}
+		}
+		catch
+		{
+			return null;
 		}
 	}
 
