@@ -128,6 +128,8 @@ public sealed class UiState
 
 	public string SmsNotice = "";
 
+	public string PasswordNotice = "";
+
 	public string Key = "";
 
 	public int Index;

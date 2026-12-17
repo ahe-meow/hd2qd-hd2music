@@ -28,9 +28,13 @@ namespace Hd2Qd.HD2Music
         TextBox _smsPhone;
         TextBox _smsCode;
         TextBlock _smsStatus;
+        TextBox _nePassUser;
+        TextBox _nePassPassword;
+        TextBlock _nePassStatus;
         Grid _qrPanel;
         Grid _cookiePanel;
         Grid _smsPanel;
+        Grid _nePassPanel;
         Grid _kgPanel;
         Grid _kgQrHost;
         Image _kgQr;
@@ -138,15 +142,18 @@ namespace Hd2Qd.HD2Music
             tabs.Children.Add(Tab("qr", "扫码"));
             tabs.Children.Add(Tab("cookie", "COOKIE"));
             tabs.Children.Add(Tab("sms", "短信"));
+            tabs.Children.Add(Tab("password", "账号密码"));
             _neteaseContent.Children.Add(tabs);
 
             Grid neteasePanels = new Grid { Margin = new Thickness(0.0, 6.0, 0.0, 0.0) };
             _qrPanel = BuildQrPanel();
             _cookiePanel = BuildCookiePanel();
             _smsPanel = BuildSmsPanel();
+            _nePassPanel = BuildNeteasePasswordPanel();
             neteasePanels.Children.Add(_qrPanel);
             neteasePanels.Children.Add(_cookiePanel);
             neteasePanels.Children.Add(_smsPanel);
+            neteasePanels.Children.Add(_nePassPanel);
             Grid.SetRow(neteasePanels, 1);
             _neteaseContent.Children.Add(neteasePanels);
             content.Children.Add(_neteaseContent);
@@ -587,6 +594,57 @@ namespace Hd2Qd.HD2Music
             return panel;
         }
 
+        Grid BuildNeteasePasswordPanel()
+        {
+            Grid panel = new Grid();
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            panel.Children.Add(new TextBlock
+            {
+                Text = "使用网易云账号密码登录。",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
+            });
+            _nePassUser = new TextBox
+            {
+                Style = Theme.S("Input"),
+                Height = 38.0,
+                Tag = "手机号 / 邮箱"
+            };
+            Grid.SetRow(_nePassUser, 1);
+            panel.Children.Add(_nePassUser);
+            _nePassPassword = new TextBox
+            {
+                Style = Theme.S("Input"),
+                Height = 38.0,
+                Tag = "密码",
+                Margin = new Thickness(0.0, 10.0, 0.0, 0.0)
+            };
+            Grid.SetRow(_nePassPassword, 2);
+            panel.Children.Add(_nePassPassword);
+            Button submit = SmallButton("登录", delegate { _engine.NeteasePasswordLogin(_nePassUser.Text, _nePassPassword.Text); });
+            submit.HorizontalAlignment = HorizontalAlignment.Left;
+            submit.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
+            Grid.SetRow(submit, 3);
+            panel.Children.Add(submit);
+            _nePassStatus = new TextBlock
+            {
+                Text = "",
+                FontSize = 11.0,
+                Foreground = Theme.Yellow,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0.0, 10.0, 0.0, 0.0)
+            };
+            Grid.SetRow(_nePassStatus, 4);
+            panel.Children.Add(_nePassStatus);
+            return panel;
+        }
+
         Grid BuildCookiePanel()
         {
             Grid panel = new Grid();
@@ -798,6 +856,7 @@ namespace Hd2Qd.HD2Music
             _qrPanel.Visibility = page == "qr" ? Visibility.Visible : Visibility.Collapsed;
             _cookiePanel.Visibility = page == "cookie" ? Visibility.Visible : Visibility.Collapsed;
             _smsPanel.Visibility = page == "sms" ? Visibility.Visible : Visibility.Collapsed;
+            _nePassPanel.Visibility = page == "password" ? Visibility.Visible : Visibility.Collapsed;
             foreach (TabRef tab in _tabs)
             {
                 if (tab.Page.StartsWith("kugou-", StringComparison.Ordinal)) continue;
@@ -816,6 +875,10 @@ namespace Hd2Qd.HD2Music
             if (page == "sms")
             {
                 _smsPhone.Focus();
+            }
+            if (page == "password")
+            {
+                _nePassUser.Focus();
             }
         }
 
@@ -838,6 +901,7 @@ namespace Hd2Qd.HD2Music
             _openWebsiteButton.Foreground = verify ? Theme.Yellow : Theme.Muted;
             _cookieStatus.Text = I18n.Text(_engine.CookieNotice);
             _smsStatus.Text = I18n.Text(state.SmsNotice);
+            if (_nePassStatus != null) _nePassStatus.Text = I18n.Text(_engine.PasswordNotice);
             if (state.QrMatrix != _matrix)
             {
                 _matrix = state.QrMatrix;

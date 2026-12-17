@@ -2036,6 +2036,17 @@ namespace Hd2Qd.HD2Music.Verify
             if (!neteaseSource.Contains("\"rv\", 0") || !neteaseSource.Contains("romalrc") || !neteaseSource.Contains("yromalrc")
                 || !viewSource.Contains("line.Romanization"))
             { Fail("lyric romanization wiring missing in NeteaseClient or PlayerView"); return; }
+            Type neteaseT = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            MethodInfo payload = neteaseT.GetMethod("PasswordPayload", BindingFlags.NonPublic | BindingFlags.Static);
+            if (payload == null) { Fail("NeteaseClient.PasswordPayload is missing"); return; }
+            var pp = payload.Invoke(null, new object[] { " user@example.com ", "secret" }) as Dictionary<string, object>;
+            if (pp == null || (string)pp["username"] != "user@example.com" || (string)pp["password"] != "5ebe2294ecd0e0f08eab7690d2a6ee69" || (string)pp["rememberLogin"] != "true")
+            { Fail("NeteaseClient.PasswordPayload must md5 the password and trim the account"); return; }
+            string neteaseText = File.ReadAllText(SourceOf("src", "NeteaseClient.cs"));
+            string loginText = File.ReadAllText(SourceOf("src", "LoginWindow.cs"));
+            if (!neteaseText.Contains("PasswordLogin(") || !neteaseText.Contains("/api/login")
+                || !engine.Contains("NeteasePasswordLogin(") || !loginText.Contains("Tab(\"password\""))
+            { Fail("NetEase password login wiring is missing"); return; }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 

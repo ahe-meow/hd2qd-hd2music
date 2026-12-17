@@ -733,6 +733,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _smsNotice = "";
 
 	private string _cookieNotice = "";
+	private string _passwordNotice = "";
 
 	private Task<string> _mixTask;
 
@@ -811,6 +812,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			lock (_lock)
 			{
 				return _cookieNotice;
+			}
+		}
+	}
+
+	public string PasswordNotice
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _passwordNotice;
 			}
 		}
 	}
@@ -5652,6 +5664,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				RecommendState = _recommendState,
 				SmsStage = _smsStage,
 				SmsNotice = _smsNotice,
+				PasswordNotice = _passwordNotice,
 				Pos = num,
 				Duration = num2,
 				Volume = ((Player != null) ? Player.Volume : 65),
@@ -6391,6 +6404,78 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						return;
 					}
 					_cookieNotice = "Cookie 验证失败，原登录状态已保留（" + ex.Message + "）";
+				}
+			}
+		});
+	}
+
+	public void NeteasePasswordLogin(string account, string password)
+	{
+		string name = (account ?? "").Trim();
+		if (name.Length == 0 || string.IsNullOrEmpty(password))
+		{
+			lock (_lock)
+			{
+				_passwordNotice = "请先输入账号和密码";
+			}
+			return;
+		}
+		Session candidate = new Session(Path.Combine(Root, "ncm_session.json"));
+		candidate.ReplaceCookies(new Dictionary<string, string>());
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_authGeneration;
+			_passwordNotice = "正在登录…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				NeteaseClient client = new NeteaseClient(candidate);
+				client.PasswordLogin(candidate, name, password);
+				AccountInfo accountInfo = client.Account();
+				if (accountInfo == null || string.IsNullOrEmpty(accountInfo.Uid))
+				{
+					throw new ApiException("account required");
+				}
+				List<Playlist> lists = null;
+				try
+				{
+					lists = client.Playlists(accountInfo.Uid);
+				}
+				catch
+				{
+				}
+				lock (_lock)
+				{
+					if (generation != _authGeneration)
+					{
+						return;
+					}
+				}
+				if (!AcceptSession(generation, candidate, accountInfo, lists))
+				{
+					return;
+				}
+				lock (_lock)
+				{
+					if (generation != _authGeneration)
+					{
+						return;
+					}
+					_passwordNotice = "登录成功";
+				}
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (generation != _authGeneration)
+					{
+						return;
+					}
+					_passwordNotice = ex.Message;
 				}
 			}
 		});

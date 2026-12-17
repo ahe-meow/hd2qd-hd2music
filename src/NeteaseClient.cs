@@ -943,6 +943,73 @@ public sealed class NeteaseClient
 		};
 	}
 
+	internal static Dictionary<string, object> PasswordPayload(string account, string password)
+	{
+		return new Dictionary<string, object>
+		{
+			{ "username", (account ?? "").Trim() },
+			{ "password", KugouCrypto.Md5Hex(password ?? "") },
+			{ "rememberLogin", "true" }
+		};
+	}
+
+	public void PasswordLogin(Session candidate, string account, string password)
+	{
+		if (string.IsNullOrEmpty((account ?? "").Trim()) || string.IsNullOrEmpty(password))
+		{
+			throw new SmsLoginError("请先输入账号和密码");
+		}
+		const string failure = "网易云登录失败：请检查账号或密码";
+		try
+		{
+			HttpJson.Send("https://music.163.com/", candidate, null, "GET");
+		}
+		catch
+		{
+		}
+		Dictionary<string, string> form = Weapi.Params(PasswordPayload(account, password), candidate.Csrf);
+		string text;
+		try
+		{
+			text = HttpJson.Send("https://music.163.com" + Weapi.Path("/api/login"), candidate, form, "POST");
+		}
+		catch (ApiException ex)
+		{
+			int? code = ex.Code ?? HttpJson.ExtractCode(ex.Body);
+			if (code.HasValue && (code.Value == -462 || code.Value == -460 || QrVerification.ContainsKey(code.Value)))
+			{
+				throw new SmsLoginError("网易云要求安全验证（" + code.Value + "），请在官网登录");
+			}
+			throw new SmsLoginError(failure + (code.HasValue ? ("（" + code.Value + "）") : ""));
+		}
+		Dictionary<string, object> result;
+		try
+		{
+			result = Util.Obj(Util.Parse(text));
+		}
+		catch (ArgumentException)
+		{
+			throw new SmsLoginError(failure);
+		}
+		if (result == null)
+		{
+			throw new SmsLoginError(failure);
+		}
+		int num = (int)Util.Long(result, "code", 0L);
+		if (num == -462 || num == -460 || QrVerification.ContainsKey(num))
+		{
+			throw new SmsLoginError("网易云要求安全验证（" + num + "），请在官网登录");
+		}
+		if (num != 200)
+		{
+			throw new SmsLoginError(failure + (num != 0 ? ("（" + num + "）") : ""));
+		}
+		if (!candidate.LoggedIn)
+		{
+			throw new SmsLoginError("网易云未返回登录凭证，请尝试官网登录");
+		}
+	}
+
 	public void SendSms(Session candidate, string country, string phone)
 	{
 		SmsRequest(candidate, "/api/sms/captcha/sent", new Dictionary<string, object>
