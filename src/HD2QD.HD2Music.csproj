@@ -40,6 +40,7 @@
     <Compile Include="GameWatch.cs" />
     <Compile Include="HttpJson.cs" />
     <Compile Include="I18n.cs" />
+    <Compile Include="KugouClient.cs" />
     <Compile Include="KugouCrypto.cs" />
     <Compile Include="KugouDevice.cs" />
     <Compile Include="KugouRisk.cs" />

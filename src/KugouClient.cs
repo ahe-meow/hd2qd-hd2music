@@ -1,0 +1,368 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Text;
+
+namespace Hd2Qd.HD2Music;
+
+public sealed class KugouRequest
+{
+	public string Url = "";
+	public string Method = "GET";
+	public string Body;
+	public byte[] BodyBytes;
+	public Dictionary<string, string> Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class KugouResponse
+{
+	public int HttpStatus;
+	public string RawText = "";
+	public byte[] RawBytes = new byte[0];
+	public Dictionary<string, object> Body;
+	public Dictionary<string, string> Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+	public string SsaCode = "";
+	public string Edt = "";
+	public string Sid = "";
+	public bool Ok;
+}
+
+public sealed class KugouApiException : ApiException
+{
+	public KugouResponse Response;
+
+	public KugouApiException(string message, int? code, string body, KugouResponse response)
+		: base(message, code, body)
+	{
+		Response = response;
+	}
+}
+
+/// <summary>Minimal Kugou gateway client ported from KuGouMusicApi v1.6.3 (MIT)
+/// util/request.js + the risk/verify/auth modules. Transport is injectable so Verify runs offline.</summary>
+public sealed class KugouClient
+{
+	const string GatewayHttps = "https://gateway.kugou.com";
+	const string GatewayHttp = "http://gateway.kugou.com";
+	const string DefaultUserAgent = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
+	const int MaxBodyBytes = 16 * 1024 * 1024;
+
+	static KugouClient()
+	{
+		try
+		{
+			ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+		}
+		catch
+		{
+		}
+	}
+
+	public KugouDevice Device { get; private set; }
+
+	public bool Lite { get; private set; }
+
+	public string DevicePath { get; private set; }
+
+	readonly Func<KugouRequest, KugouResponse> _sender;
+
+	public KugouClient(KugouDevice device = null, bool lite = false, string devicePath = null, Func<KugouRequest, KugouResponse> sender = null)
+	{
+		Lite = lite;
+		DevicePath = devicePath ?? Path.Combine(Util.Root, "kg_device.json");
+		Device = device ?? KugouDevice.LoadOrCreate(DevicePath);
+		_sender = sender ?? DefaultSender;
+	}
+
+	string AppId => Lite ? KugouCrypto.AppIdLite : KugouCrypto.AppIdStandard;
+
+	string ClientVer => Lite ? KugouCrypto.ClientVerLite : KugouCrypto.ClientVerStandard;
+
+	internal KugouRequest BuildRequest(string baseUrl, string path, string method, Dictionary<string, object> query, object data, string encryptType, string xRouter, Dictionary<string, string> extraHeaders, bool encryptKey, bool notSign, bool clearDefaultParams, out Dictionary<string, object> signedParams)
+	{
+		var parameters = new Dictionary<string, object>(StringComparer.Ordinal);
+		string clientTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		if (!clearDefaultParams)
+		{
+			parameters["dfid"] = string.IsNullOrEmpty(slot.Dfid) ? "-" : slot.Dfid;
+			parameters["mid"] = Device.Mid;
+			// upstream request.js:96 sends the literal "-" as uuid; Uuid only derives Mid.
+			parameters["uuid"] = "-";
+			parameters["appid"] = AppId;
+			parameters["clientver"] = ClientVer;
+			parameters["clienttime"] = clientTime;
+			if (!string.IsNullOrEmpty(slot.UserId))
+			{
+				parameters["userid"] = slot.UserId;
+			}
+			if (!string.IsNullOrEmpty(slot.Token))
+			{
+				parameters["token"] = slot.Token;
+			}
+		}
+		if (query != null)
+		{
+			foreach (KeyValuePair<string, object> item in query)
+			{
+				parameters[item.Key] = item.Value;
+			}
+		}
+		if (encryptKey)
+		{
+			object hash = parameters.ContainsKey("hash") ? parameters["hash"] : "";
+			object mid = parameters.ContainsKey("mid") ? parameters["mid"] : Device.Mid;
+			object userId = parameters.ContainsKey("userid") ? parameters["userid"] : "0";
+			object appId = parameters.ContainsKey("appid") ? parameters["appid"] : AppId;
+			parameters["key"] = KugouCrypto.SignKey(KugouCrypto.Format(hash), KugouCrypto.Format(mid), userId, appId, Lite);
+		}
+		bool isGet = string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase);
+		string body = null;
+		if (!isGet && data != null)
+		{
+			body = data is string text ? text : Util.Serialize(data);
+		}
+		if (!notSign && !parameters.ContainsKey("signature"))
+		{
+			string type = (encryptType ?? "android").ToLowerInvariant();
+			string signature;
+			if (type == "web")
+			{
+				signature = KugouCrypto.SignatureWeb(parameters, body ?? "");
+			}
+			else if (type == "register")
+			{
+				signature = KugouCrypto.SignatureRegister(parameters);
+			}
+			else
+			{
+				signature = KugouCrypto.SignatureAndroid(parameters, body ?? "", Lite);
+			}
+			parameters["signature"] = signature;
+		}
+		var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+		{
+			{ "dfid", KugouCrypto.Format(parameters.ContainsKey("dfid") ? parameters["dfid"] : "-") },
+			{ "clienttime", clientTime },
+			{ "mid", Device.Mid },
+			{ "kg-rc", "1" },
+			{ "kg-thash", "5d816a0" },
+			{ "kg-rec", "1" },
+			{ "kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F" },
+			{ "User-Agent", DefaultUserAgent }
+		};
+		if (!string.IsNullOrEmpty(xRouter))
+		{
+			headers["x-router"] = xRouter;
+		}
+		if (extraHeaders != null)
+		{
+			foreach (KeyValuePair<string, string> item in extraHeaders)
+			{
+				headers[item.Key] = item.Value;
+			}
+		}
+		var queryValues = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (KeyValuePair<string, object> item in parameters)
+		{
+			queryValues[item.Key] = HttpJson.FormValue(item.Value);
+		}
+		string url = (string.IsNullOrEmpty(baseUrl) ? GatewayHttps : baseUrl).TrimEnd('/') + path + HttpJson.Query(queryValues);
+		signedParams = parameters;
+		return new KugouRequest
+		{
+			Url = url,
+			Method = string.IsNullOrEmpty(method) ? "GET" : method.ToUpperInvariant(),
+			Body = body,
+			Headers = headers
+		};
+	}
+
+	public KugouResponse Send(KugouRequest request, string pathForError = "")
+	{
+		KugouResponse response = _sender(request);
+		if (response == null)
+		{
+			throw new ApiException("kugou " + pathForError + " returned no response");
+		}
+		if (response.Headers == null)
+		{
+			response.Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		}
+		if (response.Body == null && !string.IsNullOrEmpty(response.RawText))
+		{
+			string trimmed = response.RawText.Trim();
+			if (trimmed.StartsWith("{", StringComparison.Ordinal) || trimmed.StartsWith("[", StringComparison.Ordinal))
+			{
+				try
+				{
+					response.Body = Util.Obj(Util.Parse(trimmed));
+				}
+				catch
+				{
+					response.Body = null;
+				}
+			}
+		}
+		string ssaCode = "";
+		foreach (KeyValuePair<string, string> item in response.Headers)
+		{
+			if (string.Equals(item.Key, "ssa-code", StringComparison.OrdinalIgnoreCase))
+			{
+				ssaCode = item.Value ?? "";
+				break;
+			}
+		}
+		if (string.IsNullOrEmpty(ssaCode))
+		{
+			ssaCode = response.SsaCode ?? "";
+		}
+		if (!string.IsNullOrEmpty(ssaCode))
+		{
+			response.SsaCode = ssaCode;
+			if (string.IsNullOrEmpty(response.Edt) || string.IsNullOrEmpty(response.Sid))
+			{
+				KugouCredentialSlot slot = Device.Slot(Lite);
+				KugouSimulation simulation = KugouRisk.GenerateSimulate(Device.Mid, slot.UserId, slot.Dfid, Device.Webgl);
+				response.Edt = simulation.Edt;
+				response.Sid = simulation.Sid;
+			}
+			if (response.Body != null)
+			{
+				response.Body["edt"] = response.Edt;
+				response.Body["sid"] = response.Sid;
+				response.Body["ssaCode"] = response.SsaCode;
+			}
+		}
+		bool ok = response.HttpStatus >= 200 && response.HttpStatus < 300 && response.Body != null;
+		if (ok)
+		{
+			long status = Util.Long(response.Body, "status", 1L);
+			long errorCode = Util.Long(response.Body, "error_code", 0L);
+			if (status == 0 || errorCode != 0)
+			{
+				ok = false;
+			}
+		}
+		response.Ok = ok;
+		if (!ok)
+		{
+			int? code = null;
+			if (response.Body != null)
+			{
+				long errorCode = Util.Long(response.Body, "error_code", 0L);
+				if (errorCode != 0)
+				{
+					code = (int)errorCode;
+				}
+				else if (response.Body.ContainsKey("status"))
+				{
+					code = (int)Util.Long(response.Body, "status", 0L);
+				}
+			}
+			throw new KugouApiException("kugou " + pathForError + " failed" + (code.HasValue ? " (" + code.Value + ")" : ""), code, response.RawText, response);
+		}
+		return response;
+	}
+
+	static byte[] ReadCapped(Stream stream)
+	{
+		using (var memory = new MemoryStream())
+		{
+			byte[] buffer = new byte[16384];
+			int read;
+			while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+			{
+				if (memory.Length + read > MaxBodyBytes)
+				{
+					throw new ApiException("kugou response body over 16 MB");
+				}
+				memory.Write(buffer, 0, read);
+			}
+			return memory.ToArray();
+		}
+	}
+
+	static KugouResponse ReadResponse(HttpWebResponse response)
+	{
+		var result = new KugouResponse { HttpStatus = (int)response.StatusCode };
+		foreach (string key in response.Headers.AllKeys)
+		{
+			if (!string.IsNullOrEmpty(key))
+			{
+				result.Headers[key] = response.Headers[key];
+			}
+		}
+		using (Stream stream = response.GetResponseStream())
+		{
+			byte[] bytes = ReadCapped(stream);
+			result.RawBytes = bytes;
+			result.RawText = Encoding.UTF8.GetString(bytes);
+		}
+		return result;
+	}
+
+	internal static KugouResponse DefaultSender(KugouRequest request)
+	{
+		Uri uri = new Uri(request.Url);
+		HttpWebRequest http = (HttpWebRequest)WebRequest.Create(uri);
+		if (HttpProxyHelper.TryGet(uri, out WebProxy proxy))
+		{
+			http.Proxy = proxy;
+		}
+		http.Method = string.IsNullOrEmpty(request.Method) ? "GET" : request.Method;
+		http.Timeout = 8000;
+		http.ReadWriteTimeout = 8000;
+		http.AllowAutoRedirect = true;
+		http.Accept = "application/json, text/plain, */*";
+		http.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+		string contentType = "application/json;charset=utf-8";
+		foreach (KeyValuePair<string, string> item in request.Headers)
+		{
+			string key = item.Key.ToLowerInvariant();
+			if (key == "user-agent")
+			{
+				http.UserAgent = item.Value;
+			}
+			else if (key == "accept")
+			{
+				http.Accept = item.Value;
+			}
+			else if (key == "content-type")
+			{
+				contentType = item.Value;
+			}
+			else
+			{
+				http.Headers[item.Key] = item.Value;
+			}
+		}
+		byte[] payload = request.BodyBytes ?? (request.Body == null ? null : Encoding.UTF8.GetBytes(request.Body));
+		if (payload != null)
+		{
+			http.ContentType = contentType;
+			http.ContentLength = payload.Length;
+			using (Stream stream = http.GetRequestStream())
+			{
+				stream.Write(payload, 0, payload.Length);
+			}
+		}
+		try
+		{
+			using (HttpWebResponse response = (HttpWebResponse)http.GetResponse())
+			{
+				return ReadResponse(response);
+			}
+		}
+		catch (WebException ex)
+		{
+			if (ex.Response is HttpWebResponse response)
+			{
+				return ReadResponse(response);
+			}
+			throw new ApiException("network error for " + request.Url + ": " + ex.Message);
+		}
+	}
+}

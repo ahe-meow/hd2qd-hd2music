@@ -183,6 +183,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("kugou device check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckKugouClient(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou client check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckHttpJsonExtractCode(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
@@ -975,6 +981,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("kugou crypto", () => CheckKugouCrypto(asm));
             gate("kugou risk", () => CheckKugouRisk(asm));
             gate("kugou device", () => CheckKugouDevice(asm));
+            gate("kugou client", () => CheckKugouClient(asm));
             gate("datahub", () => CheckDataHub(asm));
             gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
             gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
@@ -1458,6 +1465,98 @@ namespace Hd2Qd.HD2Music.Verify
                 object slotLite = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(d2, new object[] { true });
                 if (ReferenceEquals(slotStd, slotLite)) { Fail("KugouDevice platform slots must be distinct"); return; }
                 Pass("kugou device identity persists and derives mid from uuid");
+            }
+            finally { try { File.Delete(tmp); } catch { } }
+        }
+
+        static Delegate MakeKugouSender(Assembly asm, Func<object, object> handler)
+        {
+            Type reqT = asm.GetType("Hd2Qd.HD2Music.KugouRequest");
+            Type respT = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+            var delType = typeof(Func<,>).MakeGenericType(reqT, respT);
+            var param = System.Linq.Expressions.Expression.Parameter(reqT, "r");
+            var call = System.Linq.Expressions.Expression.Call(
+                System.Linq.Expressions.Expression.Constant(handler),
+                typeof(Func<object, object>).GetMethod("Invoke"),
+                System.Linq.Expressions.Expression.Convert(param, typeof(object)));
+            return System.Linq.Expressions.Expression.Lambda(delType,
+                System.Linq.Expressions.Expression.Convert(call, respT), param).Compile();
+        }
+
+        static void CheckKugouClient(Assembly asm)
+        {
+            Type ct = asm.GetType("Hd2Qd.HD2Music.KugouClient", false);
+            if (ct == null) { Fail("KugouClient is missing"); return; }
+            string tmp = Path.Combine(Path.GetTempPath(), "hd2music-kg-client-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                var sent = new List<object>();
+                Delegate sender = MakeKugouSender(asm, req =>
+                {
+                    sent.Add(req);
+                    Type rt = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object resp = Activator.CreateInstance(rt);
+                    rt.GetField("HttpStatus").SetValue(resp, 200);
+                    rt.GetField("Ok").SetValue(resp, true);
+                    rt.GetField("RawText").SetValue(resp, "{\"status\":1,\"data\":{\"auth\":\"A1\"}}");
+                    var body = new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "auth", "A1" } } } };
+                    rt.GetField("Body").SetValue(resp, body);
+                    var h = (Dictionary<string, string>)rt.GetField("Headers").GetValue(resp);
+                    if (sent.Count == 1) h["ssa-code"] = "gz_tx_event_x";
+                    return resp;
+                });
+                Type dt = asm.GetType("Hd2Qd.HD2Music.KugouDevice");
+                object dev = dt.GetMethod("LoadOrCreate", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { tmp });
+                var ctor = ct.GetConstructors()[0];
+                object client = ctor.Invoke(new object[] { dev, false, tmp, sender });
+                MethodInfo build = ct.GetMethod("BuildRequest", BindingFlags.NonPublic | BindingFlags.Instance);
+                var query = new Dictionary<string, object> { { "module_id", 51 } };
+                object[] args = new object[] { "https://gateway.kugou.com", "/v1/user_verify", "GET", query, null, "android", "trackercdngz.kugou.com", null, false, false, false, null };
+                object req = build.Invoke(client, args);
+                string url = (string)req.GetType().GetField("Url").GetValue(req);
+                if (!url.StartsWith("https://gateway.kugou.com/v1/user_verify?", StringComparison.Ordinal)) { Fail("kugou url/base wrong: " + url); return; }
+                var hh = (Dictionary<string, string>)req.GetType().GetField("Headers").GetValue(req);
+                string router = hh.ContainsKey("x-router") ? hh["x-router"] : "";
+                if (router != "trackercdngz.kugou.com") { Fail("kugou x-router header missing"); return; }
+                if (!url.Contains("appid=1005") || !url.Contains("clientver=20489") || !url.Contains("uuid=-") || !url.Contains("dfid=-") || !url.Contains("signature=") || url.Contains("userid=") || url.Contains("token=")) { Fail("kugou default params wrong: " + url); return; }
+                var signed = (Dictionary<string, object>)args[11];
+                var unsigned = new Dictionary<string, object>(signed);
+                unsigned.Remove("signature");
+                string expectedSig = (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("SignatureAndroid", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { unsigned, "", false });
+                if (!url.Contains("signature=" + expectedSig)) { Fail("kugou signature does not match signed params"); return; }
+                MethodInfo send = ct.GetMethod("Send", BindingFlags.Public | BindingFlags.Instance);
+                object respObj = send.Invoke(client, new object[] { req, "/v1/user_verify" });
+                string ssa = (string)respObj.GetType().GetField("SsaCode").GetValue(respObj);
+                string edt = (string)respObj.GetType().GetField("Edt").GetValue(respObj);
+                string sid = (string)respObj.GetType().GetField("Sid").GetValue(respObj);
+                if (ssa != "gz_tx_event_x" || string.IsNullOrEmpty(edt) || string.IsNullOrEmpty(sid)) { Fail("kugou SSA attach missing: ssa=" + ssa); return; }
+                var respBody = (Dictionary<string, object>)respObj.GetType().GetField("Body").GetValue(respObj);
+                if (!respBody.ContainsKey("edt") || !respBody.ContainsKey("sid") || !respBody.ContainsKey("ssaCode")) { Fail("kugou SSA attach not in body"); return; }
+                Delegate failSender = MakeKugouSender(asm, rq =>
+                {
+                    Type rt2 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r2 = Activator.CreateInstance(rt2);
+                    rt2.GetField("HttpStatus").SetValue(r2, 200);
+                    rt2.GetField("Ok").SetValue(r2, false);
+                    rt2.GetField("RawText").SetValue(r2, "{\"status\":0,\"error_code\":20028,\"error\":\"need verify\"}");
+                    rt2.GetField("Body").SetValue(r2, new Dictionary<string, object> { { "status", 0 }, { "error_code", 20028 } });
+                    ((Dictionary<string, string>)rt2.GetField("Headers").GetValue(r2))["ssa-code"] = "evt1";
+                    return r2;
+                });
+                object client2 = ctor.Invoke(new object[] { dev, false, tmp, failSender });
+                bool threw = false;
+                try { send.Invoke(client2, new object[] { req, "/v1/user_verify" }); }
+                catch (TargetInvocationException tie)
+                {
+                    threw = tie.InnerException != null && tie.InnerException.GetType().Name == "KugouApiException";
+                    if (threw)
+                    {
+                        object fr = tie.InnerException.GetType().GetField("Response").GetValue(tie.InnerException);
+                        if (fr == null || (string)fr.GetType().GetField("SsaCode").GetValue(fr) != "evt1") { Fail("kugou failure exception lost Response/SsaCode"); return; }
+                    }
+                }
+                if (!threw) { Fail("kugou failure did not throw KugouApiException"); return; }
+                Pass("kugou client builds signed requests, attaches SSA, and throws typed failure with Response");
             }
             finally { try { File.Delete(tmp); } catch { } }
         }
