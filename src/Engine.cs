@@ -6647,27 +6647,47 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// hosts are accepted, mirroring the NetEase host guard in NeteaseClient.Stream.</summary>
 	string KugouStream(Track track)
 	{
+		// Anonymous free-listen path; VIP/restricted songs answer status 3 here.
 		try
 		{
-			Dictionary<string, object> body = Kugou.SongUrl(track.Id, 0, 0, "128", true);
-			List<object> urls = Util.List(body.ContainsKey("url") ? body["url"] : null);
-			string url = urls.Count > 0 ? Convert.ToString(urls[0], CultureInfo.InvariantCulture) ?? "" : "";
-			if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
+			string url = KugouUrlFromBody(Kugou.SongUrl(track.Id, 0, 0, "128", true));
+			if (url != null)
+			{
+				return url;
+			}
+		}
+		catch
+		{
+		}
+		// Logged-in auth chain (user_verify -> song/auth -> song/url/auth): the concept client's
+		// free full 128 kbps stream for songs the plain URL call refuses.
+		try
+		{
+			KugouCredentialSlot slot = Kugou.Device.Slot(Kugou.Lite);
+			if (string.IsNullOrEmpty(slot.Token) || string.IsNullOrEmpty(slot.UserId))
 			{
 				return null;
 			}
-			if (uri.Scheme != "http" && uri.Scheme != "https")
+			string auth = slot.Auth ?? "";
+			if (string.IsNullOrEmpty(auth))
+			{
+				Kugou.UserVerify();
+				auth = slot.Auth ?? "";
+			}
+			if (string.IsNullOrEmpty(auth))
 			{
 				return null;
 			}
-			if (!string.IsNullOrEmpty(uri.UserInfo))
+			string url = KugouStreamAuth(track.Id, auth);
+			if (url == null)
 			{
-				return null;
-			}
-			string host = uri.Host;
-			if (host != "kugou.com" && !host.EndsWith(".kugou.com", StringComparison.OrdinalIgnoreCase))
-			{
-				return null;
+				// The cached auth may be stale: fetch a fresh one once and retry.
+				Kugou.UserVerify();
+				auth = slot.Auth ?? "";
+				if (!string.IsNullOrEmpty(auth))
+				{
+					url = KugouStreamAuth(track.Id, auth);
+				}
 			}
 			return url;
 		}
@@ -6675,6 +6695,51 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return null;
 		}
+	}
+
+	string KugouStreamAuth(string hash, string userAuth)
+	{
+		try
+		{
+			Dictionary<string, object> authBody = Kugou.SongAuth(hash, 0, userAuth);
+			Dictionary<string, object> data = Util.Obj(authBody.ContainsKey("data") ? authBody["data"] : null);
+			string songAuth = data == null ? "" : Util.Str(data, "auth", "");
+			long openTime = data == null ? 0L : Util.Long(data, "open_time", 0L);
+			if (string.IsNullOrEmpty(songAuth) || openTime <= 0L)
+			{
+				return null;
+			}
+			return KugouUrlFromBody(Kugou.SongUrlAuth(hash, 0, songAuth, openTime, "128"));
+		}
+		catch
+		{
+			return null;
+		}
+	}
+
+	/// <summary>First playable URL from a Kugou url response, restricted to *.kugou.com CDN hosts.</summary>
+	static string KugouUrlFromBody(Dictionary<string, object> body)
+	{
+		List<object> urls = Util.List(body != null && body.ContainsKey("url") ? body["url"] : null);
+		string url = urls.Count > 0 ? Convert.ToString(urls[0], CultureInfo.InvariantCulture) ?? "" : "";
+		if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
+		{
+			return null;
+		}
+		if (uri.Scheme != "http" && uri.Scheme != "https")
+		{
+			return null;
+		}
+		if (!string.IsNullOrEmpty(uri.UserInfo))
+		{
+			return null;
+		}
+		string host = uri.Host;
+		if (host != "kugou.com" && !host.EndsWith(".kugou.com", StringComparison.OrdinalIgnoreCase))
+		{
+			return null;
+		}
+		return url;
 	}
 
 	const int KugouSearchPageSize = 25;
