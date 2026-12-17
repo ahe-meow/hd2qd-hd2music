@@ -835,6 +835,70 @@ public sealed class KugouClient
 		return Send(request, "/everyday_song_recommend").Body;
 	}
 
+	/// <summary>module/audio.js: hash -> audio row (audio_name, timelength, every hash variant).</summary>
+	public Dictionary<string, object> AudioInfo(IEnumerable<string> hashes)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		string dateTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+		var rows = new List<object>();
+		if (hashes != null)
+		{
+			foreach (string hash in hashes)
+			{
+				if (!string.IsNullOrEmpty(hash))
+				{
+					rows.Add(new Dictionary<string, object> { { "hash", hash.ToLowerInvariant() }, { "audio_id", 0 } });
+				}
+			}
+		}
+		var data = new Dictionary<string, object>
+		{
+			{ "appid", AppId },
+			{ "clienttime", dateTime },
+			{ "clientver", ClientVer },
+			{ "data", rows },
+			{ "dfid", string.IsNullOrEmpty(slot.Dfid) ? "-" : slot.Dfid },
+			{ "key", KugouCrypto.SignParamsKey(dateTime, AppId, ClientVer, Lite) },
+			{ "mid", Device.Mid }
+		};
+		if (!string.IsNullOrEmpty(slot.Token))
+		{
+			data["token"] = slot.Token;
+		}
+		if (!string.IsNullOrEmpty(slot.UserId))
+		{
+			data["userid"] = slot.UserId;
+		}
+		KugouRequest request = BuildRequest("http://kmr.service.kugou.com", "/v1/audio/audio", "POST", null, data, "android",
+			"kmr.service.kugou.com", new Dictionary<string, string> { { "Content-Type", "application/json" } }, false, false, false, out _);
+		return Send(request, "/v1/audio/audio").Body;
+	}
+
+	/// <summary>module/krm_audio.js: audio_id -> base/album/author detail (name, album, cover).</summary>
+	public Dictionary<string, object> AudioDetail(IEnumerable<string> audioIds)
+	{
+		var rows = new List<object>();
+		if (audioIds != null)
+		{
+			foreach (string id in audioIds)
+			{
+				long parsed;
+				if (!string.IsNullOrEmpty(id) && long.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+				{
+					rows.Add(new Dictionary<string, object> { { "entity_id", parsed } });
+				}
+			}
+		}
+		var data = new Dictionary<string, object>
+		{
+			{ "data", rows },
+			{ "fields", "base,album_info,authors.base" }
+		};
+		KugouRequest request = BuildRequest(GatewayHttps, "/kmr/v2/audio", "POST", null, data, "android",
+			"openapi.kugou.com", new Dictionary<string, string> { { "KG-TID", "238" }, { "Content-Type", "application/json" } }, false, false, false, out _);
+		return Send(request, "/kmr/v2/audio").Body;
+	}
+
 	/// <summary>QR login step 1: the login key; the QR content is
 	/// https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=&lt;key&gt;.</summary>
 	public Dictionary<string, object> QrKey()

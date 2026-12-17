@@ -1849,6 +1849,69 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!lcUrl.StartsWith("https://loginserviceretry.kugou.com/v7/login_by_verifycode") || !lcBody.Contains("\"mobile\":\"13*****0\"") || !lcBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"") || !lcBody.Contains("\"key\":") || !lcBody.Contains("\"pk\":") || lcHeaders["support-calm"] != "1") { Fail("kugou login_by_verifycode request wrong: " + lcUrl + " " + lcBody); return; }
                 object slotLc = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
                 if ((string)slotLc.GetType().GetField("Token").GetValue(slotLc) != "TK2" || (string)slotLc.GetType().GetField("UserId").GetValue(slotLc) != "UID2" || !File.ReadAllText(tmp).Contains("TK2")) { Fail("kugou login_by_verifycode did not decrypt/store token"); return; }
+                var recAudio = new List<object>();
+                Delegate audioSender = MakeKugouSender(asm, rq =>
+                {
+                    recAudio.Add(rq);
+                    Type rt8 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r8 = Activator.CreateInstance(rt8);
+                    rt8.GetField("HttpStatus").SetValue(r8, 200);
+                    rt8.GetField("Ok").SetValue(r8, true);
+                    rt8.GetField("RawText").SetValue(r8, "{\"status\":1,\"data\":[]}");
+                    rt8.GetField("Body").SetValue(r8, new Dictionary<string, object> { { "status", 1 }, { "data", new List<object>() } });
+                    return r8;
+                });
+                object ac = ct.GetConstructors()[0].Invoke(new object[] { dev, false, tmp, audioSender });
+                ct.GetMethod("AudioInfo", BindingFlags.Public | BindingFlags.Instance).Invoke(ac, new object[] { new[] { "B04ED0F01ABBB62B9D22EC4616ED8AFE" } });
+                string aiUrl = (string)recAudio[0].GetType().GetField("Url").GetValue(recAudio[0]);
+                string aiBody = (string)recAudio[0].GetType().GetField("Body").GetValue(recAudio[0]);
+                string aiRouter = ((Dictionary<string, string>)recAudio[0].GetType().GetField("Headers").GetValue(recAudio[0]))["x-router"];
+                if (!aiUrl.StartsWith("http://kmr.service.kugou.com/v1/audio/audio?") || aiRouter != "kmr.service.kugou.com"
+                    || !aiBody.Contains("\"hash\":\"b04ed0f01abbb62b9d22ec4616ed8afe\"") || !aiBody.Contains("\"audio_id\":0")
+                    || !aiBody.Contains("\"key\":") || !aiBody.Contains("\"clienttime\":")) { Fail("kugou audio/audio request wrong: " + aiUrl + " " + aiBody); return; }
+                recAudio.Clear();
+                ct.GetMethod("AudioDetail", BindingFlags.Public | BindingFlags.Instance).Invoke(ac, new object[] { new[] { "116175816" } });
+                string adUrl = (string)recAudio[0].GetType().GetField("Url").GetValue(recAudio[0]);
+                string adBody = (string)recAudio[0].GetType().GetField("Body").GetValue(recAudio[0]);
+                var adHeaders = (Dictionary<string, string>)recAudio[0].GetType().GetField("Headers").GetValue(recAudio[0]);
+                if (!adUrl.StartsWith("https://gateway.kugou.com/kmr/v2/audio?") || adHeaders["x-router"] != "openapi.kugou.com"
+                    || adHeaders["KG-TID"] != "238" || !adBody.Contains("\"entity_id\":116175816")
+                    || !adBody.Contains("\"fields\":\"base,album_info,authors.base\"")) { Fail("kugou kmr/v2/audio request wrong: " + adUrl + " " + adBody); return; }
+                Type engineT = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+                MethodInfo parseAudio = engineT.GetMethod("ParseKugouAudioMetadata", BindingFlags.NonPublic | BindingFlags.Static);
+                if (parseAudio == null) { Fail("Engine.ParseKugouAudioMetadata is missing"); return; }
+                var infoBody = new Dictionary<string, object>
+                {
+                    { "status", 1 },
+                    { "data", new List<object> { new Dictionary<string, object> {
+                        { "hash", "f7efefaae7cbc945b51398046861033f" },
+                        { "hash_flac", "b04ed0f01abbb62b9d22ec4616ed8afe" },
+                        { "audio_id", "116175816" }, { "audio_name", "韩可可 - 失眠的夜 (女版)" }, { "timelength", "205270" } } } }
+                };
+                var detailBody = new Dictionary<string, object>
+                {
+                    { "status", 1 },
+                    { "data", new List<object> { new Dictionary<string, object> {
+                        { "base", new Dictionary<string, object> { { "album_audio_id", 116175816 }, { "songname", "Johnny B. Goode" }, { "author_name", "The Beach Boys" }, { "album_name", "Wonderworld Of Hits" } } },
+                        { "album_info", new Dictionary<string, object> { { "cover", "http://imge.kugou.com/stdmusic/{size}/20190129/x.jpg" } } } } } }
+                };
+                var parsedAudio = parseAudio.Invoke(null, new object[] { infoBody, detailBody }) as System.Collections.IDictionary;
+                if (parsedAudio == null || !parsedAudio.Contains("b04ed0f01abbb62b9d22ec4616ed8afe") || !parsedAudio.Contains("f7efefaae7cbc945b51398046861033f"))
+                { Fail("kugou audio metadata must map every hash variant of the row"); return; }
+                object audioRow = parsedAudio["b04ed0f01abbb62b9d22ec4616ed8afe"];
+                var audioRowT = audioRow.GetType();
+                if ((string)audioRowT.GetField("Source").GetValue(audioRow) != "kugou" || (string)audioRowT.GetField("Id").GetValue(audioRow) != "b04ed0f01abbb62b9d22ec4616ed8afe" || (string)audioRowT.GetField("Title").GetValue(audioRow) != "Johnny B. Goode"
+                    || (string)audioRowT.GetField("Artist").GetValue(audioRow) != "The Beach Boys" || (string)audioRowT.GetField("Album").GetValue(audioRow) != "Wonderworld Of Hits"
+                    || Math.Abs((double)audioRowT.GetField("Duration").GetValue(audioRow) - 205.27) > 0.01
+                    || (string)audioRowT.GetField("CoverUrl").GetValue(audioRow) != "http://imge.kugou.com/stdmusic/480/20190129/x.jpg")
+                { Fail("kugou audio metadata parse mismatch: " + audioRowT.GetField("Title").GetValue(audioRow) + " / " + audioRowT.GetField("Artist").GetValue(audioRow) + " / " + audioRowT.GetField("CoverUrl").GetValue(audioRow) + " / " + audioRowT.GetField("Duration").GetValue(audioRow)); return; }
+                var infoOnly = parseAudio.Invoke(null, new object[] { infoBody, new Dictionary<string, object> { { "status", 1 }, { "data", new List<object>() } } }) as System.Collections.IDictionary;
+                object fallbackRow = (infoOnly != null && infoOnly.Contains("f7efefaae7cbc945b51398046861033f")) ? infoOnly["f7efefaae7cbc945b51398046861033f"] : null;
+                var fallbackT = fallbackRow == null ? null : fallbackRow.GetType();
+                if (fallbackRow == null
+                    || (string)fallbackT.GetField("Title").GetValue(fallbackRow) != "失眠的夜 (女版)" || (string)fallbackT.GetField("Artist").GetValue(fallbackRow) != "韩可可" || (string)fallbackT.GetField("Album").GetValue(fallbackRow) != ""
+                    || (string)fallbackT.GetField("CoverUrl").GetValue(fallbackRow) != "" || Math.Abs((double)fallbackT.GetField("Duration").GetValue(fallbackRow) - 205.27) > 0.01)
+                { Fail("kugou audio metadata must fall back to audio_name split when kmr detail is empty"); return; }
                 Pass("kugou KRC decode/parse and search/url/lyric request shapes pass");
             }
             finally { try { File.Delete(tmp); } catch { } }

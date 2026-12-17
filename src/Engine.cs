@@ -7012,6 +7012,89 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return tracks;
 	}
 
+	/// <summary>Joins module/audio.js rows (hash variants, audio_name, timelength) with the
+	/// kmr/v2/audio detail rows (songname, author, album, cover) by audio_id.</summary>
+	internal static Dictionary<string, Track> ParseKugouAudioMetadata(Dictionary<string, object> infoBody, Dictionary<string, object> detailBody)
+	{
+		var result = new Dictionary<string, Track>(StringComparer.Ordinal);
+		var details = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+		foreach (object item in Util.List(detailBody != null && detailBody.ContainsKey("data") ? detailBody["data"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			Dictionary<string, object> baseInfo = row == null ? null : Util.Obj(row.ContainsKey("base") ? row["base"] : null);
+			string audioId = baseInfo == null ? "" : Util.Str(baseInfo, "album_audio_id", "");
+			if (audioId.Length > 0 && !details.ContainsKey(audioId))
+			{
+				details[audioId] = row;
+			}
+		}
+		string[] variantFields = { "hash", "hash_128", "hash_320", "hash_flac", "hash_high", "hash_ape", "hash_super" };
+		foreach (object item in Util.List(infoBody != null && infoBody.ContainsKey("data") ? infoBody["data"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			if (row == null)
+			{
+				continue;
+			}
+			string audioId = Util.Str(row, "audio_id", "");
+			Dictionary<string, object> detail = null;
+			if (audioId.Length > 0)
+			{
+				details.TryGetValue(audioId, out detail);
+			}
+			Dictionary<string, object> baseInfo = detail == null ? null : Util.Obj(detail.ContainsKey("base") ? detail["base"] : null);
+			Dictionary<string, object> albumInfo = detail == null ? null : Util.Obj(detail.ContainsKey("album_info") ? detail["album_info"] : null);
+			string title = baseInfo == null ? "" : Util.Clean(Util.Str(baseInfo, "songname", ""));
+			string artist = baseInfo == null ? "" : Util.Clean(Util.Str(baseInfo, "author_name", ""));
+			string album = baseInfo == null ? "" : Util.Clean(Util.Str(baseInfo, "album_name", ""));
+			string cover = albumInfo == null ? "" : Util.Str(albumInfo, "cover", "");
+			if (cover.Length > 0)
+			{
+				cover = cover.Replace("{size}", "480");
+			}
+			if (title.Length == 0 || artist.Length == 0)
+			{
+				string full = Util.Clean(Util.Str(row, "audio_name", ""));
+				int split = full.IndexOf(" - ", StringComparison.Ordinal);
+				if (split > 0)
+				{
+					if (artist.Length == 0)
+					{
+						artist = full.Substring(0, split).Trim();
+					}
+					if (title.Length == 0)
+					{
+						title = full.Substring(split + 3).Trim();
+					}
+				}
+				else if (title.Length == 0)
+				{
+					title = full;
+				}
+			}
+			double duration = Util.Double(row, "timelength", 0.0) / 1000.0;
+			foreach (string field in variantFields)
+			{
+				string hash = Util.Str(row, field, "").ToLowerInvariant();
+				if (hash.Length == 0 || result.ContainsKey(hash))
+				{
+					continue;
+				}
+				result[hash] = new Track
+				{
+					Id = hash,
+					Title = title,
+					Artist = artist,
+					Album = album,
+					Duration = duration,
+					CoverUrl = cover,
+					Source = "kugou"
+				};
+			}
+		}
+		return result;
+	}
+
 	List<Playlist> KugouUserPlaylists()
 	{
 		try
