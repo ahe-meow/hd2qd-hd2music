@@ -165,6 +165,42 @@ namespace Hd2Qd.HD2Music.Verify
             CheckText(asm, plugin);
             CheckQr(asm);
             CheckWeapiFallback(asm);
+            try { CheckKugouCrypto(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou crypto check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckKugouRisk(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou risk check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckKugouDevice(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou device check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckKugouClient(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou client check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckKugouMedia(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou media check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckKugouWiring(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou wiring check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckHttpJsonExtractCode(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
@@ -804,6 +840,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("login window i18n check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckRiskWindowI18n(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("risk window i18n check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
 
             try { CheckLoginGenerationGuard(asm); }
             catch (Exception e)
@@ -954,6 +996,12 @@ namespace Hd2Qd.HD2Music.Verify
             gate("lang key parity", () => CheckEmbeddedLangKeyParity(asm));
             gate("http json", () => CheckHttpJsonExtractCode(asm));
             gate("weapi", () => CheckWeapiFallback(asm));
+            gate("kugou crypto", () => CheckKugouCrypto(asm));
+            gate("kugou risk", () => CheckKugouRisk(asm));
+            gate("kugou device", () => CheckKugouDevice(asm));
+            gate("kugou client", () => CheckKugouClient(asm));
+            gate("kugou media", () => CheckKugouMedia(asm));
+            gate("kugou wiring", () => CheckKugouWiring(asm));
             gate("datahub", () => CheckDataHub(asm));
             gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
             gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
@@ -1327,6 +1375,928 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("weapi fallback RSA, AES vector, both envelope layers and csrf_token match the upstream implementation");
+        }
+
+        static void CheckKugouCrypto(Assembly asm)
+        {
+            Type c = asm.GetType("Hd2Qd.HD2Music.KugouCrypto", false);
+            if (c == null) { Fail("KugouCrypto is missing"); return; }
+            Func<string, MethodInfo> m = n => c.GetMethod(n, BindingFlags.Public | BindingFlags.Static);
+            var p = new Dictionary<string, object> { { "appid", "1005" }, { "clientver", "20489" }, { "keyword", "hello world" }, { "mid", "123" }, { "page", 1 } };
+            string a = (string)m("SignatureAndroid").Invoke(null, new object[] { p, "{\"q\":\"a\"}", false });
+            if (a != "02d68ef6b839f608dd3fab75eaa3bcab") { Fail("kugou android signature std vector: " + a); return; }
+            var pl = new Dictionary<string, object> { { "appid", "3116" }, { "clientver", "11440" }, { "keyword", "hello world" }, { "mid", "123" }, { "page", 1 } };
+            if ((string)m("SignatureAndroid").Invoke(null, new object[] { pl, "{\"q\":\"a\"}", true }) != "0f5639416493b10c462f83575a4e4e01") { Fail("kugou android signature lite vector"); return; }
+            var po = new Dictionary<string, object> { { "appid", "1005" }, { "extra", new Dictionary<string, object> { { "x", 1 }, { "y", "a" } } }, { "mid", "123" } };
+            if ((string)m("SignatureAndroid").Invoke(null, new object[] { po, "", false }) != "4b19827af9f88c45a544ab166d7831ef") { Fail("kugou android signature object-param vector"); return; }
+            var pw = new Dictionary<string, object> { { "appid", 1001 }, { "plat", 4 }, { "qrcode", "abc" }, { "type", 1 } };
+            if ((string)m("SignatureWeb").Invoke(null, new object[] { pw, "" }) != "843ae7f6828f1fca0cbb0522e9fa471f") { Fail("kugou web signature vector"); return; }
+            var pr = new Dictionary<string, object> { { "a", "2" }, { "b", "1" }, { "c", "10" } };
+            if ((string)m("SignatureRegister").Invoke(null, new object[] { pr }) != "9ef8ac651f7374a94a1b095c4494fcdf") { Fail("kugou register signature vector"); return; }
+            if ((string)m("SignKey").Invoke(null, new object[] { "abcdef0123456789abcdef0123456789", "123", "0", "1005", false }) != "29af157a7946f64fcfd83b8ddd590546") { Fail("kugou signKey std vector"); return; }
+            if ((string)m("SignKey").Invoke(null, new object[] { "abcdef0123456789abcdef0123456789", "123", "0", "3116", true }) != "02b036d1fcf8c816662dd89fab46acba") { Fail("kugou signKey lite vector"); return; }
+            if ((string)m("SignParamsKey").Invoke(null, new object[] { "1700000000", "1005", "20489", false }) != "a1f65b6a8fe7e191521406ce8661ae02") { Fail("kugou signParamsKey std vector"); return; }
+            if ((string)m("SignParamsKey").Invoke(null, new object[] { "1700000000", "3116", "11440", true }) != "bad0ee207bf429bd91402b77fc8f7a5b") { Fail("kugou signParamsKey lite vector"); return; }
+            var pd = new Dictionary<string, object> { { "appid", "1005" }, { "clientver", "20489" }, { "keyword", "hello world" }, { "mid", "123" }, { "page", 1.0m } };
+            if ((string)m("SignatureAndroid").Invoke(null, new object[] { pd, "{\"q\":\"a\"}", false }) != "02d68ef6b839f608dd3fab75eaa3bcab") { Fail("kugou signature decimal 1.0 must format as 1"); return; }
+            string guid = (string)m("GenerateGuid").Invoke(null, null);
+            if (!Regex.IsMatch(guid, "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")) { Fail("kugou guid not uuid v4: " + guid); return; }
+            string mid = (string)m("CalculateMid").Invoke(null, new object[] { "550e8400-e29b-41d4-a716-446655440000" });
+            if (mid != "308741372901437977228425563242293240765") { Fail("kugou CalculateMid unsigned decimal mismatch: " + mid); return; }
+            string rs = (string)m("RandomString").Invoke(null, new object[] { 10, null });
+            if (rs.Length != 10 || rs.Any(ch => !"1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ".Contains(ch))) { Fail("kugou RandomString alphabet/length"); return; }
+            string aesEmpty = (string)m("CryptoAesEncryptHex").Invoke(null, new object[] { new Dictionary<string, object>(), "abcdefghijklmnop" });
+            if (aesEmpty != "71d7972d8b00ba9a8c0228465243f08b") { Fail("kugou cryptoAesEncrypt {} vector: " + aesEmpty); return; }
+            string aesCode = (string)m("CryptoAesEncryptHex").Invoke(null, new object[] { new Dictionary<string, object> { { "code", "123456" } }, "abcdefghijklmnop" });
+            if (aesCode != "38da4e10c685da54141d959cb7552b6721537bb4d8fae703b2172366924d6712") { Fail("kugou cryptoAesEncrypt code vector"); return; }
+            if ((string)m("CryptoAesDecryptHex").Invoke(null, new object[] { aesCode, "abcdefghijklmnop" }) != "{\"code\":\"123456\"}") { Fail("kugou cryptoAesDecrypt round trip"); return; }
+            var pair2 = (System.Collections.Generic.KeyValuePair<string, string>)m("CryptoAesEncryptWithKey").Invoke(null, new object[] { new Dictionary<string, object>(), "abcdefghijklmnop" });
+            if (pair2.Key != aesEmpty || pair2.Value != "abcdefghijklmnop") { Fail("kugou CryptoAesEncryptWithKey fixed key mismatch"); return; }
+            string plAes = (string)m("PlaylistAesEncryptB64").Invoke(null, new object[] { new Dictionary<string, object> { { "a", 1 } }, "abc123" });
+            if (plAes != "yywIyMHjBI3COREyEfp/JQ==") { Fail("kugou playlistAesEncrypt vector: " + plAes); return; }
+            if ((string)m("PlaylistAesDecryptB64").Invoke(null, new object[] { plAes, "abc123" }) != "{\"a\":1}") { Fail("kugou playlistAesDecrypt round trip"); return; }
+            string rsaStd = (string)m("CryptoRsaEncrypt").Invoke(null, new object[] { new Dictionary<string, object> { { "key", "abcdefghijklmnop" } }, false });
+            if (rsaStd != "8327722bfd82fe79892de4e3419b1f68d90836367cb9639aa6fc6bac4064e8d3242e9c4e06aadb9688c98ff2c06aadad2352544e1a796f464bc9297f66b2ad42ab6cd27f061cb18453dda1f02108cffd26614299366209d069de999419d034611b598bfa57eb54a43c58c553049a830cd4c47c922268ee062508c0479988c4f4") { Fail("kugou cryptoRsaEncrypt std vector: " + rsaStd); return; }
+            string rsaLite = (string)m("CryptoRsaEncrypt").Invoke(null, new object[] { new Dictionary<string, object> { { "key", "abcdefghijklmnop" } }, true });
+            if (!rsaLite.StartsWith("ace67bdc7adb878dda7a606bb33715c8ab7d699099b8a8b215206e9e1cbb45799ae8702c59dd935b66f05c7afa03400a41c61efb619880274b5de90de41c6f4a", StringComparison.Ordinal)) { Fail("kugou cryptoRsaEncrypt lite vector: " + rsaLite); return; }
+            byte[] ps = Enumerable.Repeat((byte)0x11, 128 - 3 - Encoding.UTF8.GetByteCount("{\"aes\":\"abc123\",\"uid\":\"0\",\"token\":\"\"}")).ToArray();
+            string r2 = (string)m("RsaEncrypt2").Invoke(null, new object[] { new Dictionary<string, object> { { "aes", "abc123" }, { "uid", "0" }, { "token", "" } }, false, ps });
+            if (r2 != "2e6db4a49595435a72fa47a243c238002d0f9988c29d6ce4da9362cc8801b3455ddc611c84edd22bc6bc8af6f3bb7366e37bba55ecbe5c7326165150d0516219f02f43594210b6c3c1056bc01f05d7c7129aa7b7015be22c27372f566f97bd4afef17e625d08b7067180bbfd048c01c444ba4e3b73eb2c3e549aed65b8156be6") { Fail("kugou rsaEncrypt2 std vector: " + r2); return; }
+            string oaep = (string)m("RsaOaepSha256Base64").Invoke(null, new object[] { Encoding.UTF8.GetBytes("0123456789abcdef"), Enumerable.Repeat((byte)0x01, 32).ToArray() });
+            if (oaep != "dPc2BuP/6r8NBlODQ07Ic+Nb+3PCdLzcYihx4gCySLNDSKaQwaWTCVHeToBmzWJMbi+x5hO8ReXHJc1DUw46hlfF/hr1O6zUTvdazh9htOOHLK7nZlkzWBiNnGK2qFweDajkpqjgjX5XcdrDHvUa7cSvh4txG7iBT5uIgqAGJVDuZMJ4TkFBmA3SrN2us9eyV/6TQTkqV9GfWofe9xPUDCkETGwG7uhCmTGXkSRG6op1rgQT/rpCr18O1HtRcEv7CDRl0H10R9bN9DOI4XlxfoyOhXYuXQ0LqO2NqiZU+hjp3ycoyjnNIrA3nBCdTBnR4PuJoHNg0wRvIW3rYp3Bzw==") { Fail("kugou OAEP vector: " + oaep); return; }
+            Pass("kugou crypto signatures and device helpers match pinned vectors");
+        }
+
+        static void CheckKugouRisk(Assembly asm)
+        {
+            Type r = asm.GetType("Hd2Qd.HD2Music.KugouRisk", false);
+            if (r == null) { Fail("KugouRisk is missing"); return; }
+            var sim = r.GetMethod("GenerateSimulate", BindingFlags.Public | BindingFlags.Static);
+            Func<double> half = () => 0.5;
+            byte[] oaepSeed = Enumerable.Repeat((byte)0x01, 32).ToArray();
+            object result = sim.Invoke(null, new object[] { "123", "0", "abc", "999", half, (long?)1700000000000L, oaepSeed });
+            string key = (string)result.GetType().GetField("Key").GetValue(result);
+            string edt = (string)result.GetType().GetField("Edt").GetValue(result);
+            string sid = (string)result.GetType().GetField("Sid").GetValue(result);
+            if (key != "daccf4319f2b849c") { Fail("kugou simulate key with constant random: " + key); return; }
+            string plain;
+            using (var aes = new System.Security.Cryptography.AesCryptoServiceProvider())
+            {
+                aes.Key = Encoding.ASCII.GetBytes(key);
+                aes.IV = Encoding.ASCII.GetBytes("kugousecurity123");
+                aes.Mode = System.Security.Cryptography.CipherMode.CBC;
+                aes.Padding = System.Security.Cryptography.PaddingMode.PKCS7;
+                byte[] ct = Convert.FromBase64String(edt);
+                using (var dec = aes.CreateDecryptor())
+                    plain = Encoding.UTF8.GetString(dec.TransformFinalBlock(ct, 0, ct.Length));
+            }
+            if (plain.Length != 2171
+                || System.Security.Cryptography.SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(plain)).Aggregate("", (s, b) => s + b.ToString("x2")) != "a66efa00f0c779663540aa89c01f83594d5264241a2193ed09b110eef2315e55"
+                || !plain.StartsWith("mid=123;userid=0;dfid=abc;webgl=999;webdriver=0;ts=1700000000000;data=5,0,0:5,4294967285,0:5,0,0:5,4294967285,0:6,13,0,750,500:", StringComparison.Ordinal)
+                || !plain.EndsWith(":3,2487,1,600,115:3,4294967285,1,600,115:3,2505,1,600,115:3,4294967285,1,600,115", StringComparison.Ordinal))
+            { Fail("kugou simulate plaintext mismatch: len=" + plain.Length + " head=" + plain.Substring(0, Math.Min(120, plain.Length))); return; }
+            if (sid != "ihS9NDsdE63XXUCGZ4ay5vIOF1TD240tdfEl4LQfCBDyjo2AM2JZSMDJh7NniZGrtAeN1r+l+3Y9tMw8a0s+tIoJXRTRc8woGLbRcKEDjL4KzakAW4p7/NbNyUHVNqDq4Ta3XuWmc4wEf2hXk0ZYxCUFyxbJCFYKcTXenpxYZHDkqRTjyqBwdcCKvQmtXXdBEEdpI7Yud3La+zXMUcOsuyDPDinAbxDuZSwyZWQvXJ7tvkBQYf8iTRA9B2Jre080WsySXNdNVw3yQsJGQUM59WfOPx5PTaAXEu8/JZfph3SmQ0Z1PWLDR4ZVh8Qp91DTtmMMTat2WRgiqjd2dXfNLg==") { Fail("kugou simulate sid mismatch"); return; }
+            if (edt.Length != 2904 || System.Security.Cryptography.SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(edt)).Aggregate("", (s, b) => s + b.ToString("x2")) != "ed85ff2bfd56eed2f83e7742fe16ed3cd0be6fd33019c8d7444c2e29d2fd9a2c") { Fail("kugou simulate edt mismatch"); return; }
+            object result2 = sim.Invoke(null, new object[] { "123", "0", "abc", "999", half, (long?)1700000000000L, oaepSeed });
+            if ((string)result2.GetType().GetField("Edt").GetValue(result2) != edt) { Fail("kugou simulate not deterministic"); return; }
+            object live = sim.Invoke(null, new object[] { "1", "", "", "", null, null, null });
+            string liveEdt = (string)live.GetType().GetField("Edt").GetValue(live);
+            string liveSid = (string)live.GetType().GetField("Sid").GetValue(live);
+            if (Convert.FromBase64String(liveEdt).Length % 16 != 0 || Convert.FromBase64String(liveSid).Length != 256) { Fail("kugou simulate default output shape"); return; }
+            Pass("kugou risk simulate matches pinned EDT/SID vectors and default shape");
+        }
+
+        static void CheckKugouDevice(Assembly asm)
+        {
+            Type dt = asm.GetType("Hd2Qd.HD2Music.KugouDevice", false);
+            if (dt == null) { Fail("KugouDevice is missing"); return; }
+            string tmp = Path.Combine(Path.GetTempPath(), "hd2music-kg-device-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                object d1 = dt.GetMethod("LoadOrCreate", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { tmp });
+                string uuid = (string)dt.GetField("Uuid").GetValue(d1);
+                string mid = (string)dt.GetField("Mid").GetValue(d1);
+                if (!File.Exists(tmp)) { Fail("KugouDevice did not write file"); return; }
+                if (mid != (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("CalculateMid", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { uuid })) { Fail("KugouDevice mid not derived from uuid"); return; }
+                object d2 = dt.GetMethod("LoadOrCreate", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { tmp });
+                if ((string)dt.GetField("Mid").GetValue(d2) != mid || (string)dt.GetField("Dev").GetValue(d2) != (string)dt.GetField("Dev").GetValue(d1)) { Fail("KugouDevice reload changed identity"); return; }
+                object slotStd = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(d2, new object[] { false });
+                object slotLite = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(d2, new object[] { true });
+                if (ReferenceEquals(slotStd, slotLite)) { Fail("KugouDevice platform slots must be distinct"); return; }
+                Pass("kugou device identity persists and derives mid from uuid");
+            }
+            finally { try { File.Delete(tmp); } catch { } }
+        }
+
+        static Delegate MakeKugouSender(Assembly asm, Func<object, object> handler)
+        {
+            Type reqT = asm.GetType("Hd2Qd.HD2Music.KugouRequest");
+            Type respT = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+            var delType = typeof(Func<,>).MakeGenericType(reqT, respT);
+            var param = System.Linq.Expressions.Expression.Parameter(reqT, "r");
+            var call = System.Linq.Expressions.Expression.Call(
+                System.Linq.Expressions.Expression.Constant(handler),
+                typeof(Func<object, object>).GetMethod("Invoke"),
+                System.Linq.Expressions.Expression.Convert(param, typeof(object)));
+            return System.Linq.Expressions.Expression.Lambda(delType,
+                System.Linq.Expressions.Expression.Convert(call, respT), param).Compile();
+        }
+
+        static void CheckKugouClient(Assembly asm)
+        {
+            Type ct = asm.GetType("Hd2Qd.HD2Music.KugouClient", false);
+            if (ct == null) { Fail("KugouClient is missing"); return; }
+            string tmp = Path.Combine(Path.GetTempPath(), "hd2music-kg-client-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                var sent = new List<object>();
+                Delegate sender = MakeKugouSender(asm, req =>
+                {
+                    sent.Add(req);
+                    Type rt = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object resp = Activator.CreateInstance(rt);
+                    rt.GetField("HttpStatus").SetValue(resp, 200);
+                    rt.GetField("Ok").SetValue(resp, true);
+                    rt.GetField("RawText").SetValue(resp, "{\"status\":1,\"data\":{\"auth\":\"A1\"}}");
+                    var body = new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "auth", "A1" } } } };
+                    rt.GetField("Body").SetValue(resp, body);
+                    var h = (Dictionary<string, string>)rt.GetField("Headers").GetValue(resp);
+                    if (sent.Count == 1) h["ssa-code"] = "gz_tx_event_x";
+                    return resp;
+                });
+                Type dt = asm.GetType("Hd2Qd.HD2Music.KugouDevice");
+                object dev = dt.GetMethod("LoadOrCreate", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { tmp });
+                var ctor = ct.GetConstructors()[0];
+                object client = ctor.Invoke(new object[] { dev, false, tmp, sender });
+                MethodInfo build = ct.GetMethod("BuildRequest", BindingFlags.NonPublic | BindingFlags.Instance);
+                var query = new Dictionary<string, object> { { "module_id", 51 } };
+                object[] args = new object[] { "https://gateway.kugou.com", "/v1/user_verify", "GET", query, null, "android", "trackercdngz.kugou.com", null, false, false, false, null };
+                object req = build.Invoke(client, args);
+                string url = (string)req.GetType().GetField("Url").GetValue(req);
+                if (!url.StartsWith("https://gateway.kugou.com/v1/user_verify?", StringComparison.Ordinal)) { Fail("kugou url/base wrong: " + url); return; }
+                var hh = (Dictionary<string, string>)req.GetType().GetField("Headers").GetValue(req);
+                string router = hh.ContainsKey("x-router") ? hh["x-router"] : "";
+                if (router != "trackercdngz.kugou.com") { Fail("kugou x-router header missing"); return; }
+                if (!url.Contains("appid=1005") || !url.Contains("clientver=20489") || !url.Contains("uuid=-") || !url.Contains("dfid=-") || !url.Contains("signature=") || url.Contains("userid=") || url.Contains("token=")) { Fail("kugou default params wrong: " + url); return; }
+                var signed = (Dictionary<string, object>)args[11];
+                var unsigned = new Dictionary<string, object>(signed);
+                unsigned.Remove("signature");
+                string expectedSig = (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("SignatureAndroid", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { unsigned, "", false });
+                if (!url.Contains("signature=" + expectedSig)) { Fail("kugou signature does not match signed params"); return; }
+                MethodInfo send = ct.GetMethod("Send", BindingFlags.Public | BindingFlags.Instance);
+                object respObj = send.Invoke(client, new object[] { req, "/v1/user_verify" });
+                string ssa = (string)respObj.GetType().GetField("SsaCode").GetValue(respObj);
+                string edt = (string)respObj.GetType().GetField("Edt").GetValue(respObj);
+                string sid = (string)respObj.GetType().GetField("Sid").GetValue(respObj);
+                if (ssa != "gz_tx_event_x" || string.IsNullOrEmpty(edt) || string.IsNullOrEmpty(sid)) { Fail("kugou SSA attach missing: ssa=" + ssa); return; }
+                var respBody = (Dictionary<string, object>)respObj.GetType().GetField("Body").GetValue(respObj);
+                if (!respBody.ContainsKey("edt") || !respBody.ContainsKey("sid") || !respBody.ContainsKey("ssaCode")) { Fail("kugou SSA attach not in body"); return; }
+                Delegate failSender = MakeKugouSender(asm, rq =>
+                {
+                    Type rt2 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r2 = Activator.CreateInstance(rt2);
+                    rt2.GetField("HttpStatus").SetValue(r2, 200);
+                    rt2.GetField("Ok").SetValue(r2, false);
+                    rt2.GetField("RawText").SetValue(r2, "{\"status\":0,\"error_code\":20028,\"error\":\"need verify\"}");
+                    rt2.GetField("Body").SetValue(r2, new Dictionary<string, object> { { "status", 0 }, { "error_code", 20028 } });
+                    ((Dictionary<string, string>)rt2.GetField("Headers").GetValue(r2))["ssa-code"] = "evt1";
+                    return r2;
+                });
+                object client2 = ctor.Invoke(new object[] { dev, false, tmp, failSender });
+                bool threw = false;
+                try { send.Invoke(client2, new object[] { req, "/v1/user_verify" }); }
+                catch (TargetInvocationException tie)
+                {
+                    threw = tie.InnerException != null && tie.InnerException.GetType().Name == "KugouApiException";
+                    if (threw)
+                    {
+                        object fr = tie.InnerException.GetType().GetField("Response").GetValue(tie.InnerException);
+                        if (fr == null || (string)fr.GetType().GetField("SsaCode").GetValue(fr) != "evt1") { Fail("kugou failure exception lost Response/SsaCode"); return; }
+                    }
+                }
+                if (!threw) { Fail("kugou failure did not throw KugouApiException"); return; }
+                var rec = new List<object>();
+                Delegate okSender = MakeKugouSender(asm, rq =>
+                {
+                    rec.Add(rq);
+                    Type rt = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object rp = Activator.CreateInstance(rt);
+                    rt.GetField("HttpStatus").SetValue(rp, 200);
+                    rt.GetField("Ok").SetValue(rp, true);
+                    rt.GetField("RawText").SetValue(rp, "{\"status\":1,\"data\":{}}");
+                    rt.GetField("Body").SetValue(rp, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object>() } });
+                    return rp;
+                });
+                object ec = ctor.Invoke(new object[] { dev, false, tmp, okSender });
+                Func<string, object> call = n => ct.GetMethod(n, BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "evt1" });
+                call("GetVerifyInfo");
+                string gvUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string gvBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!gvUrl.Contains("/verifyservice/v3/get_verify_info") || !gvBody.Contains("\"eventid\":\"evt1\"") || !gvBody.Contains("\"platid\":2") || !gvBody.Contains("\"rtype\":1") || !gvBody.Contains("\"wasm\":1")) { Fail("kugou get_verify_info request wrong: " + gvUrl + " " + gvBody); return; }
+                rec.Clear();
+                ct.GetMethod("SideDt", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "evt1", 23, "code1", null, null });
+                string vUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string vBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!vUrl.Contains("https://verifyservice.kugou.com/v4/verify_user_info") || !vUrl.Contains("clientver=11510") || !vBody.Contains("\"v_type\":23") || !vBody.Contains("\"verifycode\":\"code1\"") || !vBody.Contains("\"pk\":") || !vBody.Contains("\"params\":") || !vBody.Contains("\"sid\":") || !vBody.Contains("\"edt\":")) { Fail("kugou verify_user_info v23 request wrong: " + vUrl + " " + vBody); return; }
+                rec.Clear();
+                ct.GetMethod("SideDt", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "evt1", 32, "sms1", null, null });
+                string b32 = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!b32.Contains("\"v_type\":32") || !b32.Contains("\"code\":\"sms1\"") || !b32.Contains("\"pk\":")) { Fail("kugou verify_user_info v32 request wrong: " + b32); return; }
+                rec.Clear();
+                ct.GetMethod("CaptchaSent", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "13800000000" });
+                string cUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string cBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!cUrl.StartsWith("http://login.user.kugou.com/v7/send_mobile_code") || !cBody.Contains("\"businessid\":5") || !cBody.Contains("\"mobile\":\"13800000000\"") || !cBody.Contains("\"plat\":3")) { Fail("kugou captcha_sent request wrong: " + cUrl + " " + cBody); return; }
+                rec.Clear();
+                ct.GetMethod("UserVerify", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, null);
+                string uvUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string uvRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!uvUrl.Contains("/v1/user_verify?") || !uvUrl.Contains("module_id=51") || uvRouter != "trackercdngz.kugou.com") { Fail("kugou user_verify request wrong: " + uvUrl); return; }
+                rec.Clear();
+                ct.GetMethod("SongAuth", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 42L, "AUTH1" });
+                string saUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!saUrl.Contains("/v1/authorization?") || !saUrl.Contains("module_id=51") || !saUrl.Contains("clientver=11561") || !saUrl.Contains("hash=hash1") || !saUrl.Contains("album_audio_id=42")) { Fail("kugou song_auth request wrong: " + saUrl); return; }
+                rec.Clear();
+                ct.GetMethod("SongUrlAuth", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 42L, "AUTH1", 123L, "320" });
+                string suaUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!suaUrl.Contains("/tracker/v5/url?") || !suaUrl.Contains("need_ogg=1") || !suaUrl.Contains("module_id=51") || !suaUrl.Contains("clientver=11561") || !suaUrl.Contains("ssa_flag=is_fromtrack") || !suaUrl.Contains("quality=320") || !suaUrl.Contains("auth=AUTH1") || !suaUrl.Contains("open_time=123") || !suaUrl.Contains("key=") || !suaUrl.Contains("signature=")) { Fail("kugou song_url_auth request wrong: " + suaUrl); return; }
+                rec.Clear();
+                ct.GetMethod("SongUrlNew", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 42L, false, "", 0, "TOK1" });
+                string sunUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string sunBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!sunUrl.StartsWith("http://gateway.kugou.com/v6/priv_url") || !sunBody.Contains("\"resource\":") || !sunBody.Contains("\"qualities\":[") || !sunBody.Contains("\"viper_tape\"") || !sunBody.Contains("\"tracker_param\":") || !sunBody.Contains("\"token\":\"TOK1\"")) { Fail("kugou song_url_new request wrong: " + sunUrl + " " + sunBody); return; }
+                string devMid = (string)dt.GetField("Mid").GetValue(dev);
+                string expectedKey = (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("Md5Hex", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null).Invoke(null, new object[] { "hash1" + "185672dd44712f60bb1736df5a377e82" + "1005" + devMid + "0" });
+                if (!sunBody.Contains("\"key\":\"" + expectedKey + "\"")) { Fail("kugou song_url_new tracker key mismatch"); return; }
+                if (!hh.ContainsKey("kg-rc") || !hh.ContainsKey("kg-thash") || !hh.ContainsKey("kg-rec") || !hh.ContainsKey("kg-rf") || !hh.ContainsKey("User-Agent") || hh["User-Agent"] != "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi" || hh.ContainsKey("Referer") || hh.ContainsKey("Cookie")) { Fail("kugou default headers wrong"); return; }
+                MethodInfo redact = ct.GetMethod("RedactUrl", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                if (redact == null || (string)redact.Invoke(null, new object[] { "http://gateway.kugou.com/v1/x?token=secret&a=1" }) != "http://gateway.kugou.com/v1/x") { Fail("kugou RedactUrl must drop the query string"); return; }
+                // SongUrlAuthMerge: auth then url, in order
+                var mergeCalls = new List<object>();
+                int mergeStep = 0;
+                Delegate mergeSender = MakeKugouSender(asm, rq =>
+                {
+                    mergeCalls.Add(rq);
+                    mergeStep++;
+                    Type rt3 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r3 = Activator.CreateInstance(rt3);
+                    rt3.GetField("HttpStatus").SetValue(r3, 200);
+                    rt3.GetField("Ok").SetValue(r3, true);
+                    if (mergeStep == 1)
+                    {
+                        rt3.GetField("RawText").SetValue(r3, "{\"status\":1,\"data\":{\"auth\":\"A9\",\"open_time\":77}}");
+                        rt3.GetField("Body").SetValue(r3, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "auth", "A9" }, { "open_time", 77 } } } });
+                    }
+                    else
+                    {
+                        rt3.GetField("RawText").SetValue(r3, "{\"status\":1,\"data\":{}}");
+                        rt3.GetField("Body").SetValue(r3, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object>() } });
+                    }
+                    return r3;
+                });
+                object mc = ctor.Invoke(new object[] { dev, false, tmp, mergeSender });
+                ct.GetMethod("SongUrlAuthMerge", BindingFlags.Public | BindingFlags.Instance).Invoke(mc, new object[] { "hash1", 42L, "AUTH1", "128" });
+                string m1 = (string)mergeCalls[0].GetType().GetField("Url").GetValue(mergeCalls[0]);
+                string m2 = (string)mergeCalls[1].GetType().GetField("Url").GetValue(mergeCalls[1]);
+                if (mergeCalls.Count != 2 || !m1.Contains("/v1/authorization?") || !m2.Contains("/tracker/v5/url?") || !m2.Contains("auth=A9") || !m2.Contains("open_time=77")) { Fail("kugou SongUrlAuthMerge sequence wrong: " + m1 + " | " + m2); return; }
+                // UserVerify stores auth in the active slot
+                Delegate authSender = MakeKugouSender(asm, rq =>
+                {
+                    Type rt4 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r4 = Activator.CreateInstance(rt4);
+                    rt4.GetField("HttpStatus").SetValue(r4, 200);
+                    rt4.GetField("Ok").SetValue(r4, true);
+                    rt4.GetField("RawText").SetValue(r4, "{\"status\":1,\"data\":{\"auth\":\"AUTHX\"}}");
+                    rt4.GetField("Body").SetValue(r4, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "auth", "AUTHX" } } } });
+                    return r4;
+                });
+                object ac = ctor.Invoke(new object[] { dev, false, tmp, authSender });
+                ct.GetMethod("UserVerify", BindingFlags.Public | BindingFlags.Instance).Invoke(ac, null);
+                object slotNow = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if ((string)slotNow.GetType().GetField("Auth").GetValue(slotNow) != "AUTHX" || !File.ReadAllText(tmp).Contains("AUTHX")) { Fail("kugou UserVerify did not persist auth"); return; }
+                // RegisterDev: AES-encrypted response decrypts and stores dfid (key6 seam)
+                var regReq = new List<object>();
+                Delegate regSender = MakeKugouSender(asm, rq =>
+                {
+                    regReq.Add(rq);
+                    Type rt5 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r5 = Activator.CreateInstance(rt5);
+                    string enc = (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("PlaylistAesEncryptB64", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "dfid", "DFID123" } } } }, "abc123" });
+                    byte[] bytes = Encoding.UTF8.GetBytes(enc);
+                    rt5.GetField("HttpStatus").SetValue(r5, 200);
+                    rt5.GetField("RawText").SetValue(r5, enc);
+                    rt5.GetField("RawBytes").SetValue(r5, bytes);
+                    return r5;
+                });
+                object rc = ctor.Invoke(new object[] { dev, false, tmp, regSender });
+                object regResult = ct.GetMethod("RegisterDev", BindingFlags.Public | BindingFlags.Instance).Invoke(rc, new object[] { "", "", "abc123" });
+                string regUrl = (string)regReq[0].GetType().GetField("Url").GetValue(regReq[0]);
+                string regBody = (string)regReq[0].GetType().GetField("Body").GetValue(regReq[0]);
+                int pAt = regUrl.IndexOf("&p=", StringComparison.Ordinal);
+                int pEnd = pAt < 0 ? -1 : regUrl.IndexOf('&', pAt + 3);
+                string pValue = pAt < 0 || pEnd < 0 ? "" : regUrl.Substring(pAt + 3, pEnd - (pAt + 3));
+                if (!regUrl.Contains("/risk/v3/r_register_dev?") || !regUrl.Contains("part=1") || !regUrl.Contains("platid=1") || regBody == null || regBody.Length == 0 || pValue.Length != 256) { Fail("kugou register_dev request wrong: " + regUrl); return; }
+                object slotReg = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if (Convert.ToInt64(((Dictionary<string, object>)regResult)["status"], CultureInfo.InvariantCulture) != 1 || (string)slotReg.GetType().GetField("Dfid").GetValue(slotReg) != "DFID123" || !File.ReadAllText(tmp).Contains("DFID123")) { Fail("kugou register_dev did not decrypt/store dfid"); return; }
+                Pass("kugou client builds signed requests, attaches SSA, and throws typed failure with Response");
+            }
+            finally { try { File.Delete(tmp); } catch { } }
+        }
+
+        static void CheckKugouMedia(Assembly asm)
+        {
+            const string krcFixture = "a3JjMTjbPDnhWLYHSek08myx6EaRzFQz/zi+4vOe5elEEfMehsz2X9MjafxFvEeZvUW8wDRtFYYzmIF2G1SR/aEok45bTwcrHki3Kzd236EtNYid8XzfGNG97x8Lvg4EKMF8J0wX1CtA2/GMc5cS6wktFzvcaulDDohYDrFw9cjIjTV3lVe9rVaCQ+AtWzBa5MAV2hXkC/KCg5I6ORhY/V/mBuLWGzFrK7nH0XyhjbZZw4EQFcxUHf9yCZWFmUgohUfj0utFb002ZstWfNkb6TDY4xWp8tQVmtjJzwSHX4ZvcpC9ZbK7ZRU6mfL0wdyEha5XyIIl79TsQ88T2ylnLI6Df6mQQ2R2dmKKme6uABd9EYW3DAXIjqte3k4Fls2eFbRd6hyrCwfAetYXbwoNsJX7UdSdIFLI1nj1Bg==";
+            const string lang = "eyJjb250ZW50IjpbeyJ0eXBlIjoxLCJseXJpY0NvbnRlbnQiOltbIuS9oOWlveS4lueVjCJdLFsi5YaN6KeBIl1dfSx7InR5cGUiOjAsImx5cmljQ29udGVudCI6W1sibmkgaGFvIl0sWyJ6YWkgamlhbiJdXX1dfQ==";
+            string krcText = "[id:$00000000]\r\n[ar:测试歌手]\r\n[ti:测试歌]\r\n[hash:0123456789abcdef0123456789abcdef]\r\n[total:5000]\r\n[language:" + lang + "]\r\n[1000,1500]<0,500,0>你<500,500,0>好<1000,500,0>世<1500,0,0>界\r\n[3000,2000]<0,1000,0>再<1000,1000,0>见\r\n";
+            Type kc = asm.GetType("Hd2Qd.HD2Music.KugouCrypto", true);
+            string decoded = (string)kc.GetMethod("DecodeKrc", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { krcFixture });
+            if (decoded != krcText) { Fail("kugou DecodeKrc fixture mismatch: " + decoded); return; }
+            Type lt = asm.GetType("Hd2Qd.HD2Music.Lyrics", true);
+            var lines = (System.Collections.IList)lt.GetMethod("Krc", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { krcText });
+            if (lines == null || lines.Count != 2) { Fail("kugou Krc lines count: " + (lines == null ? "null" : lines.Count.ToString())); return; }
+            object l0 = lines[0], l1 = lines[1];
+            var words0 = (System.Collections.IList)l0.GetType().GetField("Words").GetValue(l0);
+            var words1 = (System.Collections.IList)l1.GetType().GetField("Words").GetValue(l1);
+            if ((double)l0.GetType().GetField("At").GetValue(l0) != 1.0 || (string)l0.GetType().GetField("Text").GetValue(l0) != "你好世界"
+                || (string)l0.GetType().GetField("Translation").GetValue(l0) != "你好世界" || words0.Count != 4
+                || (double)words0[3].GetType().GetField("At").GetValue(words0[3]) != 2.5 || (string)words0[3].GetType().GetField("Text").GetValue(words0[3]) != "界"
+                || (double)l1.GetType().GetField("At").GetValue(l1) != 3.0 || (string)l1.GetType().GetField("Translation").GetValue(l1) != "再见" || words1.Count != 2
+                || (double)words1[1].GetType().GetField("At").GetValue(words1[1]) != 4.0)
+            { Fail("kugou Krc parse mismatch"); return; }
+            if ((string)l0.GetType().GetField("Romanization").GetValue(l0) != "ni hao"
+                || (string)l1.GetType().GetField("Romanization").GetValue(l1) != "zai jian")
+            { Fail("kugou Krc must fill Romanization from language type 0"); return; }
+            Type lyrT = asm.GetType("Hd2Qd.HD2Music.Lyrics", true);
+            var built = (System.Collections.IList)lyrT.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { "[1000,1000](0,500,0)好", "", "[00:01.00]好", "[00:01.00]hao" });
+            if (built == null || built.Count != 1
+                || (string)built[0].GetType().GetField("Translation").GetValue(built[0]) != "好"
+                || (string)built[0].GetType().GetField("Romanization").GetValue(built[0]) != "hao")
+            { Fail("Lyrics.Build must assign romanization by time"); return; }
+            var badRows = (System.Collections.IList)lyrT.GetMethod("Krc", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { "[language:!!!]\r\n[1000,500]<0,500,0>x\r\n" });
+            if (badRows == null || badRows.Count != 1
+                || (string)badRows[0].GetType().GetField("Translation").GetValue(badRows[0]) != ""
+                || (string)badRows[0].GetType().GetField("Romanization").GetValue(badRows[0]) != "")
+            { Fail("Krc must skip malformed language metadata without dropping lines"); return; }
+            Type ct = asm.GetType("Hd2Qd.HD2Music.KugouClient", true);
+            string tmp = Path.Combine(Path.GetTempPath(), "hd2music-kg-media-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                var rec = new List<object>();
+                int step = 0;
+                Delegate sender = MakeKugouSender(asm, rq =>
+                {
+                    rec.Add(rq);
+                    step++;
+                    Type rt = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object rp = Activator.CreateInstance(rt);
+                    rt.GetField("HttpStatus").SetValue(rp, 200);
+                    rt.GetField("Ok").SetValue(rp, true);
+                    if (step == 1)
+                    {
+                        rt.GetField("RawText").SetValue(rp, "{\"status\":200,\"candidates\":[{\"id\":\"cid\",\"accesskey\":\"cak\"}]}");
+                        rt.GetField("Body").SetValue(rp, new Dictionary<string, object> { { "status", 200 }, { "candidates", new List<object> { new Dictionary<string, object> { { "id", "cid" }, { "accesskey", "cak" } } } } });
+                    }
+                    else
+                    {
+                        rt.GetField("RawText").SetValue(rp, "{\"status\":200,\"content\":\"" + krcFixture + "\",\"contenttype\":0}");
+                        rt.GetField("Body").SetValue(rp, new Dictionary<string, object> { { "status", 200 }, { "content", krcFixture }, { "contenttype", 0 } });
+                    }
+                    return rp;
+                });
+                object dev = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("LoadOrCreate", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { tmp });
+                object ec = ct.GetConstructors()[0].Invoke(new object[] { dev, false, tmp, sender });
+                ct.GetMethod("SearchSongs", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "周杰伦", 1, 25 });
+                string sUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                var sHeaders = (Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]);
+                if (!sUrl.Contains("/v2/search/song?") || !sUrl.Contains("pagesize=25") || !sUrl.Contains("platform=AndroidFilter") || sHeaders["x-router"] != "complexsearch.kugou.com") { Fail("kugou search_songs request wrong: " + sUrl); return; }
+                rec.Clear();
+                ct.GetMethod("SongUrl", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "HASH1", 0L, 0L, "128", true });
+                string uUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                var uHeaders = (Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]);
+                if (!uUrl.Contains("/v5/url?") || !uUrl.Contains("IsFreePart=1") || !uUrl.Contains("quality=128") || !uUrl.Contains("key=") || !uUrl.Contains("signature=") || uHeaders["x-router"] != "trackercdn.kugou.com") { Fail("kugou song_url request wrong: " + uUrl); return; }
+                rec.Clear();
+                ct.GetMethod("SearchLyric", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 240, "歌名", 0L });
+                string slUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!slUrl.StartsWith("https://lyrics.kugou.com/v1/search?") || !slUrl.Contains("lrctxt=1") || !slUrl.Contains("man=no") || slUrl.Contains("dfid=") || !slUrl.Contains("signature=")) { Fail("kugou search_lyric request wrong: " + slUrl); return; }
+                rec.Clear();
+                ct.GetMethod("LyricDownload", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "cid", "cak", "krc", null });
+                string ldUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!ldUrl.StartsWith("https://lyrics.kugou.com/download?") || !ldUrl.Contains("id=cid") || !ldUrl.Contains("accesskey=cak") || !ldUrl.Contains("fmt=krc") || !ldUrl.Contains("signature=")) { Fail("kugou lyric download request wrong: " + ldUrl); return; }
+                rec.Clear();
+                step = 0;
+                var lyr = (System.Collections.IList)ct.GetMethod("LyricsFor", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 240, "歌名", 0L });
+                if (lyr == null || lyr.Count != 2 || rec.Count != 2) { Fail("kugou LyricsFor chain wrong: " + (lyr == null ? "null" : lyr.Count.ToString()) + " calls=" + rec.Count); return; }
+                rec.Clear();
+                ct.GetMethod("TopPlaylists", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { 1, 8 });
+                string tpUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string tpBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                string tpRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!tpUrl.Contains("/v2/special_recommend?") || tpRouter != "specialrec.service.kugou.com" || !tpBody.Contains("\"special_recommend\":") || !tpBody.Contains("\"req_multi\":1") || !tpBody.Contains("\"key\":")) { Fail("kugou top_playlist request wrong: " + tpUrl + " " + tpBody); return; }
+                rec.Clear();
+                ct.GetMethod("PlaylistTracks", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "gid1", 1, 300 });
+                string ptUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!ptUrl.Contains("/pubsongs/v2/get_other_list_file_nofilt?") || !ptUrl.Contains("global_collection_id=gid1") || !ptUrl.Contains("pagesize=300") || !ptUrl.Contains("begin_idx=0")) { Fail("kugou playlist_track_all request wrong: " + ptUrl); return; }
+                rec.Clear();
+                ct.GetMethod("UserPlaylists", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { 1, 50 });
+                string upUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string upBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                string upRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!upUrl.Contains("/v7/get_all_list?") || upRouter != "cloudlist.service.kugou.com" || !upBody.Contains("\"total_ver\":979") || !upBody.Contains("\"type\":2")) { Fail("kugou user_playlist request wrong: " + upUrl + " " + upBody); return; }
+                rec.Clear();
+                ct.GetMethod("EverydayRecommend", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, null);
+                string evUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string evRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!evUrl.Contains("/everyday_song_recommend?") || !evUrl.Contains("platform=ios") || evRouter != "everydayrec.service.kugou.com") { Fail("kugou everyday_recommend request wrong: " + evUrl); return; }
+                rec.Clear();
+                ct.GetMethod("QrKey", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, null);
+                string qkUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!qkUrl.StartsWith("https://login-user.kugou.com/v2/qrcode?") || !qkUrl.Contains("qrcode_txt=") || !qkUrl.Contains("signature=")) { Fail("kugou qr key request wrong: " + qkUrl); return; }
+                rec.Clear();
+                ct.GetMethod("QrCheck", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "qk1" });
+                string qcUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!qcUrl.StartsWith("https://login-user.kugou.com/v2/get_userinfo_qrcode?") || !qcUrl.Contains("qrcode=qk1") || !qcUrl.Contains("dev=") || !qcUrl.Contains("signature=")) { Fail("kugou qr check request wrong: " + qcUrl); return; }
+                Delegate qrOkSender = MakeKugouSender(asm, rq =>
+                {
+                    Type rt6 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r6 = Activator.CreateInstance(rt6);
+                    rt6.GetField("HttpStatus").SetValue(r6, 200);
+                    rt6.GetField("Ok").SetValue(r6, true);
+                    rt6.GetField("RawText").SetValue(r6, "{\"status\":1,\"data\":{\"status\":4,\"token\":\"TK9\",\"userid\":\"UID9\",\"nickname\":\"Nick9\"}}");
+                    rt6.GetField("Body").SetValue(r6, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "status", 4 }, { "token", "TK9" }, { "userid", "UID9" }, { "nickname", "Nick9" } } } });
+                    return r6;
+                });
+                object qc = ct.GetConstructors()[0].Invoke(new object[] { dev, false, tmp, qrOkSender });
+                ct.GetMethod("QrCheck", BindingFlags.Public | BindingFlags.Instance).Invoke(qc, new object[] { "qk2" });
+                object slotAfter = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if ((string)slotAfter.GetType().GetField("Token").GetValue(slotAfter) != "TK9" || (string)slotAfter.GetType().GetField("UserId").GetValue(slotAfter) != "UID9" || (string)slotAfter.GetType().GetField("Nickname").GetValue(slotAfter) != "Nick9" || !File.ReadAllText(tmp).Contains("Nick9")) { Fail("kugou qr check status 4 did not store token/userid/nickname"); return; }
+                rec.Clear();
+                ct.GetMethod("UserDetail", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, null);
+                string udUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string udBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                string udRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!udUrl.Contains("/v3/get_my_info?") || !udUrl.Contains("plat=1") || udRouter != "usercenter.kugou.com" || !udBody.Contains("\"usertype\":1") || !udBody.Contains("\"p\":")) { Fail("kugou UserDetail request wrong: " + udUrl + " " + udBody); return; }
+                // password / sms login: request shape and secu_params decrypt into the slot
+                var loginReq = new List<object>();
+                int loginStep = 0;
+                Delegate loginSender = MakeKugouSender(asm, rq =>
+                {
+                    loginReq.Add(rq);
+                    loginStep++;
+                    Type rt7 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r7 = Activator.CreateInstance(rt7);
+                    rt7.GetField("HttpStatus").SetValue(r7, 200);
+                    rt7.GetField("Ok").SetValue(r7, true);
+                    string inner = "{\"token\":\"TK" + loginStep + "\",\"userid\":\"UID" + loginStep + "\",\"t1\":\"T1V\"}";
+                    string secu = (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("CryptoAesEncryptHex", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { inner, "loginTestKey1234" });
+                    string bodyText = "{\"status\":1,\"data\":{\"secu_params\":\"" + secu + "\"}}";
+                    rt7.GetField("RawText").SetValue(r7, bodyText);
+                    rt7.GetField("Body").SetValue(r7, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "secu_params", secu } } } });
+                    return r7;
+                });
+                object lc = ct.GetConstructors()[0].Invoke(new object[] { dev, false, tmp, loginSender });
+                ct.GetMethod("LoginByPassword", BindingFlags.Public | BindingFlags.Instance).Invoke(lc, new object[] { "user@example.com", "secret", "loginTestKey1234" });
+                string lpUrl = (string)loginReq[0].GetType().GetField("Url").GetValue(loginReq[0]);
+                string lpBody = (string)loginReq[0].GetType().GetField("Body").GetValue(loginReq[0]);
+                var lpHeaders = (Dictionary<string, string>)loginReq[0].GetType().GetField("Headers").GetValue(loginReq[0]);
+                if (!lpUrl.Contains("/v9/login_by_pwd?") || lpHeaders["x-router"] != "login.user.kugou.com" || !lpBody.Contains("\"username\":\"user@example.com\"") || !lpBody.Contains("\"pk\":") || !lpBody.Contains("\"params\":") || !lpBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"")) { Fail("kugou login_by_pwd request wrong: " + lpUrl + " " + lpBody); return; }
+                object slotLp = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if ((string)slotLp.GetType().GetField("Token").GetValue(slotLp) != "TK1" || (string)slotLp.GetType().GetField("UserId").GetValue(slotLp) != "UID1") { Fail("kugou login_by_pwd did not decrypt secu_params into slot"); return; }
+                loginReq.Clear();
+                ct.GetMethod("LoginByVerifyCode", BindingFlags.Public | BindingFlags.Instance).Invoke(lc, new object[] { "13800000000", "123456", null, "loginTestKey1234" });
+                string lcUrl = (string)loginReq[0].GetType().GetField("Url").GetValue(loginReq[0]);
+                string lcBody = (string)loginReq[0].GetType().GetField("Body").GetValue(loginReq[0]);
+                var lcHeaders = (Dictionary<string, string>)loginReq[0].GetType().GetField("Headers").GetValue(loginReq[0]);
+                if (!lcUrl.StartsWith("https://loginserviceretry.kugou.com/v7/login_by_verifycode") || !lcBody.Contains("\"mobile\":\"13*****0\"") || !lcBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"") || !lcBody.Contains("\"key\":") || !lcBody.Contains("\"pk\":") || lcHeaders["support-calm"] != "1") { Fail("kugou login_by_verifycode request wrong: " + lcUrl + " " + lcBody); return; }
+                object slotLc = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if ((string)slotLc.GetType().GetField("Token").GetValue(slotLc) != "TK2" || (string)slotLc.GetType().GetField("UserId").GetValue(slotLc) != "UID2" || !File.ReadAllText(tmp).Contains("TK2")) { Fail("kugou login_by_verifycode did not decrypt/store token"); return; }
+                var tokenReq = new List<object>();
+                Delegate tokenSender = MakeKugouSender(asm, rq =>
+                {
+                    tokenReq.Add(rq);
+                    Type rt9 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r9 = Activator.CreateInstance(rt9);
+                    rt9.GetField("HttpStatus").SetValue(r9, 200);
+                    rt9.GetField("Ok").SetValue(r9, true);
+                    rt9.GetField("RawText").SetValue(r9, "{\"status\":1,\"data\":{}}");
+                    rt9.GetField("Body").SetValue(r9, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object>() } });
+                    return r9;
+                });
+                object tkClient = ct.GetConstructors()[0].Invoke(new object[] { dev, true, tmp, tokenSender });
+                ct.GetMethod("LoginByToken", BindingFlags.Public | BindingFlags.Instance).Invoke(tkClient, new object[] { "UIDT", "TOKT" });
+                string tkUrl = (string)tokenReq[0].GetType().GetField("Url").GetValue(tokenReq[0]);
+                string tkBody = (string)tokenReq[0].GetType().GetField("Body").GetValue(tokenReq[0]);
+                if (!tkUrl.StartsWith("http://login.user.kugou.com/v5/login_by_token?") || !tkBody.Contains("\"p3\":")
+                    || !tkBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"") || !tkBody.Contains("\"pk\":")
+                    || !tkBody.Contains("\"params\":") || !tkBody.Contains("\"userid\":\"UIDT\"") || !tkBody.Contains("\"dev\":"))
+                { Fail("kugou login_by_token request wrong: " + tkUrl + " " + tkBody); return; }
+                if ((bool)tkClient.GetType().GetField("LastLoginAdopted").GetValue(tkClient)) { Fail("LoginByToken must report not-adopted when the response carried no credentials"); return; }
+                Delegate tokenOkSender = MakeKugouSender(asm, rq =>
+                {
+                    Type rt10 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r10 = Activator.CreateInstance(rt10);
+                    rt10.GetField("HttpStatus").SetValue(r10, 200);
+                    rt10.GetField("Ok").SetValue(r10, true);
+                    rt10.GetField("RawText").SetValue(r10, "{\"status\":1,\"data\":{\"token\":\"TKNEW\",\"userid\":\"UIDNEW\"}}");
+                    rt10.GetField("Body").SetValue(r10, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "token", "TKNEW" }, { "userid", "UIDNEW" } } } });
+                    return r10;
+                });
+                object tkClient2 = ct.GetConstructors()[0].Invoke(new object[] { dev, true, tmp, tokenOkSender });
+                ct.GetMethod("LoginByToken", BindingFlags.Public | BindingFlags.Instance).Invoke(tkClient2, new object[] { "UIDT", "TOKT" });
+                if (!(bool)tkClient2.GetType().GetField("LastLoginAdopted").GetValue(tkClient2)) { Fail("LoginByToken must report adopted when data carries token/userid"); return; }
+                var recFm = new List<object>();
+                Delegate fmSender = MakeKugouSender(asm, rq =>
+                {
+                    recFm.Add(rq);
+                    Type rtFm = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object rFm = Activator.CreateInstance(rtFm);
+                    rtFm.GetField("HttpStatus").SetValue(rFm, 200);
+                    rtFm.GetField("Ok").SetValue(rFm, true);
+                    rtFm.GetField("RawText").SetValue(rFm, "{\"status\":1,\"data\":{\"song_list\":[]}}");
+                    rtFm.GetField("Body").SetValue(rFm, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "song_list", new List<object>() } } } });
+                    return rFm;
+                });
+                object fmClient = ct.GetConstructors()[0].Invoke(new object[] { dev, true, tmp, fmSender });
+                ct.GetMethod("PersonalFm", BindingFlags.Public | BindingFlags.Instance).Invoke(fmClient, new object[] { "login", "normal", "", 0L, 0L, 0L });
+                string fmUrl = (string)recFm[0].GetType().GetField("Url").GetValue(recFm[0]);
+                string fmBody = (string)recFm[0].GetType().GetField("Body").GetValue(recFm[0]);
+                var fmHeaders = (Dictionary<string, string>)recFm[0].GetType().GetField("Headers").GetValue(recFm[0]);
+                if (!fmUrl.StartsWith("https://gateway.kugou.com/v2/personal_recommend?") || fmHeaders["x-router"] != "persnfm.service.kugou.com"
+                    || !fmBody.Contains("\"action\":\"login\"") || !fmBody.Contains("\"mode\":\"normal\"") || !fmBody.Contains("\"fakem\":\"ca981cfc583a4c37f28d2d49000013c16a0a\"")
+                    || !fmBody.Contains("\"remain_songcnt\":0") || !fmBody.Contains("\"m_type\":1") || !fmBody.Contains("\"key\":")
+                    || fmBody.Contains("\"hash\":")) { Fail("kugou personal_recommend login request wrong: " + fmUrl + " " + fmBody); return; }
+                recFm.Clear();
+                ct.GetMethod("PersonalFm", BindingFlags.Public | BindingFlags.Instance).Invoke(fmClient, new object[] { "play", "normal", "HASH1", 123L, 45L, 999L });
+                string fmBody2 = (string)recFm[0].GetType().GetField("Body").GetValue(recFm[0]);
+                if (!fmBody2.Contains("\"action\":\"play\"") || !fmBody2.Contains("\"hash\":\"HASH1\"") || !fmBody2.Contains("\"songid\":123")
+                    || !fmBody2.Contains("\"playtime\":45") || !fmBody2.Contains("\"cur_mark\":999")) { Fail("kugou personal_recommend play request wrong: " + fmBody2); return; }
+                Type engineTfm = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+                MethodInfo parseFm = engineTfm.GetMethod("ParseKugouFmTracks", BindingFlags.NonPublic | BindingFlags.Static);
+                if (parseFm == null) { Fail("Engine.ParseKugouFmTracks is missing"); return; }
+                var fmFixture = new Dictionary<string, object>
+                {
+                    { "status", 1 },
+                    { "data", new Dictionary<string, object> { { "song_list", new List<object> { new Dictionary<string, object> {
+                        { "hash", "EC8AA733AD7E9FA8FB4419BF382EB151" }, { "songname", "在蓝调时刻miss you (释怀版)" }, { "author_name", "S7RDER" },
+                        { "sizable_cover", "http://imge.kugou.com/stdmusic/{size}/20230501/x.jpg" }, { "time_length", 225 } } } } } }
+                };
+                var fmTracks = (System.Collections.IList)parseFm.Invoke(null, new object[] { fmFixture });
+                if (fmTracks == null || fmTracks.Count != 1) { Fail("ParseKugouFmTracks count: " + (fmTracks == null ? "null" : fmTracks.Count.ToString())); return; }
+                object fm0 = fmTracks[0]; var fmT = fm0.GetType();
+                if ((string)fmT.GetField("Id").GetValue(fm0) != "ec8aa733ad7e9fa8fb4419bf382eb151" || (string)fmT.GetField("Title").GetValue(fm0) != "在蓝调时刻miss you (释怀版)"
+                    || (string)fmT.GetField("Artist").GetValue(fm0) != "S7RDER" || (string)fmT.GetField("Source").GetValue(fm0) != "kugou"
+                    || (string)fmT.GetField("CoverUrl").GetValue(fm0) != "http://imge.kugou.com/stdmusic/480/20230501/x.jpg"
+                    || Math.Abs((double)fmT.GetField("Duration").GetValue(fm0) - 225.0) > 0.01)
+                { Fail("ParseKugouFmTracks mapping mismatch: " + fmT.GetField("Title").GetValue(fm0) + " / " + fmT.GetField("CoverUrl").GetValue(fm0) + " / " + fmT.GetField("Duration").GetValue(fm0)); return; }
+                var recAudio = new List<object>();
+                Delegate audioSender = MakeKugouSender(asm, rq =>
+                {
+                    recAudio.Add(rq);
+                    Type rt8 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r8 = Activator.CreateInstance(rt8);
+                    rt8.GetField("HttpStatus").SetValue(r8, 200);
+                    rt8.GetField("Ok").SetValue(r8, true);
+                    rt8.GetField("RawText").SetValue(r8, "{\"status\":1,\"data\":[]}");
+                    rt8.GetField("Body").SetValue(r8, new Dictionary<string, object> { { "status", 1 }, { "data", new List<object>() } });
+                    return r8;
+                });
+                object ac = ct.GetConstructors()[0].Invoke(new object[] { dev, false, tmp, audioSender });
+                ct.GetMethod("AudioInfo", BindingFlags.Public | BindingFlags.Instance).Invoke(ac, new object[] { new[] { "B04ED0F01ABBB62B9D22EC4616ED8AFE" } });
+                string aiUrl = (string)recAudio[0].GetType().GetField("Url").GetValue(recAudio[0]);
+                string aiBody = (string)recAudio[0].GetType().GetField("Body").GetValue(recAudio[0]);
+                string aiRouter = ((Dictionary<string, string>)recAudio[0].GetType().GetField("Headers").GetValue(recAudio[0]))["x-router"];
+                if (!aiUrl.StartsWith("http://kmr.service.kugou.com/v1/audio/audio?") || aiRouter != "kmr.service.kugou.com"
+                    || !aiBody.Contains("\"hash\":\"b04ed0f01abbb62b9d22ec4616ed8afe\"") || !aiBody.Contains("\"audio_id\":0")
+                    || !aiBody.Contains("\"key\":") || !aiBody.Contains("\"clienttime\":")) { Fail("kugou audio/audio request wrong: " + aiUrl + " " + aiBody); return; }
+                recAudio.Clear();
+                ct.GetMethod("AudioDetail", BindingFlags.Public | BindingFlags.Instance).Invoke(ac, new object[] { new[] { "116175816" } });
+                string adUrl = (string)recAudio[0].GetType().GetField("Url").GetValue(recAudio[0]);
+                string adBody = (string)recAudio[0].GetType().GetField("Body").GetValue(recAudio[0]);
+                var adHeaders = (Dictionary<string, string>)recAudio[0].GetType().GetField("Headers").GetValue(recAudio[0]);
+                if (!adUrl.StartsWith("https://gateway.kugou.com/kmr/v2/audio?") || adHeaders["x-router"] != "openapi.kugou.com"
+                    || adHeaders["KG-TID"] != "238" || !adBody.Contains("\"entity_id\":116175816")
+                    || !adBody.Contains("\"fields\":\"base,album_info,authors.base\"")) { Fail("kugou kmr/v2/audio request wrong: " + adUrl + " " + adBody); return; }
+                Type engineT = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+                MethodInfo parseAudio = engineT.GetMethod("ParseKugouAudioMetadata", BindingFlags.NonPublic | BindingFlags.Static);
+                if (parseAudio == null) { Fail("Engine.ParseKugouAudioMetadata is missing"); return; }
+                var infoBody = new Dictionary<string, object>
+                {
+                    { "status", 1 },
+                    { "data", new List<object> { new Dictionary<string, object> {
+                        { "hash", "f7efefaae7cbc945b51398046861033f" },
+                        { "hash_flac", "b04ed0f01abbb62b9d22ec4616ed8afe" },
+                        { "audio_id", "116175816" }, { "audio_name", "韩可可 - 失眠的夜 (女版)" }, { "timelength", "205270" } } } }
+                };
+                var detailBody = new Dictionary<string, object>
+                {
+                    { "status", 1 },
+                    { "data", new List<object> { new Dictionary<string, object> {
+                        { "base", new Dictionary<string, object> { { "album_audio_id", 116175816 }, { "songname", "Johnny B. Goode" }, { "author_name", "The Beach Boys" }, { "album_name", "Wonderworld Of Hits" } } },
+                        { "album_info", new Dictionary<string, object> { { "cover", "http://imge.kugou.com/stdmusic/{size}/20190129/x.jpg" } } } } } }
+                };
+                var parsedAudio = parseAudio.Invoke(null, new object[] { infoBody, detailBody }) as System.Collections.IDictionary;
+                if (parsedAudio == null || !parsedAudio.Contains("b04ed0f01abbb62b9d22ec4616ed8afe") || !parsedAudio.Contains("f7efefaae7cbc945b51398046861033f"))
+                { Fail("kugou audio metadata must map every hash variant of the row"); return; }
+                object audioRow = parsedAudio["b04ed0f01abbb62b9d22ec4616ed8afe"];
+                var audioRowT = audioRow.GetType();
+                if ((string)audioRowT.GetField("Source").GetValue(audioRow) != "kugou" || (string)audioRowT.GetField("Id").GetValue(audioRow) != "b04ed0f01abbb62b9d22ec4616ed8afe" || (string)audioRowT.GetField("Title").GetValue(audioRow) != "Johnny B. Goode"
+                    || (string)audioRowT.GetField("Artist").GetValue(audioRow) != "The Beach Boys" || (string)audioRowT.GetField("Album").GetValue(audioRow) != "Wonderworld Of Hits"
+                    || Math.Abs((double)audioRowT.GetField("Duration").GetValue(audioRow) - 205.27) > 0.01
+                    || (string)audioRowT.GetField("CoverUrl").GetValue(audioRow) != "http://imge.kugou.com/stdmusic/480/20190129/x.jpg")
+                { Fail("kugou audio metadata parse mismatch: " + audioRowT.GetField("Title").GetValue(audioRow) + " / " + audioRowT.GetField("Artist").GetValue(audioRow) + " / " + audioRowT.GetField("CoverUrl").GetValue(audioRow) + " / " + audioRowT.GetField("Duration").GetValue(audioRow)); return; }
+                var infoOnly = parseAudio.Invoke(null, new object[] { infoBody, new Dictionary<string, object> { { "status", 1 }, { "data", new List<object>() } } }) as System.Collections.IDictionary;
+                object fallbackRow = (infoOnly != null && infoOnly.Contains("f7efefaae7cbc945b51398046861033f")) ? infoOnly["f7efefaae7cbc945b51398046861033f"] : null;
+                var fallbackT = fallbackRow == null ? null : fallbackRow.GetType();
+                if (fallbackRow == null
+                    || (string)fallbackT.GetField("Title").GetValue(fallbackRow) != "失眠的夜 (女版)" || (string)fallbackT.GetField("Artist").GetValue(fallbackRow) != "韩可可" || (string)fallbackT.GetField("Album").GetValue(fallbackRow) != ""
+                    || (string)fallbackT.GetField("CoverUrl").GetValue(fallbackRow) != "" || Math.Abs((double)fallbackT.GetField("Duration").GetValue(fallbackRow) - 205.27) > 0.01)
+                { Fail("kugou audio metadata must fall back to audio_name split when kmr detail is empty"); return; }
+                Pass("kugou KRC decode/parse and search/url/lyric request shapes pass");
+            }
+            finally { try { File.Delete(tmp); } catch { } }
+        }
+
+        static void CheckKugouWiring(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo historyId = engineType.GetMethod("PlayableHistoryId", BindingFlags.NonPublic | BindingFlags.Static);
+            if (historyId == null) { Fail("kugou wiring: PlayableHistoryId missing"); return; }
+            if (!(bool)historyId.Invoke(null, new object[] { "0123456789abcdef0123456789abcdef" })
+                || (bool)historyId.Invoke(null, new object[] { "zzzz" })
+                || !(bool)historyId.Invoke(null, new object[] { "123456789" })
+                || !(bool)historyId.Invoke(null, new object[] { "0123456789abcdef01234567" }))
+            { Fail("kugou wiring: PlayableHistoryId must accept 32-hex hashes plus the existing 24-hex and numeric ids"); return; }
+            MethodInfo checkpoint = engineType.GetMethod("TrackFromCheckpoint", BindingFlags.NonPublic | BindingFlags.Static);
+            var row = new Dictionary<string, object> { { "id", "0123456789abcdef0123456789abcdef" }, { "title", "t" }, { "artist", "a" }, { "album", "al" }, { "duration", 200.0 }, { "path", "" }, { "cover", "" }, { "source", "kugou" } };
+            object track = checkpoint?.Invoke(null, new object[] { row });
+            if (track == null || (string)track.GetType().GetField("Source").GetValue(track) != "kugou") { Fail("kugou wiring: TrackFromCheckpoint must keep source"); return; }
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string view = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            string cover = File.ReadAllText(SourceOf("src", "CoverService.cs"));
+            string login = File.ReadAllText(SourceOf("src", "LoginWindow.cs"));
+            if (!engine.Contains("KugouSearchPage(keyword, 0)") || !engine.Contains("KugouSearchPage(keyword, offset)")
+                || !engine.Contains("IsKugouTrack(track) ? KugouStream(track, _playbackQuality ?? _quality)")
+                || !engine.Contains("Kugou.LyricsFor(song")
+                || !engine.Contains("KugouTopPlaylistsPage(offset, exclude)")
+                || !engine.Contains("KugouStream(track, _playbackQuality ?? _quality)")
+                || !engine.Contains("KugouStream(nextTrack, quality)")
+                || !engine.Contains("static string[] KugouQualityChain(string quality)")
+                || !engine.Contains("Kugou.PrivilegeLite(hash, 0)")
+                || !engine.Contains("Kugou.SongUrlAuth(hash, 0, songAuth, openTime, quality)")
+                || !engine.Contains("KugouStreamAuth(hash, auth, kugouQuality, out bool authInvalid)")
+                || !engine.Contains("case \"hires\":")
+                || !engine.Contains("case \"lossless\":")
+                || !engine.Contains("const int KugouTopPageSize = 40;")
+                || !engine.Contains("OrderBy(x => Util.Long(x.row, \"sort\", 0L))")
+                || !engine.Contains("KugouPlaylistTracks(playlist.Id)")
+                || !engine.Contains("previewSource == \"kugou\" ? KugouPlaylistTracks(id)")
+                || !engine.Contains("FetchKugouNickname(")
+                || !engine.Contains("KugouLoginErrorMessage(")
+                || !engine.Contains("api.Code == 34175")
+                || !engine.Contains("list_create_gid")
+                || !engine.Contains("KugouEverydayTracks()")
+                || !engine.Contains("RefreshKugouAccount(")
+                || !engine.Contains("PollKugouLogin()")
+                || !engine.Contains("BeginKugouQrLogin()")
+                || !engine.Contains("SetSearchSource")
+                || !engine.Contains("ncm_search_source_pick.txt")
+                || !engine.Contains("酷狗曲目需要插件接管播放，请先退出网易云在线助手")
+                || !view.Contains("_engine.SetSearchSource(\"kugou\")")
+                || !login.Contains("_engine.BeginKugouQrLogin()")
+                || !cover.Contains("IsKugouHost"))
+            { Fail("kugou wiring: Engine/PlayerView/CoverService dispatch seams missing"); return; }
+            Type uiState = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            if (uiState.GetField("SearchSource") == null || asm.GetType("Hd2Qd.HD2Music.Track", true).GetField("Source") == null)
+            { Fail("kugou wiring: UiState.SearchSource or Track.Source missing"); return; }
+            // recent history entries carry cover/album/duration through disk roundtrip
+            object eng = engineOf(asm);
+            string tmpRoot = Path.Combine(Path.GetTempPath(), "hd2qd-kghist-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpRoot);
+            try
+            {
+                engineType.GetField("Root").SetValue(eng, tmpRoot);
+                var nfInst = BindingFlags.Instance | BindingFlags.NonPublic;
+                engineType.GetField("_historyAt", nfInst).SetValue(eng, DateTime.MinValue);
+                Type trackT = asm.GetType("Hd2Qd.HD2Music.Track", true);
+                object histTrack = Activator.CreateInstance(trackT);
+                trackT.GetField("Id").SetValue(histTrack, "b04ed0f01abbb62b9d22ec4616ed8afe");
+                trackT.GetField("Title").SetValue(histTrack, "T");
+                trackT.GetField("Artist").SetValue(histTrack, "A");
+                trackT.GetField("Album").SetValue(histTrack, "Al");
+                trackT.GetField("Duration").SetValue(histTrack, 123.4);
+                trackT.GetField("CoverUrl").SetValue(histTrack, "http://imge.kugou.com/x.jpg");
+                trackT.GetField("Source").SetValue(histTrack, "kugou");
+                engineType.GetMethod("RecordHistory", nfInst).Invoke(eng, new object[] { histTrack, false });
+                string histFile = Path.Combine(tmpRoot, "ncm_playback_history.json");
+                if (!File.Exists(histFile)) { Fail("history file was not written to the temp root"); return; }
+                string histText = File.ReadAllText(histFile);
+                if (!histText.Contains("\"cover\":\"http://imge.kugou.com/x.jpg\"") || !histText.Contains("\"album\":\"Al\"") || !histText.Contains("\"duration\":123.4"))
+                { Fail("recent history rows must persist cover/album/duration: " + histText); return; }
+                engineType.GetField("_historyAt", nfInst).SetValue(eng, DateTime.MinValue);
+                engineType.GetMethod("LoadHistory", nfInst).Invoke(eng, null);
+                var recentList = (System.Collections.IList)engineType.GetField("_recent", nfInst).GetValue(eng);
+                if (recentList.Count != 1) { Fail("LoadHistory did not read the recent row: " + recentList.Count); return; }
+                object re = recentList[0];
+                var reT = re.GetType();
+                if ((string)reT.GetField("CoverUrl").GetValue(re) != "http://imge.kugou.com/x.jpg"
+                    || (string)reT.GetField("Album").GetValue(re) != "Al"
+                    || Math.Abs((double)reT.GetField("Duration").GetValue(re) - 123.4) > 0.01)
+                { Fail("LoadHistory dropped cover/album/duration"); return; }
+                File.WriteAllText(histFile, "{\"version\":1,\"checkpoint\":null,\"recent\":[{\"id\":\"123\",\"title\":\"t\",\"artist\":\"a\",\"path\":\"\",\"source\":\"kugou\"}]}");
+                engineType.GetMethod("LoadHistory", nfInst).Invoke(eng, null);
+                recentList = (System.Collections.IList)engineType.GetField("_recent", nfInst).GetValue(eng);
+                if (recentList.Count != 1) { Fail("LoadHistory dropped an old-format recent row: " + recentList.Count); return; }
+                re = recentList[0];
+                if ((string)reT.GetField("CoverUrl").GetValue(re) != "" || (string)reT.GetField("Album").GetValue(re) != "" || (double)reT.GetField("Duration").GetValue(re) != 0.0)
+                { Fail("old history rows must default missing cover/album/duration"); return; }
+            }
+            finally { try { Directory.Delete(tmpRoot, true); } catch { } }
+            if (!engine.Contains("KugouTrackNames(") || !engine.Contains("\"cover\", x.CoverUrl")
+                || !engine.Contains("\"album\", x.Album") || !engine.Contains("\"duration\", x.Duration"))
+            { Fail("kugou history wiring: KugouTrackNames or recent metadata persistence is missing"); return; }
+            string neteaseSource = File.ReadAllText(SourceOf("src", "NeteaseClient.cs"));
+            string viewSource = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            if (!neteaseSource.Contains("\"rv\", 0") || !neteaseSource.Contains("romalrc") || !neteaseSource.Contains("yromalrc")
+                || !viewSource.Contains("line.Romanization"))
+            { Fail("lyric romanization wiring missing in NeteaseClient or PlayerView"); return; }
+            Type neteaseT = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            MethodInfo payload = neteaseT.GetMethod("PasswordPayload", BindingFlags.NonPublic | BindingFlags.Static);
+            if (payload == null) { Fail("NeteaseClient.PasswordPayload is missing"); return; }
+            var pp = payload.Invoke(null, new object[] { " user@example.com ", "secret" }) as Dictionary<string, object>;
+            if (pp == null || (string)pp["username"] != "user@example.com" || (string)pp["password"] != "5ebe2294ecd0e0f08eab7690d2a6ee69" || (string)pp["rememberLogin"] != "true")
+            { Fail("NeteaseClient.PasswordPayload must md5 the password and trim the account"); return; }
+            string neteaseText = File.ReadAllText(SourceOf("src", "NeteaseClient.cs"));
+            string loginText = File.ReadAllText(SourceOf("src", "LoginWindow.cs"));
+            if (!neteaseText.Contains("PasswordLogin(") || !neteaseText.Contains("/api/login")
+                || !engine.Contains("NeteasePasswordLogin(") || !loginText.Contains("Tab(\"password\""))
+            { Fail("NetEase password login wiring is missing"); return; }
+            string kgClientText = File.ReadAllText(SourceOf("src", "KugouClient.cs"));
+            if (!kgClientText.Contains("LoginByToken(") || !kgClientText.Contains("login_by_token") || !kgClientText.Contains("AdoptLoginData(result, encryptParams.Value, slot)")
+                || !kgClientText.Contains("LastLoginAdopted")
+                || !engine.Contains("KugouTokenLogin(") || !engine.Contains("Kugou.LastLoginAdopted")
+                || !loginText.Contains("KugouTab(\"kugou-token\"") || !loginText.Contains("_engine.KugouTokenLogin("))
+            { Fail("Kugou token login wiring is missing"); return; }
+            MethodInfo parsePhone = engineType.GetMethod("ParseKugouPhone", BindingFlags.NonPublic | BindingFlags.Static);
+            if (parsePhone == null) { Fail("Engine.ParseKugouPhone is missing"); return; }
+            if ((string)parsePhone.Invoke(null, new object[] { "+86 13800000000" }) != "13800000000"
+                || (string)parsePhone.Invoke(null, new object[] { "13800000000" }) != "13800000000"
+                || (string)parsePhone.Invoke(null, new object[] { "+1 4155550123" }) != ""
+                || (string)parsePhone.Invoke(null, new object[] { "abc" }) != "")
+            { Fail("Engine.ParseKugouPhone must accept +86 prefix and reject other countries"); return; }
+            MethodInfo parseAccounts = engineType.GetMethod("ParseKugouAccounts", BindingFlags.NonPublic | BindingFlags.Static);
+            Type kgExT = asm.GetType("Hd2Qd.HD2Music.KugouApiException", true);
+            Type kgRespT = asm.GetType("Hd2Qd.HD2Music.KugouResponse", true);
+            if (parseAccounts == null) { Fail("Engine.ParseKugouAccounts is missing"); return; }
+            object kgResp = Activator.CreateInstance(kgRespT);
+            kgRespT.GetField("Body").SetValue(kgResp, new Dictionary<string, object> { { "data", new Dictionary<string, object> { { "info_list", new List<object> { new Dictionary<string, object> { { "userid", "1001" }, { "nickname", "熊" }, { "p_grade", "9" } } } } } } });
+            object kgEx = Activator.CreateInstance(kgExT, new object[] { "x", (int?)34175, "", kgResp });
+            var acct = (System.Collections.IList)parseAccounts.Invoke(null, new object[] { kgEx });
+            if (acct == null || acct.Count != 1
+                || (string)acct[0].GetType().GetField("UserId").GetValue(acct[0]) != "1001"
+                || (string)acct[0].GetType().GetField("Nickname").GetValue(acct[0]) != "熊"
+                || (string)acct[0].GetType().GetField("Grade").GetValue(acct[0]) != "9")
+            { Fail("Engine.ParseKugouAccounts must read info_list choices"); return; }
+            if (((System.Collections.IList)parseAccounts.Invoke(null, new object[] { new InvalidOperationException("x") })).Count != 0)
+            { Fail("ParseKugouAccounts must return empty for non-Kugou exceptions"); return; }
+            if (!engine.Contains("KugouChooseAccount(") || !engine.Contains("暂时无法查询酷狗扫码状态：")
+                || !loginText.Contains("_kgAccountHost") || !loginText.Contains("KugouChooseAccount(")
+                || !viewSource.Contains("\"登录酷狗\""))
+            { Fail("kugou login UX wiring (accounts, tooltip, QR poll notice) is missing"); return; }
+            MethodInfo riskId = engineType.GetMethod("KugouRiskEventId", BindingFlags.NonPublic | BindingFlags.Static);
+            if (riskId == null) { Fail("Engine.KugouRiskEventId is missing"); return; }
+            Type kgApiT = asm.GetType("Hd2Qd.HD2Music.KugouApiException", true);
+            Type kgRespT2 = asm.GetType("Hd2Qd.HD2Music.KugouResponse", true);
+            object resp1 = Activator.CreateInstance(kgRespT2);
+            kgRespT2.GetField("SsaCode").SetValue(resp1, "evt9");
+            object api1 = Activator.CreateInstance(kgApiT, new object[] { "x", (int?)20028, "", resp1 });
+            if ((string)riskId.Invoke(null, new object[] { api1 }) != "evt9") { Fail("KugouRiskEventId must read Response.SsaCode"); return; }
+            object resp2 = Activator.CreateInstance(kgRespT2);
+            kgRespT2.GetField("Body").SetValue(resp2, new Dictionary<string, object> { { "ssaCode", "E7" } });
+            object api2 = Activator.CreateInstance(kgApiT, new object[] { "x", (int?)20028, "", resp2 });
+            if ((string)riskId.Invoke(null, new object[] { api2 }) != "E7") { Fail("KugouRiskEventId must fall back to body ssaCode"); return; }
+            if ((string)riskId.Invoke(null, new object[] { new InvalidOperationException("x") }) != "") { Fail("KugouRiskEventId must ignore non-Kugou exceptions"); return; }
+            MethodInfo riskHtml = engineType.GetMethod("RiskPageHtml", BindingFlags.NonPublic | BindingFlags.Static);
+            if (riskHtml == null) { Fail("Engine.RiskPageHtml is missing"); return; }
+            string html = (string)riskHtml.Invoke(null, new object[] { "12345\"<x>'" });
+            if (!html.Contains("turing.captcha.qcloud.com/TCaptcha.js") || !html.Contains("KGCodeTX|") || !html.Contains("txappid")
+                || !html.Contains("12345x") || html.Contains("<x>"))
+            { Fail("RiskPageHtml must embed a sanitized txappid and the Tencent captcha loader"); return; }
+            foreach (string anchor in new[] { "HandleKugouRisk(", "KugouRiskSubmit(", "KugouRiskCancel(", "OpenKugouRiskPage(", "kg_verify.html", "KugouRiskStage = _kgRiskStage", "retry != null && (current == null || current())" })
+            {
+                if (!engine.Contains(anchor)) { Fail("risk engine wiring missing anchor: " + anchor); return; }
+            }
+            int hookCalls = Regex.Matches(engine, "HandleKugouRisk\\(").Count;
+            if (hookCalls < 15) { Fail("expected HandleKugouRisk at the definition and 14 call sites, found " + hookCalls); return; }
+            if (!engine.Contains("() => StartPlayAt(index, position, keepResumeAttempts)") || !engine.Contains("() => Search(keyword)")
+                || !engine.Contains("StartKugouDeviceRegister()") || !engine.Contains("Kugou.RegisterDev()")
+                || !engine.Contains("KugouRiskEventId(ex)"))
+            { Fail("risk hooks or startup device registration are missing"); return; }
+            // risk retry guards: dedupe same event, pause QR polling while a risk is pending
+            object riskEng = engineOf(asm);
+            var rf = BindingFlags.Instance | BindingFlags.NonPublic;
+            object evResp = Activator.CreateInstance(kgRespT2);
+            kgRespT2.GetField("SsaCode").SetValue(evResp, "evtD");
+            object evEx = Activator.CreateInstance(kgApiT, new object[] { "x", (int?)20028, "", evResp });
+            MethodInfo handleRisk = engineType.GetMethod("HandleKugouRisk", rf);
+            if (handleRisk == null) { Fail("Engine.HandleKugouRisk is missing"); return; }
+            int retryRuns = 0;
+            Func<bool> stale = () => false;
+            Action retryStale = () => { retryRuns++; };
+            if (!(bool)handleRisk.Invoke(riskEng, new object[] { evEx, stale, retryStale })) { Fail("HandleKugouRisk must accept a Kugou risk exception"); return; }
+            int serial1 = (int)engineType.GetField("_kgRiskSerial", rf).GetValue(riskEng);
+            handleRisk.Invoke(riskEng, new object[] { evEx, stale, retryStale });
+            if ((int)engineType.GetField("_kgRiskSerial", rf).GetValue(riskEng) != serial1) { Fail("HandleKugouRisk must dedupe the same pending event id"); return; }
+            object evResp2 = Activator.CreateInstance(kgRespT2);
+            kgRespT2.GetField("SsaCode").SetValue(evResp2, "evtE");
+            object evEx2 = Activator.CreateInstance(kgApiT, new object[] { "x", (int?)20028, "", evResp2 });
+            handleRisk.Invoke(riskEng, new object[] { evEx2, stale, retryStale });
+            if ((int)engineType.GetField("_kgRiskSerial", rf).GetValue(riskEng) == serial1 || (string)engineType.GetField("_kgRiskEventId", rf).GetValue(riskEng) != "evtE") { Fail("HandleKugouRisk must replace a pending event when the event id changes"); return; }
+            var qObj = (System.Collections.Concurrent.BlockingCollection<Action>)engineType.GetField("_queue", rf).GetValue(riskEng);
+            while (qObj.TryTake(out _)) { }
+            engineType.GetField("_kgKey", rf).SetValue(riskEng, "qk1");
+            engineType.GetField("_kgNextScan", rf).SetValue(riskEng, 0.0);
+            engineType.GetMethod("PollKugouLogin", rf).Invoke(riskEng, null);
+            if ((double)engineType.GetField("_kgNextScan", rf).GetValue(riskEng) != 0.0) { Fail("PollKugouLogin must pause while a risk challenge is pending"); return; }
+            // risk verification: stale retry is dropped and the retry notice is cleared; current retry runs
+            object subEng = engineOf(asm);
+            var sideDtField = engineType.GetField("KugouSideDtSource", BindingFlags.Static | BindingFlags.NonPublic);
+            if (sideDtField == null) { Fail("Engine.KugouSideDtSource seam is missing"); return; }
+            int sideCalls = 0;
+            string sideCode = "";
+            int sideType = 0;
+            sideDtField.SetValue(null, (Func<string, int, string, Dictionary<string, object>>)((eid, vt, code) =>
+            {
+                sideCalls++;
+                sideType = vt;
+                sideCode = code;
+                return new Dictionary<string, object> { { "status", 1 } };
+            }));
+            try
+            {
+                Action bump = () => { retryRuns++; };
+                handleRisk.Invoke(subEng, new object[] { evEx, stale, bump });
+                var subQ = (System.Collections.Concurrent.BlockingCollection<Action>)engineType.GetField("_queue", rf).GetValue(subEng);
+                while (subQ.TryTake(out _)) { }
+                engineType.GetField("_kgRiskStage", rf).SetValue(subEng, "need_code");
+                engineType.GetField("_kgRiskType", rf).SetValue(subEng, 32);
+                int before = retryRuns;
+                engineType.GetMethod("KugouRiskSubmit", BindingFlags.Instance | BindingFlags.Public).Invoke(subEng, new object[] { "123456" });
+                if (!subQ.TryTake(out Action verifyAction) || verifyAction == null) { Fail("KugouRiskSubmit did not post the verify action"); return; }
+                verifyAction();
+                if (sideCalls != 1 || sideType != 32 || sideCode != "123456") { Fail("KugouRiskSubmit must call SideDt with the event/type/code"); return; }
+                if (retryRuns != before) { Fail("a stale risk retry must be dropped"); return; }
+                if ((string)engineType.GetField("_kgRiskEventId", rf).GetValue(subEng) != "") { Fail("risk state must clear after verification"); return; }
+                string noticeAfterStale = (string)engineType.GetField("_notice", rf).GetValue(subEng) ?? "";
+                if (noticeAfterStale.Length != 0) { Fail("stale retry must clear the risk notice: " + noticeAfterStale); return; }
+                Func<bool> fresh = () => true;
+                handleRisk.Invoke(subEng, new object[] { evEx, fresh, bump });
+                while (subQ.TryTake(out _)) { }
+                engineType.GetField("_kgRiskStage", rf).SetValue(subEng, "need_code");
+                engineType.GetField("_kgRiskType", rf).SetValue(subEng, 32);
+                before = retryRuns;
+                engineType.GetMethod("KugouRiskSubmit", BindingFlags.Instance | BindingFlags.Public).Invoke(subEng, new object[] { "654321" });
+                if (!subQ.TryTake(out verifyAction) || verifyAction == null) { Fail("KugouRiskSubmit did not post the second verify action"); return; }
+                verifyAction();
+                if (retryRuns != before + 1) { Fail("a current risk retry must run after verification"); return; }
+                string noticeAfterFresh = (string)engineType.GetField("_notice", rf).GetValue(subEng) ?? "";
+                if (noticeAfterFresh.Length != 0) { Fail("successful verification must clear the retry notice: " + noticeAfterFresh); return; }
+            }
+            finally { sideDtField.SetValue(null, null); }
+            if (!engine.Contains("KugouFmTracks(") || !engine.Contains("PersonalFm(") || !engine.Contains("ParseKugouFmTracks(") || !engine.Contains("_fmKugou") || engine.Contains("酷狗私人 FM 暂不支持"))
+            { Fail("Kugou private FM wiring is missing or still reports unsupported"); return; }
+            // NetEase-only entries disable in the nav rail when NetEase is not logged in
+            object uiEng = engineOf(asm);
+            object uiSnap = engineType.GetMethod("Snapshot").Invoke(uiEng, null);
+            if (uiSnap.GetType().GetField("NeteaseLoggedIn") == null) { Fail("UiState.NeteaseLoggedIn is missing"); return; }
+            if ((bool)uiSnap.GetType().GetField("NeteaseLoggedIn").GetValue(uiSnap)) { Fail("NeteaseLoggedIn must be false without a NetEase session"); return; }
+            Type sessionT = asm.GetType("Hd2Qd.HD2Music.Session", true);
+            object ses = Activator.CreateInstance(sessionT, new object[] { Path.Combine(Path.GetTempPath(), "hd2qd-parity-session.json"), "MUSIC_U=abc" });
+            object nc = Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true), new object[] { ses });
+            var apiField = engineType.GetField("Api");
+            try
+            {
+                apiField.SetValue(uiEng, nc);
+                object snap2 = engineType.GetMethod("Snapshot").Invoke(uiEng, null);
+                if (!(bool)snap2.GetType().GetField("NeteaseLoggedIn").GetValue(snap2)) { Fail("NeteaseLoggedIn must reflect a MUSIC_U session"); return; }
+            }
+            finally { apiField.SetValue(uiEng, null); }
+            Type navType = asm.GetType("Hd2Qd.HD2Music.NavRail", true);
+            var navClicks = new List<string>();
+            object nav = Activator.CreateInstance(navType, new object[] { new List<string> { "console", "radio", "together" }, "console", (Action<string>)(p => navClicks.Add(p)) });
+            navType.GetMethod("SetEnabled").Invoke(nav, new object[] { "radio", false });
+            var navItems = (System.Collections.IList)navType.GetField("_items", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(nav);
+            object radioItem = null;
+            foreach (object it in navItems) { if ((string)it.GetType().GetField("Page").GetValue(it) == "radio") { radioItem = it; break; } }
+            if (radioItem == null || (bool)radioItem.GetType().GetField("Enabled").GetValue(radioItem)) { Fail("NavRail.SetEnabled must disable the item"); return; }
+            var radioLabel = (TextBlock)radioItem.GetType().GetField("Label").GetValue(radioItem);
+            if (Math.Abs(radioLabel.Opacity - 0.4) > 0.001) { Fail("disabled nav item must render at low opacity: " + radioLabel.Opacity); return; }
+            navType.GetMethod("Select").Invoke(nav, new object[] { "radio" });
+            var radioRule = (Border)radioItem.GetType().GetField("Rule").GetValue(radioItem);
+            if (radioRule.Background != Brushes.Transparent) { Fail("a disabled nav item must not highlight as selected"); return; }
+            if (!viewSource.Contains("NeteaseLoggedIn") || !viewSource.Contains("NavRail.SetEnabled(\"radio\"") || !viewSource.Contains("NavRail.SetEnabled(\"together\""))
+            { Fail("PlayerView must disable radio/together nav entries when NetEase is not logged in"); return; }
+            Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 
         /// <summary>An HTTP error body carries the real NetEase code even when the transport
@@ -25185,6 +26155,50 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("login window: verification button and every status string follow English mode");
         }
 
+        static void CheckRiskWindowI18n(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type riskType = asm.GetType("Hd2Qd.HD2Music.RiskWindow", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words", true);
+            FieldInfo modeField = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo get = words.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo update = riskType.GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            if (modeField == null || get == null || update == null)
+            { Fail("risk window i18n: Update, I18n._mode or Words.Get is missing"); return; }
+            object engine = engineOf(asm);
+            engineType.GetField("_kgRiskEventId", nf).SetValue(engine, "evt1");
+            engineType.GetField("_kgRiskStage", nf).SetValue(engine, "need_code");
+            engineType.GetField("_kgRiskNotice", nf).SetValue(engine, "请输入短信验证码");
+            engineType.GetField("_kgRiskType", nf).SetValue(engine, 32);
+            object win = Activator.CreateInstance(riskType, engine);
+            var message = (TextBlock)riskType.GetField("_message", nf).GetValue(win);
+            var input = (TextBox)riskType.GetField("_input", nf).GetValue(win);
+            var openPage = (Button)riskType.GetField("_openPage", nf).GetValue(win);
+            string saved = (string)modeField.GetValue(null);
+            try
+            {
+                modeField.SetValue(null, "en");
+                update.Invoke(win, null);
+                if (message.Text != (string)get.Invoke(null, new object[] { "en", "请输入短信验证码" }))
+                { Fail("risk window message did not follow English mode: " + message.Text); return; }
+                if (input.Visibility != Visibility.Visible || openPage.Visibility != Visibility.Collapsed)
+                { Fail("risk window v_type 32 must show the input and hide the page button"); return; }
+                engineType.GetField("_kgRiskStage", nf).SetValue(engine, "need_captcha");
+                engineType.GetField("_kgRiskNotice", nf).SetValue(engine, "请在浏览器完成验证，然后把显示的验证字符串粘贴到这里");
+                engineType.GetField("_kgRiskType", nf).SetValue(engine, 23);
+                update.Invoke(win, null);
+                if (openPage.Visibility != Visibility.Visible) { Fail("risk window v_type 23 must show the reopen-page button"); return; }
+            }
+            finally
+            {
+                modeField.SetValue(null, saved);
+                try { ((Window)win).Close(); } catch { }
+            }
+            Pass("risk window: SMS/captcha stages switch controls and follow English mode");
+        }
+
         static void BuildWindows(Assembly asm)
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
@@ -29055,7 +30069,7 @@ namespace Hd2Qd.HD2Music.Verify
             int announceAt = startBody.IndexOf("AnnounceUnplayable(index, epoch);", StringComparison.Ordinal);
             int announceCheck = announceAt < 0 ? -1 : startBody.LastIndexOf("if (!PlayEpochCurrent(epoch))", announceAt, StringComparison.Ordinal);
             int announceEmpty = announceCheck < 0 ? -1 : startBody.LastIndexOf("if (string.IsNullOrEmpty(text))", announceCheck, StringComparison.Ordinal);
-            if (!startBody.Contains("LoadLyrics(track.Id, track.LocalPath, epoch);")
+            if (!startBody.Contains("LoadLyrics(track, epoch);")
                 || startGate < 0 || playerStart < startGate || startStale < playerStart
                 || startIf < startStale || streamWrite < startIf
                 || announceEmpty < 0 || announceCheck < announceEmpty || announceAt < announceCheck
@@ -29958,7 +30972,7 @@ namespace Hd2Qd.HD2Music.Verify
         static void CheckLyricPreview(Assembly asm)
         {
             string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string load = MethodBody(engineSource, "private void LoadLyrics(string song, string localPath = \"\", int playEpoch = int.MinValue)");
+            string load = MethodBody(engineSource, "private void LoadLyrics(Track track, int playEpoch = int.MinValue)");
             string publishBody = MethodBody(engineSource, "private void Publish()");
             if (load == null || publishBody == null
                 || !load.Contains("_lyricsRevisionTick++")
@@ -30067,8 +31081,9 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             ParameterInfo[] loadArgs = loadLyrics.GetParameters();
-            if (loadArgs.Length != 3 || loadArgs[2].ParameterType != typeof(int)
-                || !loadArgs[2].IsOptional || (int)loadArgs[2].DefaultValue != int.MinValue)
+            if (loadArgs.Length != 2 || loadArgs[0].ParameterType != asm.GetType("Hd2Qd.HD2Music.Track")
+                || loadArgs[1].ParameterType != typeof(int)
+                || !loadArgs[1].IsOptional || (int)loadArgs[1].DefaultValue != int.MinValue)
             {
                 Fail("lyric preview: LoadLyrics must keep the optional int playEpoch = int.MinValue parameter");
                 return;
@@ -30095,8 +31110,9 @@ namespace Hd2Qd.HD2Music.Verify
                 engineType.GetField("_index", f).SetValue(engine, 0);
                 string lrc = Path.Combine(root, "song.lrc");
                 File.WriteAllText(lrc, "[00:00.00]第一句\n[00:12.345]second line\n", Encoding.UTF8);
+                Func<string, object> localTrack = path => { object t = Activator.CreateInstance(trackType); trackType.GetField("Id").SetValue(t, "song-1"); trackType.GetField("LocalPath").SetValue(t, path); return t; };
 
-                loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                loadLyrics.Invoke(engine, new object[] { localTrack(lrc), int.MinValue });
                 string previewFile = Path.Combine(root, "ncm_lyric_preview.txt");
                 if (!File.Exists(previewFile))
                 {
@@ -30118,7 +31134,7 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 int liveEpoch = (int)playEpochField.GetValue(engine);
-                loadLyrics.Invoke(engine, new object[] { "song-1", lrc, liveEpoch - 1 });
+                loadLyrics.Invoke(engine, new object[] { localTrack(lrc), liveEpoch - 1 });
                 if ((int)tickField.GetValue(engine) != 1
                     || !string.Equals(revisionField.GetValue(engine) as string, revision, StringComparison.Ordinal)
                     || !string.Equals(File.ReadAllText(previewFile), preview, StringComparison.Ordinal))
@@ -30164,7 +31180,7 @@ namespace Hd2Qd.HD2Music.Verify
                         Fail("lyric preview: PreviewIncludesTranslation must be true for mod version 1.5.4");
                         return;
                     }
-                    loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                    loadLyrics.Invoke(engine, new object[] { localTrack(lrc), int.MinValue });
                     string rev4 = revisionField.GetValue(engine) as string ?? "";
                     preview = File.ReadAllText(previewFile);
                     if (rev4 != "song-1|2|2" || !preview.Contains("0.000\t第一句\t\n")
@@ -30186,7 +31202,7 @@ namespace Hd2Qd.HD2Music.Verify
                         Fail("lyric preview: PreviewIncludesTranslation must be false for mod version 1.5.3");
                         return;
                     }
-                    loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                    loadLyrics.Invoke(engine, new object[] { localTrack(lrc), int.MinValue });
                     string rev3 = revisionField.GetValue(engine) as string ?? "";
                     preview = File.ReadAllText(previewFile);
                     if (rev3 != "song-1|2|3" || !preview.Contains("0.000\t第一句\n")
@@ -30820,7 +31836,7 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string load = MethodBody(engine, "private void LoadLyrics(string song, string localPath = \"\", int playEpoch = int.MinValue)");
+            string load = MethodBody(engine, "private void LoadLyrics(Track track, int playEpoch = int.MinValue)");
             if (load == null)
             {
                 Fail("audit guards: LoadLyrics signature changed");

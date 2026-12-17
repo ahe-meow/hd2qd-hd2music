@@ -154,6 +154,12 @@ internal static class CoverService
 			return false;
 		}
 		string host = result.Host;
+		if (IsKugouHost(host))
+		{
+			// Kugou covers are plain CDN URLs (imge.kugou.com/stdmusic/480/...): no param rewrite.
+			uri = result;
+			return true;
+		}
 		if (!host.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase) && !(host == "music.126.net") && !host.EndsWith(".music.163.com", StringComparison.OrdinalIgnoreCase) && !(host == "music.163.com"))
 		{
 			return false;
@@ -165,12 +171,19 @@ internal static class CoverService
 		return true;
 	}
 
+	static bool IsKugouHost(string host)
+	{
+		return host == "kugou.com" || host.EndsWith(".kugou.com", StringComparison.OrdinalIgnoreCase);
+	}
+
 	private static byte[] Download(Uri uri, bool thumbnail)
 	{
-		Uri address = new UriBuilder(uri)
-		{
-			Query = (thumbnail ? "param=256y256" : "param=512y512")
-		}.Uri;
+		Uri address = IsKugouHost(uri.Host)
+			? uri
+			: new UriBuilder(uri)
+			{
+				Query = (thumbnail ? "param=256y256" : "param=512y512")
+			}.Uri;
 		HttpWebRequest httpWebRequest = (HttpWebRequest)WebRequest.Create(address);
 		if (HttpProxyHelper.TryGet(address, out WebProxy proxy))
 		{

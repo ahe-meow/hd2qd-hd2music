@@ -16,6 +16,10 @@ public sealed class Track
 
 	public string CoverUrl = "";
 
+	/// <summary>Online source id: "" or "netease" is NetEase, "kugou" is Kugou Music. Older
+	/// queue/history files carry no source and default to NetEase.</summary>
+	public string Source = "";
+
 	/// <summary>Non-empty for local-library tracks: the file path handed to the decoder.</summary>
 	public string LocalPath = "";
 

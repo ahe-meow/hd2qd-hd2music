@@ -110,16 +110,18 @@ internal static class Lyrics
 		return list;
 	}
 
-	public static List<LyricLine> Build(string wordText, string text, string translationText)
+	public static List<LyricLine> Build(string wordText, string text, string translationText, string romanizationText = null)
 	{
 		List<LyricLine> list = WordLyrics(wordText);
 		List<KeyValuePair<double, string>> rows = Timed(translationText);
+		List<KeyValuePair<double, string>> romaRows = Timed(romanizationText);
 		List<LyricLine> list2 = new List<LyricLine>();
 		if (list.Count > 0)
 		{
 			foreach (LyricLine item in list)
 			{
 				item.Translation = Nearest(rows, item.At);
+				item.Romanization = Nearest(romaRows, item.At);
 				list2.Add(item);
 			}
 			return list2;
@@ -130,7 +132,8 @@ internal static class Lyrics
 			{
 				At = item2.Key,
 				Text = item2.Value,
-				Translation = Nearest(rows, item2.Key)
+				Translation = Nearest(rows, item2.Key),
+				Romanization = Nearest(romaRows, item2.Key)
 			});
 		}
 		return list2;
@@ -158,6 +161,152 @@ internal static class Lyrics
 			return "";
 		}
 		return result;
+	}
+
+	private static readonly Regex KrcLine = new Regex("^\\[(\\d+),(\\d+)\\](.*)$", RegexOptions.Compiled);
+
+	private static readonly Regex KrcWord = new Regex("<(\\d+),(\\d+),\\d+>([^<]*)", RegexOptions.Compiled);
+
+	private static readonly Regex KrcTags = new Regex("<[^>]*>", RegexOptions.Compiled);
+
+	/// <summary>KRC lyrics (Kugou): line [start,dur]&lt;wordOffset,wordDur,0&gt;text..., plus a
+	/// [language:base64] header whose JSON content type 1 is the line-by-line translation.</summary>
+	public static List<LyricLine> Krc(string text)
+	{
+		var lines = new List<LyricLine>();
+		if (string.IsNullOrEmpty(text))
+		{
+			return lines;
+		}
+		string[] rows = text.Replace("\r\n", "\n").Split('\n');
+		List<string> translation = null;
+		List<string> romanization = null;
+		foreach (string row in rows)
+		{
+			if (row.StartsWith("[language:", StringComparison.Ordinal))
+			{
+				int end = row.IndexOf(']');
+				if (end > 10)
+				{
+					string language = row.Substring(10, end - 10);
+					translation = KrcLanguage(language, 1L, false);
+					romanization = KrcLanguage(language, 0L, true);
+				}
+				break;
+			}
+		}
+		foreach (string row in rows)
+		{
+			Match match = KrcLine.Match(row);
+			if (!match.Success)
+			{
+				continue;
+			}
+			long startMs;
+			if (!long.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out startMs))
+			{
+				continue;
+			}
+			string content = match.Groups[3].Value;
+			var words = new List<LyricWord>();
+			var builder = new StringBuilder();
+			foreach (Match word in KrcWord.Matches(content))
+			{
+				long offsetMs;
+				if (!long.TryParse(word.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out offsetMs))
+				{
+					continue;
+				}
+				string piece = Util.Clean(word.Groups[3].Value);
+				if (piece.Length == 0)
+				{
+					continue;
+				}
+				words.Add(new LyricWord { At = Math.Max(0.0, (double)(startMs + offsetMs) / 1000.0), Text = piece });
+				builder.Append(piece);
+			}
+			if (words.Count == 0)
+			{
+				string plain = Util.Clean(KrcTags.Replace(content, ""));
+				if (plain.Trim().Length == 0)
+				{
+					continue;
+				}
+				words.Add(new LyricWord { At = Math.Max(0.0, (double)startMs / 1000.0), Text = plain });
+				builder.Append(plain);
+			}
+			lines.Add(new LyricLine
+			{
+				At = Math.Max(0.0, (double)startMs / 1000.0),
+				Text = Util.Clean(builder.ToString()),
+				Words = words
+			});
+		}
+		if (translation != null)
+		{
+			for (int i = 0; i < lines.Count && i < translation.Count; i++)
+			{
+				lines[i].Translation = Util.Clean(translation[i]);
+			}
+		}
+		if (romanization != null)
+		{
+			for (int i = 0; i < lines.Count && i < romanization.Count; i++)
+			{
+				lines[i].Romanization = Util.Clean(romanization[i]);
+			}
+		}
+		lines.Sort((LyricLine a, LyricLine b) => a.At.CompareTo(b.At));
+		return lines;
+	}
+
+	static List<string> KrcLanguage(string base64, long type, bool joinParts)
+	{
+		try
+		{
+			byte[] bytes = Convert.FromBase64String(base64);
+			Dictionary<string, object> root = Util.Obj(Util.Parse(Encoding.UTF8.GetString(bytes)));
+			if (root == null)
+			{
+				return null;
+			}
+			foreach (object entry in Util.List(root.ContainsKey("content") ? root["content"] : null))
+			{
+				Dictionary<string, object> section = Util.Obj(entry);
+				if (section == null || Util.Long(section, "type", -1L) != type)
+				{
+					continue;
+				}
+				var result = new List<string>();
+				foreach (object line in Util.List(section.ContainsKey("lyricContent") ? section["lyricContent"] : null))
+				{
+					if (line is string single)
+					{
+						result.Add(single);
+						continue;
+					}
+					List<object> parts = Util.List(line);
+					if (joinParts)
+					{
+						StringBuilder joined = new StringBuilder();
+						foreach (object part in parts)
+						{
+							joined.Append(Convert.ToString(part, CultureInfo.InvariantCulture) ?? "");
+						}
+						result.Add(joined.ToString());
+					}
+					else
+					{
+						result.Add(parts.Count > 0 ? Convert.ToString(parts[0], CultureInfo.InvariantCulture) ?? "" : "");
+					}
+				}
+				return result;
+			}
+		}
+		catch
+		{
+		}
+		return null;
 	}
 
 	public static int IndexAt(List<LyricLine> rows, double position)

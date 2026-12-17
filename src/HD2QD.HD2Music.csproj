@@ -40,6 +40,10 @@
     <Compile Include="GameWatch.cs" />
     <Compile Include="HttpJson.cs" />
     <Compile Include="I18n.cs" />
+    <Compile Include="KugouClient.cs" />
+    <Compile Include="KugouCrypto.cs" />
+    <Compile Include="KugouDevice.cs" />
+    <Compile Include="KugouRisk.cs" />
     <Compile Include="LoginWindow.cs" />
     <Compile Include="LocalMetadata.cs" />
     <Compile Include="LyricLine.cs" />
@@ -62,6 +66,7 @@
     <Compile Include="QueueSnapshot.cs" />
     <Compile Include="RadioChannel.cs" />
     <Compile Include="RadioEpisode.cs" />
+    <Compile Include="RiskWindow.cs" />
     <Compile Include="Room.cs" />
     <Compile Include="RoomView.cs" />
     <Compile Include="RoomCrypto.cs" />

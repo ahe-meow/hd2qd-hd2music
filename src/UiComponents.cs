@@ -502,10 +502,13 @@ namespace Hd2Qd.HD2Music
             public string Page;
             public Border Rule;
             public TextBlock Label;
+            public Grid Cell;
+            public bool Enabled = true;
         }
 
         readonly List<Item> _items = new List<Item>();
         readonly Action<string> _onSelect;
+        string _selected = "";
 
         /// <summary>The rail's visual root, ready to be placed in the view's grid.</summary>
         public FrameworkElement Root { get; private set; }
@@ -552,11 +555,12 @@ namespace Hd2Qd.HD2Music
                     };
                     cell.Children.Add(rule);
                     cell.Children.Add(label);
-                    Item item = new Item { Page = page, Rule = rule, Label = label };
-                    cell.MouseEnter += delegate { cell.Background = Theme.Grid; };
+                    Item item = new Item { Page = page, Rule = rule, Label = label, Cell = cell };
+                    cell.MouseEnter += delegate { if (item.Enabled) cell.Background = Theme.Grid; };
                     cell.MouseLeave += delegate { cell.Background = Brushes.Transparent; };
                     UiComponents.MakeClickable(cell, delegate
                     {
+                        if (!item.Enabled) return;
                         if (_onSelect != null) _onSelect(item.Page);
                     });
                     _items.Add(item);
@@ -572,11 +576,44 @@ namespace Hd2Qd.HD2Music
         /// page switch, so the rail can never disagree with the visible page.</summary>
         public void Select(string page)
         {
+            _selected = page ?? "";
+            Apply();
+        }
+
+        /// <summary>A disabled entry ignores clicks and shows at the 0.4 disabled opacity in
+        /// Muted; it can never take the selection rule.</summary>
+        public void SetEnabled(string page, bool enabled)
+        {
             foreach (Item item in _items)
             {
-                bool active = string.Equals(item.Page, page, StringComparison.OrdinalIgnoreCase);
+                if (!string.Equals(item.Page, page, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (item.Enabled == enabled)
+                {
+                    continue;
+                }
+                item.Enabled = enabled;
+                item.Cell.Cursor = enabled ? Cursors.Hand : Cursors.Arrow;
+                item.Cell.Focusable = enabled;
+                KeyboardNavigation.SetIsTabStop(item.Cell, enabled);
+                if (!enabled)
+                {
+                    item.Cell.Background = Brushes.Transparent;
+                }
+            }
+            Apply();
+        }
+
+        void Apply()
+        {
+            foreach (Item item in _items)
+            {
+                bool active = item.Enabled && string.Equals(item.Page, _selected, StringComparison.OrdinalIgnoreCase);
                 item.Rule.Background = active ? Theme.Yellow : Brushes.Transparent;
                 item.Label.Foreground = active ? Theme.Ink : Theme.Muted;
+                item.Label.Opacity = item.Enabled ? 1.0 : 0.4;
             }
         }
     }

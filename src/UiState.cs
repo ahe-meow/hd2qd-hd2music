@@ -12,6 +12,13 @@ public sealed class LocalTrackView
 	public double Duration;
 }
 
+public sealed class KugouAccountChoice
+{
+	public string UserId = "";
+	public string Nickname = "";
+	public string Grade = "";
+}
+
 public sealed class UiState
 {
 	public string Account = "";
@@ -72,6 +79,27 @@ public sealed class UiState
 
 	public string SearchKeyword = "";
 
+	/// <summary>"netease" or "kugou": which online source the SEARCH page queries.</summary>
+	public string SearchSource = "netease";
+
+	public bool NeteaseLoggedIn;
+
+	public string KugouQrMatrix = "";
+
+	public string KugouQrResult = "";
+
+	public string KugouQrNotice = "";
+
+	public string KugouLoginNotice = "";
+
+	public List<KugouAccountChoice> KugouAccounts = new List<KugouAccountChoice>();
+
+	public string KugouRiskEventId = "";
+	public string KugouRiskStage = "";
+	public string KugouRiskNotice = "";
+	public int KugouRiskType;
+	public string KugouRiskTxAppId = "";
+
 	public string SearchState = "";
 
 	public string SearchMore = "";
@@ -116,6 +144,8 @@ public sealed class UiState
 	public string SmsStage = "";
 
 	public string SmsNotice = "";
+
+	public string PasswordNotice = "";
 
 	public string Key = "";
 

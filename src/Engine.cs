@@ -21,6 +21,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		public string Title = "";
 		public string Artist = "";
 		public string Path = "";
+		public string Source = "";
+		public string CoverUrl = "";
+		public string Album = "";
+		public double Duration;
 	}
 
 	private sealed class LocalTrack
@@ -196,6 +200,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	// Offline seams for the account refresh (saved login at Start, QR success and the manual
 	// refresh button). Verify pins one refresh in flight while a newer sign-in completes.
 	internal static Func<object> AccountRefreshSource;
+	internal static Func<string, int, string, Dictionary<string, object>> KugouSideDtSource;
 	internal static Func<string, object> PlaylistsRefreshSource;
 
 	/// <summary>Test seam for audio output enumeration; null uses WaveOut.Devices.</summary>
@@ -500,6 +505,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	// personal FM is a station, not a fixed playlist: /api/v1/radio/get returns one track at a
 	// time and the queue has to be refilled as it runs out. This guards against double fetches.
 	private volatile bool _fmRefilling;
+	private bool _fmKugou;
 
 	// radio/get answers 405 when a client hammers it. One fetch per interval, no exceptions.
 	private DateTime _fmLastFetch = DateTime.MinValue;
@@ -524,6 +530,33 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private int _searchSerial;
 
 	private string _searchKeyword = "";
+
+	// "netease" or "kugou": which online source the SEARCH page queries.
+	private string _searchSource = "netease";
+
+	private KugouClient _kugou;
+
+	// Kugou QR login state (separate from the NetEase login window state).
+	private string _kgKey = "";
+	private string _kgMatrix = "";
+	private string _kgQrResult = "";
+	private string _kgQrNotice = "";
+	private double _kgQrExpires;
+	private double _kgNextScan;
+	private long _kgGeneration;
+	private string _kgLoginNotice = "";
+	private string _kgSmsPhone = "";
+	private string _kgSmsCode = "";
+	private readonly List<KugouAccountChoice> _kgAccounts = new List<KugouAccountChoice>();
+	private string _kgRiskEventId = "";
+	private string _kgRiskStage = "";
+	private string _kgRiskNotice = "";
+	private int _kgRiskType;
+	private string _kgRiskTxAppId = "";
+	private Action _kgRiskRetry;
+	private Func<bool> _kgRiskStillCurrent;
+	private int _kgRiskSerial;
+	private long _kgAuthGeneration;
 
 	private string _searchState = "";
 
@@ -712,6 +745,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _smsNotice = "";
 
 	private string _cookieNotice = "";
+	private string _passwordNotice = "";
 
 	private Task<string> _mixTask;
 
@@ -790,6 +824,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			lock (_lock)
 			{
 				return _cookieNotice;
+			}
+		}
+	}
+
+	public string PasswordNotice
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _passwordNotice;
 			}
 		}
 	}
@@ -1531,6 +1576,25 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_mania.Scan();
 		}
 		NotebookBump();
+		StartKugouDeviceRegister();
+	}
+
+	void StartKugouDeviceRegister()
+	{
+		try
+		{
+			if (_lockedOut)
+			{
+				return;
+			}
+			if (string.IsNullOrEmpty(Kugou.Device.Slot(Kugou.Lite).Dfid))
+			{
+				Kugou.RegisterDev();
+			}
+		}
+		catch
+		{
+		}
 	}
 
 	public void Dispose()
@@ -2956,7 +3020,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					loaded.Add(new RecentEntry
 					{
 						Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
-						Artist = Util.Str(item, "artist"), Path = Util.Str(item, "path")
+						Artist = Util.Str(item, "artist"), Path = Util.Str(item, "path"),
+						Source = Util.Str(item, "source") ?? "",
+						CoverUrl = Util.Str(item, "cover") ?? "",
+						Album = Util.Str(item, "album") ?? "",
+						Duration = Util.Double(item, "duration", 0.0)
 					});
 				}
 			}
@@ -2996,12 +3064,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						{ "id", t.Id }, { "title", t.Title }, { "artist", t.Artist },
 						{ "album", t.Album }, { "duration", t.Duration }, { "path", t.LocalPath },
-						{ "cover", t.CoverUrl }
+						{ "cover", t.CoverUrl }, { "source", t.Source }
 					}).ToArray() }
 				};
 				recent = _recent.Take(RecentLimit).Select(x => new Dictionary<string, object>
 				{
-					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path }
+					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path },
+					{ "source", x.Source }, { "cover", x.CoverUrl }, { "album", x.Album }, { "duration", x.Duration }
 				}).ToArray();
 			}
 			_historyCheckpoint = checkpoint;
@@ -3035,7 +3104,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			_recent.Insert(0, new RecentEntry
 			{
-				Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath
+				Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath,
+				Source = track.Source ?? "",
+				CoverUrl = track.CoverUrl ?? "",
+				Album = track.Album ?? "",
+				Duration = track.Duration
 			});
 			while (_recent.Count > RecentLimit)
 			{
@@ -3052,11 +3125,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		WriteHistory();
 	}
 
-	/// <summary>A recent row is either a local track (24 hex characters) or a NetEase numeric
-	/// id. The old 24-hex-only guard silently ignored every online row in the recent list.</summary>
+	/// <summary>A recent row is either a local track (24 hex characters), a Kugou hash (32 hex
+	/// characters) or a NetEase numeric id. The old 24-hex-only guard silently ignored every
+	/// online row in the recent list.</summary>
 	internal static bool PlayableHistoryId(string id)
 	{
-		return RoomHex.Hex(id, 24, 24, null) || RoomHex.Hex(id, 1, 18, "[1-9][0-9]{0,17}");
+		return RoomHex.Hex(id, 24, 24, null) || RoomHex.Hex(id, 32, 32, null) || RoomHex.Hex(id, 1, 18, "[1-9][0-9]{0,17}");
 	}
 
 	static Track TrackFromCheckpoint(Dictionary<string, object> item)
@@ -3067,7 +3141,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
 			Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
 			Duration = Util.Double(item, "duration"), LocalPath = path,
-			CoverUrl = Util.Str(item, "cover") ?? ""
+			CoverUrl = Util.Str(item, "cover") ?? "",
+			Source = Util.Str(item, "source") ?? ""
 		};
 	}
 
@@ -3136,7 +3211,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				try
 				{
 					string[] ids = tracks.Where(t => string.IsNullOrEmpty(t.CoverUrl)
-						&& string.IsNullOrEmpty(t.LocalPath) && PlayableHistoryId(t.Id))
+						&& string.IsNullOrEmpty(t.LocalPath) && !IsKugouTrack(t) && PlayableHistoryId(t.Id))
 						.Select(t => t.Id).Distinct().ToArray();
 					if (ids.Length > 0)
 					{
@@ -3149,6 +3224,30 @@ public sealed partial class Engine : IDisposable, IRoomHost
 								continue;
 							}
 							track.CoverUrl = full.CoverUrl ?? "";
+							if (string.IsNullOrEmpty(track.Album)) track.Album = full.Album;
+							if (track.Duration <= 0.0) track.Duration = full.Duration;
+						}
+					}
+				}
+				catch
+				{
+				}
+				try
+				{
+					string[] kgIds = tracks.Where(t => IsKugouTrack(t) && string.IsNullOrEmpty(t.LocalPath)
+						&& (string.IsNullOrEmpty(t.CoverUrl) || string.IsNullOrEmpty(t.Album) || t.Duration <= 0.0)
+						&& PlayableHistoryId(t.Id))
+						.Select(t => t.Id).Distinct().ToArray();
+					if (kgIds.Length > 0)
+					{
+						Dictionary<string, Track> names = KugouTrackNames(kgIds);
+						foreach (Track track in tracks)
+						{
+							if (!IsKugouTrack(track) || !names.TryGetValue(track.Id ?? "", out Track full))
+							{
+								continue;
+							}
+							if (string.IsNullOrEmpty(track.CoverUrl)) track.CoverUrl = full.CoverUrl ?? "";
 							if (string.IsNullOrEmpty(track.Album)) track.Album = full.Album;
 							if (track.Duration <= 0.0) track.Duration = full.Duration;
 						}
@@ -3260,6 +3359,31 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					Id = row.Id, Title = row.Title, Artist = row.Artist, Album = row.Album,
 					Duration = row.Duration, LocalPath = row.Path, CoverStamp = row.CoverStamp ?? ""
 				};
+		}
+		else if (string.Equals(item.Source, "kugou", StringComparison.Ordinal))
+		{
+			track = new Track
+			{
+				Id = item.Id, Title = item.Title, Artist = item.Artist,
+				Album = item.Album, Duration = item.Duration, CoverUrl = item.CoverUrl,
+				Source = "kugou"
+			};
+			if (string.IsNullOrEmpty(track.CoverUrl) || string.IsNullOrEmpty(track.Album) || track.Duration <= 0.0)
+			{
+				try
+				{
+					Dictionary<string, Track> full = KugouTrackNames(new[] { item.Id });
+					if (full != null && full.TryGetValue(item.Id, out Track found) && found != null)
+					{
+						if (string.IsNullOrEmpty(track.CoverUrl)) track.CoverUrl = found.CoverUrl ?? "";
+						if (string.IsNullOrEmpty(track.Album)) track.Album = found.Album ?? "";
+						if (track.Duration <= 0.0) track.Duration = found.Duration;
+					}
+				}
+				catch
+				{
+				}
+			}
 		}
 		else
 		{
@@ -5038,6 +5162,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		ManiaTick();
 		MixTick();
 		PollLogin();
+		PollKugouLogin();
 		// FM refills only when the queue is exhausted. Trying to top up early changed the
 		// queue while the second-to-last song was still pending and made Next skip it.
 		AdvanceBlocked();
@@ -5325,6 +5450,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			_quality = "standard";
 		}
+		_searchSource = ReadSetting("ncm_search_source_pick.txt", "netease") == "kugou" ? "kugou" : "netease";
 		if (!_lockedOut)
 		{
 			WriteSetting("ncm_quality.txt", _quality);
@@ -5544,6 +5670,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				QueueMatchCount = _queueMatchCount,
 				SearchSerial = _searchSerial,
 				SearchKeyword = _searchKeyword,
+				SearchSource = _searchSource,
+				NeteaseLoggedIn = Api != null && Api.Session != null && Api.Session.LoggedIn,
+				KugouQrMatrix = _kgMatrix,
+				KugouQrResult = _kgQrResult,
+				KugouQrNotice = _kgQrNotice,
+				KugouLoginNotice = _kgLoginNotice,
+				KugouAccounts = new List<KugouAccountChoice>(_kgAccounts),
+				KugouRiskEventId = _kgRiskEventId,
+				KugouRiskStage = _kgRiskStage,
+				KugouRiskNotice = _kgRiskNotice,
+				KugouRiskType = _kgRiskType,
+				KugouRiskTxAppId = _kgRiskTxAppId,
 				SearchState = _searchState,
 				SearchMore = _searchMore,
 				SearchOffset = _searchOffset,
@@ -5564,6 +5702,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				RecommendState = _recommendState,
 				SmsStage = _smsStage,
 				SmsNotice = _smsNotice,
+				PasswordNotice = _passwordNotice,
 				Pos = num,
 				Duration = num2,
 				Volume = ((Player != null) ? Player.Volume : 65),
@@ -5760,9 +5899,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void RefreshAccount(bool initial, long generation)
 	{
+		string accountSource;
 		lock (_lock)
 		{
 			_accountLoading = true;
+			accountSource = _searchSource;
+		}
+		if (accountSource == "kugou")
+		{
+			RefreshKugouAccount(generation);
+			return;
 		}
 		try
 		{
@@ -5843,6 +5989,84 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 			}
 		}
+	}
+
+	void RefreshKugouAccount(long generation)
+	{
+		KugouCredentialSlot slot = Kugou.Device.Slot(Kugou.Lite);
+		bool loggedIn = !string.IsNullOrEmpty(slot.Token) && !string.IsNullOrEmpty(slot.UserId);
+		string nickname = slot.Nickname ?? "";
+		if (loggedIn && string.IsNullOrEmpty(nickname))
+		{
+			nickname = FetchKugouNickname(slot);
+		}
+		List<Playlist> lists = null;
+		if (loggedIn)
+		{
+			try
+			{
+				lists = KugouUserPlaylists();
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _authGeneration; }, () => RefreshAccount()))
+				{
+					lock (_lock)
+					{
+						_accountLoading = false;
+					}
+					return;
+				}
+				lists = null;
+			}
+		}
+		lock (_lock)
+		{
+			if (generation != _authGeneration)
+			{
+				_accountLoading = false;
+				return;
+			}
+			_account = loggedIn ? (string.IsNullOrEmpty(nickname) ? "酷狗账号" : nickname) : "";
+			_accountUid = loggedIn ? slot.UserId : "";
+			_lists.Clear();
+			if (lists != null)
+			{
+				_lists.AddRange(lists);
+			}
+			_notice = !loggedIn ? "请先登录酷狗音乐" : (lists == null ? "已登录，歌单读取失败，请点刷新歌单" : "");
+			_accountLoading = false;
+		}
+	}
+
+	/// <summary>The nickname is cached in the device slot after the first profile read; older
+	/// logins only stored token/userid, so fetch /user/detail once and persist it.</summary>
+	string FetchKugouNickname(KugouCredentialSlot slot)
+	{
+		try
+		{
+			Dictionary<string, object> body = Kugou.UserDetail();
+			Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+			string nickname = "";
+			if (data != null)
+			{
+				nickname = Util.Clean(Util.Str(data, "nickname", ""));
+				if (string.IsNullOrEmpty(nickname))
+				{
+					nickname = Util.Clean(Util.Str(data, "user_name", Util.Str(data, "username", "")));
+				}
+			}
+			if (!string.IsNullOrEmpty(nickname))
+			{
+				slot.Nickname = nickname;
+				Kugou.Device.Save(Kugou.DevicePath);
+				return nickname;
+			}
+		}
+		catch
+		{
+		}
+		return "";
 	}
 
 	public void BeginQrLogin()
@@ -6242,6 +6466,78 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
+	public void NeteasePasswordLogin(string account, string password)
+	{
+		string name = (account ?? "").Trim();
+		if (name.Length == 0 || string.IsNullOrEmpty(password))
+		{
+			lock (_lock)
+			{
+				_passwordNotice = "请先输入账号和密码";
+			}
+			return;
+		}
+		Session candidate = new Session(Path.Combine(Root, "ncm_session.json"));
+		candidate.ReplaceCookies(new Dictionary<string, string>());
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_authGeneration;
+			_passwordNotice = "正在登录…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				NeteaseClient client = new NeteaseClient(candidate);
+				client.PasswordLogin(candidate, name, password);
+				AccountInfo accountInfo = client.Account();
+				if (accountInfo == null || string.IsNullOrEmpty(accountInfo.Uid))
+				{
+					throw new ApiException("account required");
+				}
+				List<Playlist> lists = null;
+				try
+				{
+					lists = client.Playlists(accountInfo.Uid);
+				}
+				catch
+				{
+				}
+				lock (_lock)
+				{
+					if (generation != _authGeneration)
+					{
+						return;
+					}
+				}
+				if (!AcceptSession(generation, candidate, accountInfo, lists))
+				{
+					return;
+				}
+				lock (_lock)
+				{
+					if (generation != _authGeneration)
+					{
+						return;
+					}
+					_passwordNotice = "登录成功";
+				}
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (generation != _authGeneration)
+					{
+						return;
+					}
+					_passwordNotice = ex.Message;
+				}
+			}
+		});
+	}
+
 	/// <summary>Save and publish a login candidate only while its generation is still the
 	/// current auth request. The generation check, session file write and account/list switch
 	/// all happen under _lock, so a newer QR/cookie/SMS login cannot interleave between the
@@ -6299,11 +6595,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_notice = "正在读取歌单…";
 		}
 		string id = playlist.Id;
+		string previewSource = _searchSource;
 		Post(delegate
 		{
 			try
 			{
-				List<Track> list = Api.Tracks(id);
+				List<Track> list = previewSource == "kugou" ? KugouPlaylistTracks(id) : Api.Tracks(id);
 				lock (_lock)
 				{
 					if (_previewId != id)
@@ -6317,6 +6614,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return _previewId == id; }, () => PreviewPlaylist(playlist)))
+				{
+					return;
+				}
 				lock (_lock)
 				{
 					if (_previewId != id)
@@ -6431,6 +6732,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
+		string playlistSource = _searchSource;
 		int epoch = BeginPlayIntent();
 		if (!play)
 		{
@@ -6480,7 +6782,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				try
 				{
-					List<Track> list = Api.Tracks(playlist.Id);
+					List<Track> list = playlistSource == "kugou" ? KugouPlaylistTracks(playlist.Id) : Api.Tracks(playlist.Id);
 					if (!PlayEpochCurrent(epoch))
 					{
 						return;
@@ -6516,12 +6818,674 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						if (PlayEpochCurrent(epoch))
 						{
 							_state = "idle";
+						}
+					}
+					if (HandleKugouRisk(ex, () => PlayEpochCurrent(epoch), () => LoadPlaylist(playlist, play)))
+					{
+						return;
+					}
+					lock (_lock)
+					{
+						if (PlayEpochCurrent(epoch))
+						{
 							_notice = "歌单读取失败，请重新选择（" + ex.Message + "）";
 						}
 					}
 				}
 			});
 		});
+	}
+
+	KugouClient Kugou
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _kugou ?? (_kugou = new KugouClient(null, true, Path.Combine(Root, "kg_device.json")));
+			}
+		}
+	}
+
+	internal static bool IsKugouTrack(Track track)
+	{
+		return track != null && string.Equals(track.Source, "kugou", StringComparison.Ordinal);
+	}
+
+	/// <summary>Kugou stream URL for the anonymous free-listen path: album_audio_id=0 and
+	/// free_part=1 (a real album_audio_id triggers the 35104 paywall). Only *.kugou.com CDN
+	/// hosts are accepted, mirroring the NetEase host guard in NeteaseClient.Stream.</summary>
+	static string[] KugouQualityChain(string quality)
+	{
+		switch (quality)
+		{
+			case "hires":
+				return new[] { "high", "flac", "320", "128" };
+			case "lossless":
+				return new[] { "flac", "320", "128" };
+			case "exhigh":
+			case "higher":
+				return new[] { "320", "128" };
+			default:
+				return new[] { "128" };
+		}
+	}
+
+	/// <summary>Per-quality resource hashes from /privilege/lite (relate_goods); an empty
+	/// map falls back to the track's own hash.</summary>
+	Dictionary<string, string> KugouQualityHashes(string hash)
+	{
+		var map = new Dictionary<string, string>(StringComparer.Ordinal);
+		try
+		{
+			Dictionary<string, object> body = Kugou.PrivilegeLite(hash, 0);
+			List<object> data = Util.List(body.ContainsKey("data") ? body["data"] : null);
+			Dictionary<string, object> item = data.Count > 0 ? Util.Obj(data[0]) : null;
+			if (item == null)
+			{
+				return map;
+			}
+			foreach (object entry in Util.List(item.ContainsKey("relate_goods") ? item["relate_goods"] : null))
+			{
+				Dictionary<string, object> good = Util.Obj(entry);
+				if (good == null)
+				{
+					continue;
+				}
+				string quality = Util.Str(good, "quality", "");
+				string candidate = Util.Str(good, "hash", "");
+				if (quality.Length > 0 && candidate.Length > 0 && !map.ContainsKey(quality))
+				{
+					map[quality] = candidate.ToLowerInvariant();
+				}
+			}
+		}
+		catch
+		{
+		}
+		return map;
+	}
+
+	string KugouStream(Track track, string quality)
+	{
+		string[] chain = KugouQualityChain(quality);
+		Dictionary<string, string> hashes = null;
+		KugouCredentialSlot slot = null;
+		try
+		{
+			slot = Kugou.Device.Slot(Kugou.Lite);
+		}
+		catch
+		{
+		}
+		bool loggedIn = slot != null && !string.IsNullOrEmpty(slot.Token) && !string.IsNullOrEmpty(slot.UserId);
+		foreach (string kugouQuality in chain)
+		{
+			if (kugouQuality != "128" && hashes == null)
+			{
+				hashes = KugouQualityHashes(track.Id);
+			}
+			string hash = track.Id;
+			if (hashes != null && hashes.TryGetValue(kugouQuality, out string mapped) && mapped.Length > 0)
+			{
+				hash = mapped;
+			}
+			// Plain path first: anonymous free-listen, and with a signed-in account it serves
+			// 320/flac/high directly (the response bitRate/extName reflect the real file).
+			try
+			{
+				string url = KugouUrlFromBody(Kugou.SongUrl(hash, 0, 0, kugouQuality, true));
+				if (url != null)
+				{
+					return url;
+				}
+			}
+			catch
+			{
+			}
+			if (!loggedIn)
+			{
+				continue;
+			}
+			// Signed-in auth chain (user_verify -> song/auth -> song/url/auth): the concept
+			// client's full 128 kbps stream for songs the plain URL call refuses. Higher tiers
+			// answer status 2 for non-VIP accounts, so a failure here falls through the chain.
+			try
+			{
+				string auth = slot.Auth ?? "";
+				if (string.IsNullOrEmpty(auth))
+				{
+					Kugou.UserVerify();
+					auth = slot.Auth ?? "";
+				}
+				if (string.IsNullOrEmpty(auth))
+				{
+					continue;
+				}
+				string url = KugouStreamAuth(hash, auth, kugouQuality, out bool authInvalid);
+				if (url == null && authInvalid)
+				{
+					// The cached auth may be stale: fetch a fresh one once and retry.
+					Kugou.UserVerify();
+					auth = slot.Auth ?? "";
+					if (!string.IsNullOrEmpty(auth))
+					{
+						url = KugouStreamAuth(hash, auth, kugouQuality, out _);
+					}
+				}
+				if (url != null)
+				{
+					return url;
+				}
+			}
+			catch
+			{
+			}
+		}
+		return null;
+	}
+
+	string KugouStreamAuth(string hash, string userAuth, string quality, out bool authInvalid)
+	{
+		authInvalid = false;
+		try
+		{
+			Dictionary<string, object> authBody = Kugou.SongAuth(hash, 0, userAuth);
+			Dictionary<string, object> data = Util.Obj(authBody.ContainsKey("data") ? authBody["data"] : null);
+			string songAuth = data == null ? "" : Util.Str(data, "auth", "");
+			long openTime = data == null ? 0L : Util.Long(data, "open_time", 0L);
+			if (string.IsNullOrEmpty(songAuth) || openTime <= 0L)
+			{
+				authInvalid = true;
+				return null;
+			}
+			return KugouUrlFromBody(Kugou.SongUrlAuth(hash, 0, songAuth, openTime, quality));
+		}
+		catch (KugouApiException)
+		{
+			authInvalid = true;
+			return null;
+		}
+		catch
+		{
+			return null;
+		}
+	}
+
+	/// <summary>First playable URL from a Kugou url response, restricted to *.kugou.com CDN hosts.</summary>
+	static string KugouUrlFromBody(Dictionary<string, object> body)
+	{
+		List<object> urls = Util.List(body != null && body.ContainsKey("url") ? body["url"] : null);
+		string url = urls.Count > 0 ? Convert.ToString(urls[0], CultureInfo.InvariantCulture) ?? "" : "";
+		if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
+		{
+			return null;
+		}
+		if (uri.Scheme != "http" && uri.Scheme != "https")
+		{
+			return null;
+		}
+		if (!string.IsNullOrEmpty(uri.UserInfo))
+		{
+			return null;
+		}
+		string host = uri.Host;
+		if (host != "kugou.com" && !host.EndsWith(".kugou.com", StringComparison.OrdinalIgnoreCase))
+		{
+			return null;
+		}
+		return url;
+	}
+
+	const int KugouSearchPageSize = 25;
+
+	BrowsePage<Track> KugouSearchPage(string keyword, int offset)
+	{
+		int pageNumber = Math.Max(0, offset) / KugouSearchPageSize + 1;
+		Dictionary<string, object> body = Kugou.SearchSongs(keyword, pageNumber, KugouSearchPageSize);
+		Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		List<object> rows = Util.List(data != null && data.ContainsKey("lists") ? data["lists"] : null);
+		var page = new BrowsePage<Track>();
+		foreach (object item in rows)
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			if (row == null)
+			{
+				continue;
+			}
+			string hash = Util.Str(row, "FileHash", "").ToLowerInvariant();
+			string title = Util.Clean(Util.Str(row, "SongName", Util.Str(row, "OriSongName", "")));
+			if (hash.Length == 0 || title.Length == 0)
+			{
+				continue;
+			}
+			string cover = Util.Str(row, "Image", "");
+			if (!string.IsNullOrEmpty(cover))
+			{
+				cover = cover.Replace("{size}", "480");
+			}
+			page.Rows.Add(new Track
+			{
+				Id = hash,
+				Title = title,
+				Artist = Util.Clean(Util.Str(row, "SingerName", "")),
+				Album = Util.Clean(Util.Str(row, "AlbumName", "")),
+				Duration = Util.Double(row, "Duration", 0.0),
+				CoverUrl = cover,
+				Source = "kugou"
+			});
+		}
+		page.Offset = Math.Max(0, offset) + rows.Count;
+		long total = Util.Long(data, "total", 0L);
+		page.More = page.Rows.Count > 0 && (total > 0 ? page.Offset < total : rows.Count >= KugouSearchPageSize);
+		return page;
+	}
+
+	// The special_recommend endpoint ignores pagesize and always returns 40 rows per page
+	// (has_next marks whether another page exists); the page size below must match that.
+	const int KugouTopPageSize = 40;
+
+	BrowsePage<Playlist> KugouTopPlaylistsPage(int offset, HashSet<string> exclude)
+	{
+		int pageNumber = Math.Max(0, offset) / KugouTopPageSize + 1;
+		Dictionary<string, object> body = Kugou.TopPlaylists(pageNumber, KugouTopPageSize);
+		Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		List<object> rows = Util.List(data != null && data.ContainsKey("special_list") ? data["special_list"] : null);
+		var page = new BrowsePage<Playlist>();
+		foreach (object item in rows)
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			if (row == null)
+			{
+				continue;
+			}
+			string id = Util.Str(row, "global_collection_id", "");
+			string name = Util.Clean(Util.Str(row, "specialname", ""));
+			if (id.Length == 0 || name.Length == 0 || (exclude != null && exclude.Contains(id)))
+			{
+				continue;
+			}
+			page.Rows.Add(new Playlist
+			{
+				Id = id,
+				Name = name.Length > 120 ? name.Substring(0, 120) : name,
+				CoverUrl = Util.Str(row, "imgurl", "").Replace("{size}", "480")
+			});
+			if (exclude != null)
+			{
+				exclude.Add(id);
+			}
+		}
+		page.Offset = Math.Max(0, offset) + rows.Count;
+		page.More = Util.Bool(data, "has_next", rows.Count >= KugouTopPageSize) && page.Rows.Count > 0;
+		return page;
+	}
+
+	List<Track> KugouPlaylistTracks(string id)
+	{
+		var tracks = new List<Track>();
+		for (int page = 1; page <= 4; page++)
+		{
+			Dictionary<string, object> body = Kugou.PlaylistTracks(id, page, 300);
+			Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+			List<object> rows = Util.List(data != null && data.ContainsKey("songs") ? data["songs"] : null);
+			if (rows.Count == 0)
+			{
+				break;
+			}
+			foreach (object item in rows)
+			{
+				Dictionary<string, object> row = Util.Obj(item);
+				if (row == null)
+				{
+					continue;
+				}
+				string hash = Util.Str(row, "hash", "").ToLowerInvariant();
+				if (hash.Length == 0)
+				{
+					continue;
+				}
+				// Playlist rows carry "artist - title" in name; split like the reference client.
+				string full = Util.Clean(Util.Str(row, "name", ""));
+				string title = full;
+				string artist = "";
+				int split = full.IndexOf(" - ", StringComparison.Ordinal);
+				if (split > 0)
+				{
+					artist = full.Substring(0, split).Trim();
+					title = full.Substring(split + 3).Trim();
+				}
+				Dictionary<string, object> album = Util.Obj(row.ContainsKey("albuminfo") ? row["albuminfo"] : null);
+				string cover = Util.Str(row, "cover", "");
+				if (!string.IsNullOrEmpty(cover))
+				{
+					cover = cover.Replace("{size}", "480");
+				}
+				tracks.Add(new Track
+				{
+					Id = hash,
+					Title = title,
+					Artist = artist,
+					Album = album == null ? "" : Util.Clean(Util.Str(album, "name", "")),
+					Duration = Util.Double(row, "timelen", 0.0) / 1000.0,
+					CoverUrl = cover,
+					Source = "kugou"
+				});
+			}
+			if (rows.Count < 300)
+			{
+				break;
+			}
+		}
+		return tracks;
+	}
+
+	List<Track> KugouEverydayTracks()
+	{
+		Dictionary<string, object> body = Kugou.EverydayRecommend();
+		Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		List<object> rows = Util.List(data != null && data.ContainsKey("song_list") ? data["song_list"] : null);
+		var tracks = new List<Track>();
+		foreach (object item in rows)
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			if (row == null)
+			{
+				continue;
+			}
+			string hash = Util.Str(row, "hash", "").ToLowerInvariant();
+			if (hash.Length == 0)
+			{
+				continue;
+			}
+			string cover = Util.Str(row, "sizable_cover", Util.Str(row, "cover", ""));
+			if (!string.IsNullOrEmpty(cover))
+			{
+				cover = cover.Replace("{size}", "480");
+			}
+			double duration = Util.Double(row, "time_length", 0.0);
+			if (duration <= 0.0)
+			{
+				duration = Util.Double(row, "timelen", 0.0) / 1000.0;
+			}
+			tracks.Add(new Track
+			{
+				Id = hash,
+				Title = Util.Clean(Util.Str(row, "ori_audio_name", Util.Str(row, "audio_name", ""))),
+				Artist = Util.Clean(Util.Str(row, "author_name", "")),
+				Album = Util.Clean(Util.Str(row, "album_name", "")),
+				Duration = duration,
+				CoverUrl = cover,
+				Source = "kugou"
+			});
+		}
+		return tracks;
+	}
+
+	/// <summary>Joins module/audio.js rows (hash variants, audio_name, timelength) with the
+	/// kmr/v2/audio detail rows (songname, author, album, cover) by audio_id.</summary>
+	internal static Dictionary<string, Track> ParseKugouAudioMetadata(Dictionary<string, object> infoBody, Dictionary<string, object> detailBody)
+	{
+		var result = new Dictionary<string, Track>(StringComparer.Ordinal);
+		var details = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+		foreach (object item in Util.List(detailBody != null && detailBody.ContainsKey("data") ? detailBody["data"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			Dictionary<string, object> baseInfo = row == null ? null : Util.Obj(row.ContainsKey("base") ? row["base"] : null);
+			string audioId = baseInfo == null ? "" : Util.Str(baseInfo, "album_audio_id", "");
+			if (audioId.Length > 0 && !details.ContainsKey(audioId))
+			{
+				details[audioId] = row;
+			}
+		}
+		string[] variantFields = { "hash", "hash_128", "hash_320", "hash_flac", "hash_high", "hash_ape", "hash_super" };
+		foreach (object item in Util.List(infoBody != null && infoBody.ContainsKey("data") ? infoBody["data"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			if (row == null)
+			{
+				continue;
+			}
+			string audioId = Util.Str(row, "audio_id", "");
+			Dictionary<string, object> detail = null;
+			if (audioId.Length > 0)
+			{
+				details.TryGetValue(audioId, out detail);
+			}
+			Dictionary<string, object> baseInfo = detail == null ? null : Util.Obj(detail.ContainsKey("base") ? detail["base"] : null);
+			Dictionary<string, object> albumInfo = detail == null ? null : Util.Obj(detail.ContainsKey("album_info") ? detail["album_info"] : null);
+			string title = baseInfo == null ? "" : Util.Clean(Util.Str(baseInfo, "songname", ""));
+			string artist = baseInfo == null ? "" : Util.Clean(Util.Str(baseInfo, "author_name", ""));
+			string album = baseInfo == null ? "" : Util.Clean(Util.Str(baseInfo, "album_name", ""));
+			string cover = albumInfo == null ? "" : Util.Str(albumInfo, "cover", "");
+			if (cover.Length > 0)
+			{
+				cover = cover.Replace("{size}", "480");
+			}
+			if (title.Length == 0 || artist.Length == 0)
+			{
+				string full = Util.Clean(Util.Str(row, "audio_name", ""));
+				int split = full.IndexOf(" - ", StringComparison.Ordinal);
+				if (split > 0)
+				{
+					if (artist.Length == 0)
+					{
+						artist = full.Substring(0, split).Trim();
+					}
+					if (title.Length == 0)
+					{
+						title = full.Substring(split + 3).Trim();
+					}
+				}
+				else if (title.Length == 0)
+				{
+					title = full;
+				}
+			}
+			double duration = Util.Double(row, "timelength", 0.0) / 1000.0;
+			foreach (string field in variantFields)
+			{
+				string hash = Util.Str(row, field, "").ToLowerInvariant();
+				if (hash.Length == 0 || result.ContainsKey(hash))
+				{
+					continue;
+				}
+				result[hash] = new Track
+				{
+					Id = hash,
+					Title = title,
+					Artist = artist,
+					Album = album,
+					Duration = duration,
+					CoverUrl = cover,
+					Source = "kugou"
+				};
+			}
+		}
+		return result;
+	}
+
+	Dictionary<string, Track> KugouTrackNames(IEnumerable<string> hashes)
+	{
+		var wanted = new List<string>();
+		if (hashes != null)
+		{
+			foreach (string hash in hashes)
+			{
+				if (!string.IsNullOrEmpty(hash) && !wanted.Contains(hash))
+				{
+					wanted.Add(hash);
+				}
+			}
+		}
+		var result = new Dictionary<string, Track>(StringComparer.Ordinal);
+		if (wanted.Count == 0)
+		{
+			return result;
+		}
+		Dictionary<string, object> info = Kugou.AudioInfo(wanted);
+		var audioIds = new List<string>();
+		foreach (object item in Util.List(info != null && info.ContainsKey("data") ? info["data"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			string audioId = row == null ? "" : Util.Str(row, "audio_id", "");
+			if (audioId.Length > 0 && !audioIds.Contains(audioId))
+			{
+				audioIds.Add(audioId);
+			}
+		}
+		Dictionary<string, object> detail = audioIds.Count > 0 ? Kugou.AudioDetail(audioIds) : null;
+		Dictionary<string, Track> parsed = ParseKugouAudioMetadata(info, detail);
+		foreach (string hash in wanted)
+		{
+			if (parsed.TryGetValue(hash.ToLowerInvariant(), out Track found) && found != null)
+			{
+				found.Id = hash;
+				result[hash] = found;
+			}
+		}
+		return result;
+	}
+
+	internal static List<Track> ParseKugouFmTracks(Dictionary<string, object> body)
+	{
+		var tracks = new List<Track>();
+		Dictionary<string, object> data = Util.Obj(body != null && body.ContainsKey("data") ? body["data"] : null);
+		foreach (object item in Util.List(data != null && data.ContainsKey("song_list") ? data["song_list"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			if (row == null)
+			{
+				continue;
+			}
+			string hash = Util.Str(row, "hash", "").ToLowerInvariant();
+			if (hash.Length == 0)
+			{
+				continue;
+			}
+			string cover = Util.Str(row, "sizable_cover", Util.Str(row, "cover", ""));
+			if (cover.Length > 0)
+			{
+				cover = cover.Replace("{size}", "480");
+			}
+			double duration = Util.Double(row, "time_length", 0.0);
+			if (duration <= 0.0)
+			{
+				duration = Util.Double(row, "timelen", 0.0) / 1000.0;
+			}
+			tracks.Add(new Track
+			{
+				Id = hash,
+				Title = Util.Clean(Util.Str(row, "songname", Util.Str(row, "ori_audio_name", ""))),
+				Artist = Util.Clean(Util.Str(row, "author_name", "")),
+				Album = Util.Clean(Util.Str(row, "album_name", "")),
+				Duration = duration,
+				CoverUrl = cover,
+				Source = "kugou"
+			});
+		}
+		return tracks;
+	}
+
+	List<Track> KugouFmTracks(bool first, string lastHash = "", long playTimeSec = 0)
+	{
+		Dictionary<string, object> body = Kugou.PersonalFm(first ? "login" : "play", "normal", lastHash ?? "", 0L, Math.Max(0L, playTimeSec), 0L);
+		return ParseKugouFmTracks(body);
+	}
+
+	List<Playlist> KugouUserPlaylists()
+	{
+		try
+		{
+			const int pageSize = 50;
+			var rows = new List<Dictionary<string, object>>();
+			for (int page = 1; page <= 10; page++)
+			{
+				Dictionary<string, object> body = Kugou.UserPlaylists(page, pageSize);
+				Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+				List<object> info = Util.List(data != null && data.ContainsKey("info") ? data["info"] : null);
+				if (info.Count == 0)
+				{
+					break;
+				}
+				foreach (object item in info)
+				{
+					Dictionary<string, object> row = Util.Obj(item);
+					if (row != null)
+					{
+						rows.Add(row);
+					}
+				}
+				long total = Util.Long(data, "list_count", 0L) + Util.Long(data, "collect_count", 0L);
+				if (info.Count < pageSize || (total > 0 && rows.Count >= total))
+				{
+					break;
+				}
+			}
+			// The server returns the lists unsorted; the reference client orders by the
+			// per-list sort value (0 = 我喜欢) and keeps the rest in response order.
+			var ordered = rows.Select((row, index) => new { row, index })
+				.OrderBy(x => Util.Long(x.row, "sort", 0L)).ThenBy(x => x.index).Select(x => x.row).ToList();
+			var lists = new List<Playlist>();
+			foreach (Dictionary<string, object> row in ordered)
+			{
+				// MoeKoeMusic opens a user playlist with list_create_gid first, then
+				// global_collection_id; listid is only a fallback.
+				string id = Util.Str(row, "list_create_gid", "");
+				if (id.Length == 0)
+				{
+					id = Util.Str(row, "global_collection_id", "");
+				}
+				if (id.Length == 0)
+				{
+					id = Util.Str(row, "listid", "");
+				}
+				string name = Util.Clean(Util.Str(row, "name", ""));
+				if (id.Length == 0 || name.Length == 0)
+				{
+					continue;
+				}
+				string cover = Util.Str(row, "pic", Util.Str(row, "cover", Util.Str(row, "imgurl", "")));
+				if (!string.IsNullOrEmpty(cover))
+				{
+					cover = cover.Replace("{size}", "480");
+				}
+				lists.Add(new Playlist { Id = id, Name = name.Length > 120 ? name.Substring(0, 120) : name, CoverUrl = cover });
+			}
+			return lists;
+		}
+		catch (Exception ex)
+		{
+			if (!string.IsNullOrEmpty(KugouRiskEventId(ex)))
+			{
+				throw;
+			}
+			return null;
+		}
+	}
+
+	public void SetSearchSource(string source)
+	{
+		string next = string.Equals(source, "kugou", StringComparison.OrdinalIgnoreCase) ? "kugou" : "netease";
+		bool changed;
+		string keyword;
+		lock (_lock)
+		{
+			changed = !string.Equals(_searchSource, next, StringComparison.Ordinal);
+			_searchSource = next;
+			keyword = _searchKeyword;
+		}
+		if (!changed)
+		{
+			return;
+		}
+		WriteSetting("ncm_search_source_pick.txt", next);
+		RefreshAccount();
+		LoadRecommendations();
+		if (!string.IsNullOrEmpty(keyword))
+		{
+			Search(keyword);
+		}
 	}
 
 	public void Search(string keyword)
@@ -6532,10 +7496,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			keyword = keyword.Substring(0, 60);
 		}
 		int serial;
+		string source;
 		lock (_lock)
 		{
 			_searchSerial++;
 			serial = _searchSerial;
+			source = _searchSource;
 			_searchKeyword = keyword;
 			_searchResults.Clear();
 			_searchState = ((keyword.Length == 0) ? "empty" : "loading");
@@ -6551,10 +7517,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				BrowsePage<Track> page = Api.SearchTracksPage(keyword, cookies, 0);
+				BrowsePage<Track> page = source == "kugou" ? KugouSearchPage(keyword, 0) : Api.SearchTracksPage(keyword, cookies, 0);
 				lock (_lock)
 				{
-					if (_searchSerial == serial && _searchKeyword == keyword)
+					if (_searchSerial == serial && _searchKeyword == keyword && _searchSource == source)
 					{
 						_searchResults.Clear();
 						_searchResults.AddRange(page.Rows);
@@ -6571,9 +7537,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex,
+					() => { lock (_lock) return _searchSerial == serial && _searchKeyword == keyword && _searchSource == source; },
+					() => Search(keyword)))
+				{
+					lock (_lock)
+					{
+						if (_searchSerial == serial)
+						{
+							_searchState = "error";
+							_searchMore = "error";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
-					if (_searchSerial == serial && _searchKeyword == keyword)
+					if (_searchSerial == serial && _searchKeyword == keyword && _searchSource == source)
 					{
 						_searchState = "error";
 						_searchMore = "error";
@@ -6589,11 +7569,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string keyword;
 		int offset;
 		int currentSerial;
+		string source;
 		lock (_lock)
 		{
 			currentSerial = _searchSerial;
 			keyword = _searchKeyword;
 			offset = _searchOffset;
+			source = _searchSource;
 			if (string.IsNullOrEmpty(keyword) || !string.IsNullOrEmpty(serial)
 				&& !string.Equals(serial, currentSerial.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
 			{
@@ -6610,10 +7592,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				BrowsePage<Track> page = Api.SearchTracksPage(keyword, cookies, offset);
+				BrowsePage<Track> page = source == "kugou" ? KugouSearchPage(keyword, offset) : Api.SearchTracksPage(keyword, cookies, offset);
 				lock (_lock)
 				{
-					if (_searchKeyword == keyword && _searchSerial == currentSerial)
+					if (_searchKeyword == keyword && _searchSerial == currentSerial && _searchSource == source)
 					{
 						_searchResults.AddRange(page.Rows);
 						_searchOffset = page.Offset;
@@ -6627,9 +7609,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex,
+					() => { lock (_lock) return _searchSerial == currentSerial && _searchKeyword == keyword && _searchSource == source; },
+					() => SearchMore(currentSerial.ToString(CultureInfo.InvariantCulture))))
+				{
+					lock (_lock)
+					{
+						if (_searchSerial == currentSerial)
+						{
+							_searchMore = "error";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
-					if (_searchKeyword == keyword && _searchSerial == currentSerial)
+					if (_searchKeyword == keyword && _searchSerial == currentSerial && _searchSource == source)
 					{
 						_searchMore = "error";
 						_notice = "加载更多失败：" + ex.Message;
@@ -6811,6 +7806,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private void StartStation(string kind)
 	{
+		string stationSource = _searchSource;
+		if (stationSource == "kugou")
+		{
+			StartKugouStation(kind);
+			return;
+		}
 		if (_lockedOut)
 		{
 			SendCommand(kind);
@@ -6827,6 +7828,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			_notice = ((kind == "daily") ? "正在获取每日推荐…" : "正在获取私人 FM…");
+			if (kind == "fm")
+			{
+				_fmKugou = false;
+			}
 		}
 		Dictionary<string, string> cookies = Api.Session.Cookies;
 		int epoch = BeginPlayIntent();
@@ -6894,6 +7899,913 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 			});
 		});
+	}
+
+	void StartKugouStation(string kind)
+	{
+		if (_lockedOut)
+		{
+			lock (_lock)
+			{
+				_notice = "酷狗曲目需要插件接管播放，请先退出网易云在线助手";
+			}
+			return;
+		}
+		bool fm = kind == "fm";
+		lock (_lock)
+		{
+			_notice = fm ? "正在获取私人 FM…" : "正在获取每日推荐…";
+		}
+		int epoch = BeginPlayIntent();
+		WithScheduledPlayEpoch(epoch, delegate
+		{
+			Post(delegate
+			{
+				if (!PlayEpochCurrent(epoch))
+				{
+					return;
+				}
+				try
+				{
+					List<Track> list = fm ? KugouFmTracks(true) : KugouEverydayTracks();
+					if (!PlayEpochCurrent(epoch))
+					{
+						return;
+					}
+					if (list.Count == 0)
+					{
+						lock (_lock)
+						{
+							if (PlayEpochCurrent(epoch))
+							{
+								_state = "idle";
+								_notice = "暂时无法获取歌曲，请稍后重试";
+							}
+						}
+						return;
+					}
+					lock (_lock)
+					{
+						if (!PlayEpochCurrent(epoch))
+						{
+							return;
+						}
+						_queueTracks.Clear();
+						_queueTracks.AddRange(list);
+						_queueRevision++;
+						_priorityNext = null;
+						ResetShuffleLocked();
+						_index = -1;
+						_fmKugou = fm;
+						_currentListId = fm ? "fm" : "daily";
+						_currentList = fm ? "私人 FM" : "每日推荐";
+						_trackFirst = 1;
+						_state = "idle";
+						_notice = "";
+					}
+					ResetStationOrder(kind);
+					StartPlay(0);
+				}
+				catch (Exception ex)
+				{
+					if (HandleKugouRisk(ex, () => PlayEpochCurrent(epoch), () => StartKugouStation(kind)))
+					{
+						lock (_lock)
+						{
+							if (PlayEpochCurrent(epoch))
+							{
+								_state = "idle";
+							}
+						}
+						return;
+					}
+					lock (_lock)
+					{
+						if (PlayEpochCurrent(epoch))
+						{
+							_state = "idle";
+							_notice = "获取失败：" + ex.Message;
+						}
+					}
+				}
+			});
+		});
+	}
+
+	public void BeginKugouQrLogin()
+	{
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_kgGeneration;
+			_kgKey = "";
+			_kgMatrix = "";
+			_kgQrResult = "";
+			_kgQrNotice = "正在获取酷狗二维码…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.QrKey();
+				Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+				string key = data == null ? "" : Util.Str(data, "qrcode", "");
+				if (string.IsNullOrEmpty(key))
+				{
+					throw new ApiException("missing QR key");
+				}
+				string matrix = QrCode.MakeMatrix("https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=" + key);
+				lock (_lock)
+				{
+					if (generation != _kgGeneration)
+					{
+						return;
+					}
+					_kgKey = key;
+					_kgMatrix = matrix;
+					_kgQrResult = "";
+					_kgQrNotice = "请用酷狗音乐 App 扫码";
+					_kgQrExpires = Now() + 180.0;
+					_kgNextScan = Now() + 2.0;
+				}
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgGeneration; }, () => BeginKugouQrLogin()))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgGeneration)
+						{
+							_kgQrNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
+				lock (_lock)
+				{
+					if (generation != _kgGeneration)
+					{
+						return;
+					}
+					_kgKey = "";
+					_kgMatrix = "";
+					_kgQrNotice = "暂时无法获取酷狗二维码，请稍后重试（" + ex.Message + "）";
+				}
+			}
+		});
+	}
+
+	public void CancelKugouLogin()
+	{
+		lock (_lock)
+		{
+			_kgGeneration++;
+			_kgAuthGeneration++;
+			_kgKey = "";
+			_kgMatrix = "";
+			_kgQrResult = "";
+			_kgQrNotice = "";
+			_kgLoginNotice = "";
+			_kgSmsPhone = "";
+		}
+	}
+
+	internal static string ParseKugouPhone(string input)
+	{
+		string text = (input ?? "").Trim();
+		if (text.StartsWith("+86", StringComparison.Ordinal))
+		{
+			text = text.Substring(3).TrimStart();
+		}
+		else if (text.StartsWith("+", StringComparison.Ordinal))
+		{
+			return "";
+		}
+		return Regex.IsMatch(text, "^\\d{5,20}$") ? text : "";
+	}
+
+	internal static List<KugouAccountChoice> ParseKugouAccounts(Exception ex)
+	{
+		var result = new List<KugouAccountChoice>();
+		KugouApiException api = ex as KugouApiException;
+		Dictionary<string, object> body = api == null || api.Response == null ? null : api.Response.Body;
+		Dictionary<string, object> data = body == null ? null : Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		if (data == null)
+		{
+			return result;
+		}
+		foreach (object entry in Util.List(data.ContainsKey("info_list") ? data["info_list"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(entry);
+			if (row == null)
+			{
+				continue;
+			}
+			string userId = Util.Str(row, "userid", "");
+			if (userId.Length == 0)
+			{
+				continue;
+			}
+			string nickname = Util.Clean(Util.Str(row, "nickname", Util.Str(row, "user_name", "")));
+			string grade = Util.Str(row, "p_grade", Util.Str(row, "grade", ""));
+			result.Add(new KugouAccountChoice { UserId = userId, Nickname = nickname, Grade = grade });
+		}
+		return result;
+	}
+
+	public void KugouSendSms(string phone)
+	{
+		string raw = (phone ?? "").Trim();
+		string digits = ParseKugouPhone(raw);
+		if (digits.Length == 0)
+		{
+			lock (_lock)
+			{
+				_kgLoginNotice = raw.StartsWith("+", StringComparison.Ordinal) ? "酷狗短信登录仅支持中国大陆手机号（+86）" : "请输入手机号";
+			}
+			return;
+		}
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_kgAuthGeneration;
+			_kgSmsPhone = digits;
+			_kgSmsCode = "";
+			_kgAccounts.Clear();
+			_kgLoginNotice = "正在发送验证码…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				Kugou.CaptchaSent(digits);
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = "验证码已发送，请输入手机收到的验证码";
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouSendSms(phone)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = "验证码发送失败：" + ex.Message;
+					}
+				}
+			}
+		});
+	}
+
+	public void KugouLoginBySms(string code)
+	{
+		string phone;
+		long generation;
+		lock (_lock)
+		{
+			phone = _kgSmsPhone;
+			generation = _kgAuthGeneration;
+			if (string.IsNullOrEmpty(phone))
+			{
+				_kgLoginNotice = "请先发送短信验证码";
+				return;
+			}
+			if (!Regex.IsMatch((code ?? "").Trim(), "^\\d{4,8}$"))
+			{
+				_kgLoginNotice = "请输入正确的短信验证码";
+				return;
+			}
+			_kgSmsCode = (code ?? "").Trim();
+			_kgLoginNotice = "正在登录…";
+		}
+		string value = (code ?? "").Trim();
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.LoginByVerifyCode(phone, value);
+				KugouLoginOutcome(generation, body);
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouLoginBySms(value)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
+				List<KugouAccountChoice> choices = ParseKugouAccounts(ex);
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						if (choices.Count > 0)
+						{
+							_kgAccounts.Clear();
+							_kgAccounts.AddRange(choices);
+							_kgLoginNotice = "该手机号关联多个账号，请选择要登录的账号";
+						}
+						else
+						{
+							_kgLoginNotice = KugouLoginErrorMessage(ex);
+						}
+					}
+				}
+			}
+		});
+	}
+
+	public void KugouChooseAccount(string userId)
+	{
+		string phone;
+		string code;
+		long generation;
+		lock (_lock)
+		{
+			phone = _kgSmsPhone;
+			code = _kgSmsCode;
+			generation = ++_kgAuthGeneration;
+			_kgLoginNotice = "正在登录…";
+		}
+		if (string.IsNullOrEmpty(phone) || string.IsNullOrEmpty(code) || string.IsNullOrEmpty(userId))
+		{
+			lock (_lock)
+			{
+				_kgLoginNotice = "请先发送短信验证码";
+			}
+			return;
+		}
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.LoginByVerifyCode(phone, code, userId);
+				KugouLoginOutcome(generation, body);
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouChooseAccount(userId)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = KugouLoginErrorMessage(ex);
+					}
+				}
+			}
+		});
+	}
+
+	public void KugouLoginByPassword(string username, string password)
+	{
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_kgAuthGeneration;
+			_kgLoginNotice = "正在登录…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.LoginByPassword(username, password);
+				KugouLoginOutcome(generation, body);
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouLoginByPassword(username, password)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = KugouLoginErrorMessage(ex);
+					}
+				}
+			}
+		});
+	}
+
+	public void KugouTokenLogin(string userId, string token)
+	{
+		string user = (userId ?? "").Trim();
+		string tok = (token ?? "").Trim();
+		if (user.Length == 0 || tok.Length == 0)
+		{
+			lock (_lock)
+			{
+				_kgLoginNotice = "请输入 userid 和 token";
+			}
+			return;
+		}
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_kgAuthGeneration;
+			_kgLoginNotice = "正在登录…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.LoginByToken(user, tok);
+				bool adopted = Kugou.LastLoginAdopted;
+				if (Util.Long(body, "status", 0L) == 1L && adopted)
+				{
+					KugouLoginOutcome(generation, body);
+				}
+				else
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗登录失败：请检查 userid 和 token";
+						}
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouTokenLogin(user, tok)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = KugouLoginErrorMessage(ex);
+					}
+				}
+			}
+		});
+	}
+
+	/// <summary>34175 is the upstream code for a phone bound to several accounts; show the
+	/// multi-account hint instead of the raw error code.</summary>
+	static string KugouLoginErrorMessage(Exception ex)
+	{
+		KugouApiException api = ex as KugouApiException;
+		if (api != null && (api.Code == 34175 || (api.Body != null && api.Body.Contains("info_list"))))
+		{
+			return "该手机号关联多个账号，请改用账号密码登录";
+		}
+		return "酷狗登录失败：" + ex.Message;
+	}
+
+	void KugouLoginOutcome(long generation, Dictionary<string, object> body)
+	{
+		KugouCredentialSlot slot = Kugou.Device.Slot(Kugou.Lite);
+		bool ok = !string.IsNullOrEmpty(slot.Token) && !string.IsNullOrEmpty(slot.UserId);
+		string message = "";
+		if (!ok)
+		{
+			Dictionary<string, object> data = body != null && body.ContainsKey("data") ? Util.Obj(body["data"]) : null;
+			if (data != null && data.ContainsKey("info_list"))
+			{
+				message = "该手机号关联多个账号，请改用账号密码登录";
+			}
+			else
+			{
+				string error = body == null ? "" : Util.Str(body, "error", Util.Str(body, "error_msg", Util.Str(body, "msg", "")));
+				message = "酷狗登录失败：" + (string.IsNullOrEmpty(error) ? "请检查账号、验证码或密码" : error);
+			}
+		}
+		lock (_lock)
+		{
+			if (generation != _kgAuthGeneration)
+			{
+				return;
+			}
+			if (ok)
+			{
+				_kgLoginNotice = "酷狗登录成功";
+				_kgQrResult = "success";
+				_kgQrNotice = "酷狗登录成功";
+				_kgAccounts.Clear();
+				_kgSmsCode = "";
+			}
+			else
+			{
+				_kgLoginNotice = message;
+			}
+		}
+		if (ok)
+		{
+			RefreshAccount();
+		}
+	}
+
+	void PollKugouLogin()
+	{
+		string key;
+		long generation;
+		lock (_lock)
+		{
+			key = _kgKey;
+			generation = _kgGeneration;
+			if (!string.IsNullOrEmpty(_kgRiskEventId))
+			{
+				return;
+			}
+			if (string.IsNullOrEmpty(key) || Now() < _kgNextScan)
+			{
+				return;
+			}
+			if (Now() >= _kgQrExpires)
+			{
+				_kgGeneration++;
+				_kgKey = "";
+				_kgMatrix = "";
+				_kgQrResult = "expired";
+				_kgQrNotice = "酷狗二维码已过期，请重新登录";
+				return;
+			}
+			_kgNextScan = Now() + 3.0;
+		}
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.QrCheck(key);
+				Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+				long status = data == null ? 1L : Util.Long(data, "status", 1L);
+				lock (_lock)
+				{
+					if (generation != _kgGeneration)
+					{
+						return;
+					}
+					if (status == 0L)
+					{
+						_kgGeneration++;
+						_kgKey = "";
+						_kgMatrix = "";
+						_kgQrResult = "expired";
+						_kgQrNotice = "酷狗二维码已过期，请重新登录";
+					}
+					else if (status == 2L)
+					{
+						_kgQrResult = "scanned";
+						_kgQrNotice = "已扫码，请在手机上确认";
+					}
+					else if (status == 4L)
+					{
+						_kgGeneration++;
+						_kgKey = "";
+						_kgMatrix = "";
+						_kgQrResult = "success";
+						_kgQrNotice = "酷狗登录成功";
+					}
+				}
+				if (status == 4L)
+				{
+					RefreshAccount();
+				}
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgGeneration && key == _kgKey; }, () =>
+				{
+					lock (_lock)
+					{
+						if (generation == _kgGeneration && key == _kgKey)
+						{
+							_kgNextScan = 0.0;
+						}
+					}
+					PollKugouLogin();
+				}))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgGeneration)
+						{
+							_kgQrNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
+				lock (_lock)
+				{
+					if (generation == _kgGeneration)
+					{
+						_kgQrNotice = "暂时无法查询酷狗扫码状态：" + ex.Message;
+					}
+				}
+			}
+		});
+	}
+
+	internal static string KugouRiskEventId(Exception ex)
+	{
+		KugouApiException api = ex as KugouApiException;
+		if (api == null || api.Response == null)
+		{
+			return "";
+		}
+		if (!string.IsNullOrEmpty(api.Response.SsaCode))
+		{
+			return api.Response.SsaCode;
+		}
+		return api.Response.Body == null ? "" : Util.Str(api.Response.Body, "ssaCode", "");
+	}
+
+	/// <summary>verify chain: GetVerifyInfo -> SideDt; the retry only runs while stillCurrent holds.</summary>
+	bool HandleKugouRisk(Exception ex, Func<bool> stillCurrent, Action retry)
+	{
+		string eventId = KugouRiskEventId(ex);
+		if (string.IsNullOrEmpty(eventId))
+		{
+			return false;
+		}
+		int serial;
+		lock (_lock)
+		{
+			if (eventId == _kgRiskEventId && !string.IsNullOrEmpty(_kgRiskStage) && _kgRiskStage != "failed")
+			{
+				return true;
+			}
+			serial = ++_kgRiskSerial;
+			_kgRiskEventId = eventId;
+			_kgRiskStage = "preparing";
+			_kgRiskType = 0;
+			_kgRiskTxAppId = "";
+			_kgRiskNotice = "酷狗要求安全验证，请完成验证后重试";
+			_kgRiskRetry = retry;
+			_kgRiskStillCurrent = stillCurrent;
+			_notice = _kgRiskNotice;
+		}
+		Post(delegate
+		{
+			LoadKugouRiskInfo(serial, eventId);
+		});
+		return true;
+	}
+
+	void LoadKugouRiskInfo(int serial, string eventId)
+	{
+		bool openPage = false;
+		try
+		{
+			Dictionary<string, object> body = Kugou.GetVerifyInfo(eventId);
+			Dictionary<string, object> data = Util.Obj(body != null && body.ContainsKey("data") ? body["data"] : null);
+			int vType = (int)Util.Long(data, "v_type", 23L);
+			string tx = Util.Str(data, "txappid", "");
+			lock (_lock)
+			{
+				if (serial != _kgRiskSerial || eventId != _kgRiskEventId)
+				{
+					return;
+				}
+				_kgRiskType = vType;
+				_kgRiskTxAppId = tx;
+				if (vType == 32)
+				{
+					_kgRiskStage = "need_code";
+					_kgRiskNotice = "请输入短信验证码";
+				}
+				else
+				{
+					_kgRiskStage = "need_captcha";
+					_kgRiskNotice = "请在浏览器完成验证，然后把显示的验证字符串粘贴到这里";
+					openPage = tx.Length > 0;
+				}
+				_notice = _kgRiskNotice;
+			}
+		}
+		catch (Exception ex)
+		{
+			lock (_lock)
+			{
+				if (serial == _kgRiskSerial && eventId == _kgRiskEventId)
+				{
+					_kgRiskStage = "failed";
+					_kgRiskNotice = "无法获取酷狗验证信息：" + ex.Message;
+					_notice = _kgRiskNotice;
+				}
+			}
+			return;
+		}
+		if (openPage)
+		{
+			OpenKugouRiskPage();
+		}
+	}
+
+	public void KugouRiskSubmit(string code)
+	{
+		string eventId;
+		int type;
+		int serial;
+		string value = (code ?? "").Trim();
+		lock (_lock)
+		{
+			eventId = _kgRiskEventId;
+			type = _kgRiskType;
+			serial = _kgRiskSerial;
+			if (string.IsNullOrEmpty(eventId))
+			{
+				return;
+			}
+			if (value.Length == 0)
+			{
+				_kgRiskStage = "failed";
+				_kgRiskNotice = type == 32 ? "请输入短信验证码" : "请输入验证码";
+				return;
+			}
+			_kgRiskStage = "verifying";
+			_kgRiskNotice = "正在提交验证…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				if (KugouSideDtSource != null)
+				{
+					KugouSideDtSource(eventId, type, value);
+				}
+				else
+				{
+					Kugou.SideDt(eventId, type, value);
+				}
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (serial == _kgRiskSerial && eventId == _kgRiskEventId)
+					{
+						_kgRiskStage = "failed";
+						_kgRiskNotice = "酷狗验证失败：" + ex.Message;
+						_notice = _kgRiskNotice;
+					}
+				}
+				return;
+			}
+			Action retry;
+			Func<bool> current;
+			lock (_lock)
+			{
+				if (serial != _kgRiskSerial || eventId != _kgRiskEventId)
+				{
+					return;
+				}
+				retry = _kgRiskRetry;
+				current = _kgRiskStillCurrent;
+				ClearKugouRiskLocked();
+				ClearKugouRiskNoticesLocked();
+			}
+			if (retry != null && (current == null || current()))
+			{
+				try
+				{
+					retry();
+				}
+				catch
+				{
+				}
+			}
+		});
+	}
+
+	public void KugouRiskCancel()
+	{
+		lock (_lock)
+		{
+			if (string.IsNullOrEmpty(_kgRiskEventId))
+			{
+				return;
+			}
+			ClearKugouRiskLocked();
+			ClearKugouRiskNoticesLocked();
+		}
+	}
+
+	void ClearKugouRiskNoticesLocked()
+	{
+		if (_notice == "酷狗验证成功，正在重试…" || _notice == "酷狗要求安全验证，请完成验证后重试"
+			|| _notice == "正在获取酷狗验证信息…" || _notice == "请在浏览器完成验证，然后把显示的验证字符串粘贴到这里"
+			|| _notice == "请输入短信验证码" || _notice == "正在提交验证…" || _notice == "请输入验证码"
+			|| _notice.StartsWith("无法获取酷狗验证信息：", StringComparison.Ordinal)
+			|| _notice.StartsWith("酷狗验证失败：", StringComparison.Ordinal))
+		{
+			_notice = "";
+		}
+		if (_kgLoginNotice == "酷狗要求安全验证，请完成验证后重试")
+		{
+			_kgLoginNotice = "";
+		}
+		if (_kgQrNotice == "酷狗要求安全验证，请完成验证后重试")
+		{
+			_kgQrNotice = "";
+		}
+	}
+
+	void ClearKugouRiskLocked()
+	{
+		_kgRiskSerial++;
+		_kgRiskEventId = "";
+		_kgRiskStage = "";
+		_kgRiskNotice = "";
+		_kgRiskType = 0;
+		_kgRiskTxAppId = "";
+		_kgRiskRetry = null;
+		_kgRiskStillCurrent = null;
+	}
+
+	public void OpenKugouRiskPage()
+	{
+		string tx;
+		lock (_lock)
+		{
+			tx = _kgRiskTxAppId;
+		}
+		if (string.IsNullOrEmpty(tx))
+		{
+			return;
+		}
+		try
+		{
+			Util.AtomicWrite(RiskPagePath, RiskPageHtml(tx));
+			Process.Start(new ProcessStartInfo(RiskPagePath) { UseShellExecute = true });
+		}
+		catch
+		{
+		}
+	}
+
+	string RiskPagePath => Path.Combine(Root, "kg_verify.html");
+
+	internal static string RiskPageHtml(string txAppId)
+	{
+		var clean = new StringBuilder();
+		foreach (char ch in txAppId ?? "")
+		{
+			if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_' || ch == '-')
+			{
+				clean.Append(ch);
+			}
+		}
+		string appid = clean.ToString();
+		return "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Kugou verify</title>\n"
+			+ "<body style=\"font-family:sans-serif;padding:24px\">\n"
+			+ "<h3>Kugou verification</h3>\n"
+			+ "<p>Complete the captcha. The code appears below and is copied to the clipboard.</p>\n"
+			+ "<textarea id=\"out\" style=\"width:100%;height:90px\"></textarea>\n"
+			+ "<script src=\"https://turing.captcha.qcloud.com/TCaptcha.js\"></script>\n"
+			+ "<script>\n"
+			+ "var appid = \"" + appid + "\";\n"
+			+ "function run(){ new TencentCaptcha(appid, function(res){ if (res.ret === 0 && res.ticket && res.randstr) { var s = 'KGCodeTX|' + JSON.stringify({ticket: res.ticket, randstr: res.randstr, txappid: appid}); document.getElementById('out').value = s; try { document.getElementById('out').select(); document.execCommand('copy'); } catch(e){} } }).show(); }\n"
+			+ "if (window.TencentCaptcha) run(); else window.addEventListener('load', run);\n"
+			+ "</script></body>\n";
 	}
 
 	public void RadioDirectory()
@@ -7398,12 +9310,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		int offset;
 		HashSet<string> exclude;
 		int serial;
+		string source;
 		lock (_lock)
 		{
 			if (more && _recommendMore != "ready" && _recommendMore != "error")
 			{
 				return;
 			}
+			source = _searchSource;
 			serial = ++_recommendSerial;
 			_recommendState = "loading";
 			if (more)
@@ -7424,9 +9338,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				BrowsePage<Playlist> page = more
-					? Api.RecommendationPage(offset, exclude)
-					: new BrowsePage<Playlist> { Rows = Api.Recommendations(), Offset = 0, More = false };
+				BrowsePage<Playlist> page = source == "kugou"
+					? KugouTopPlaylistsPage(offset, exclude)
+					: (more
+						? Api.RecommendationPage(offset, exclude)
+						: new BrowsePage<Playlist> { Rows = Api.Recommendations(), Offset = 0, More = false });
 				lock (_lock)
 				{
 					if (_recommendSerial != serial
@@ -7451,6 +9367,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return _recommendSerial == serial; }, () => LoadRecommendations(more)))
+				{
+					lock (_lock)
+					{
+						if (_recommendSerial == serial)
+						{
+							_recommendState = "error";
+							_recommendMore = "error";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (_recommendSerial != serial
@@ -7528,16 +9456,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			if (mixMarker != null)
 			{
-				string song;
+				Track lyricTrack = null;
 				lock (_lock)
 				{
-					song = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index].Id : null);
+					lyricTrack = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index] : null);
 				}
-				if (!string.IsNullOrEmpty(song))
+				if (lyricTrack != null && !string.IsNullOrEmpty(lyricTrack.Id))
 				{
 					Post(delegate
 					{
-						LoadLyrics(song);
+						LoadLyrics(lyricTrack);
 					});
 				}
 			}
@@ -7621,14 +9549,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		double duration2;
 		string currentListId;
 		int seekSerial;
+		Track nextTrack;
 		lock (_lock)
 		{
 			if (_index < 0 || num >= _queueTracks.Count)
 			{
 				return;
 			}
-			songId = _queueTracks[num].Id;
-			duration2 = _queueTracks[num].Duration;
+			nextTrack = _queueTracks[num];
+			songId = nextTrack.Id;
+			duration2 = nextTrack.Duration;
 			currentListId = _currentListId;
 			seekSerial = _seekSerial;
 		}
@@ -7651,7 +9581,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_mixGame = token;
 				string quality = _quality;
 				Dictionary<string, string> cookies = Api.Session.Cookies;
-				_mixTask = Task.Run(() => Api.PreferredStream(songId, quality, cookies));
+				_mixTask = Task.Run(() => IsKugouTrack(nextTrack) ? KugouStream(nextTrack, quality) : Api.PreferredStream(songId, quality, cookies));
 			}
 		}
 	}
@@ -7678,6 +9608,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
+				if (index >= 0 && index < _queueTracks.Count && IsKugouTrack(_queueTracks[index]))
+				{
+					_notice = "酷狗曲目需要插件接管播放，请先退出网易云在线助手";
+					return;
+				}
 				_notice = LockedOutNotice();
 			}
 			DelegateTrack(index);
@@ -7716,6 +9651,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
+				if (index >= 0 && index < _queueTracks.Count && IsKugouTrack(_queueTracks[index]))
+				{
+					_notice = "酷狗曲目需要插件接管播放，请先退出网易云在线助手";
+					return;
+				}
 				_notice = LockedOutNotice();
 			}
 			DelegateTrack(index);
@@ -7778,12 +9718,47 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_notice = "正在获取私人 FM…";
 			}
 			List<Track> fresh = null;
+			bool kugouFm = false;
+			string lastHash = "";
+			double playPos = 0.0;
+			lock (_lock)
+			{
+				kugouFm = _fmKugou;
+				if (_queueTracks.Count > 0)
+				{
+					Track lastTrack = _queueTracks[_queueTracks.Count - 1];
+					lastHash = lastTrack.Id ?? "";
+					if (IsKugouTrack(lastTrack))
+					{
+						kugouFm = true;
+					}
+				}
+				playPos = Player != null ? Math.Max(0.0, Player.Status.Pos) : 0.0;
+			}
 			try
 			{
-				fresh = Api.PersonalizedTracks("fm", Api.Session.Cookies);
+				fresh = kugouFm
+					? KugouFmTracks(false, lastHash, (long)Math.Round(playPos))
+					: Api.PersonalizedTracks("fm", Api.Session.Cookies);
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => PlayEpochCurrent(epoch), () =>
+				{
+					_fmLastFetch = DateTime.MinValue;
+					RefillFm(keepResumeAttempts);
+				}))
+				{
+					lock (_lock)
+					{
+						if (PlayEpochCurrent(epoch))
+						{
+							_state = "idle";
+						}
+					}
+					Util.Log("fm refill risk pending");
+					return;
+				}
 				Util.Log("fm refill error: " + ex.Message);
 				lock (_lock)
 				{
@@ -7938,11 +9913,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		try
 		{
 			text = string.IsNullOrEmpty(track.LocalPath)
-				? Api.PreferredStream(track.Id, _playbackQuality ?? _quality)
+				? (IsKugouTrack(track) ? KugouStream(track, _playbackQuality ?? _quality) : Api.PreferredStream(track.Id, _playbackQuality ?? _quality))
 				: track.LocalPath;
 		}
 		catch (Exception ex)
 		{
+			if (HandleKugouRisk(ex, () => PlayEpochCurrent(epoch), () => StartPlayAt(index, position, keepResumeAttempts)))
+			{
+				lock (_lock)
+				{
+					if (PlayEpochCurrent(epoch))
+					{
+						_state = "idle";
+					}
+				}
+				return;
+			}
 			lock (_lock)
 			{
 				if (!PlayEpochCurrent(epoch))
@@ -8036,7 +10022,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
-		LoadLyrics(track.Id, track.LocalPath, epoch);
+		LoadLyrics(track, epoch);
 		if (!PlayEpochCurrent(epoch))
 		{
 			return;
@@ -8428,12 +10414,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
-	private void LoadLyrics(string song, string localPath = "", int playEpoch = int.MinValue)
+	private void LoadLyrics(Track track, int playEpoch = int.MinValue)
 	{
-		if (!_lyricsEnabled)
+		if (!_lyricsEnabled || track == null)
 		{
 			return;
 		}
+		string song = track.Id;
+		string localPath = track.LocalPath ?? "";
 		try
 		{
 			// A newer load or a Stop bumps the serial; every network step down the stack checks
@@ -8452,6 +10440,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				string lrc = Path.ChangeExtension(localPath, ".lrc");
 				collection = File.Exists(lrc) ? Lyrics.Build("", File.ReadAllText(lrc, Encoding.UTF8), "") : new List<LyricLine>();
+			}
+			else if (IsKugouTrack(track))
+			{
+				collection = Kugou.LyricsFor(song, (int)Math.Round(track.Duration), (track.Title + " " + track.Artist).Trim());
+				if (collection.Count == 0 && UiState.OnlineLyricMatch && stillCurrent())
+				{
+					collection = OnlineLyricFallback.ResolveGated(track.Title, track.Artist, track.Album,
+						(int)Math.Round(track.Duration), OnlineLyricFallback.HttpGet, stillCurrent);
+				}
 			}
 			else
 			{
@@ -9593,10 +11590,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		WriteSetting("ncm_lyrics_enabled.txt", enabled ? "1" : "0");
 		if (enabled && _index >= 0 && _index < _queueTracks.Count && (_state == "playing" || _state == "paused"))
 		{
-			string song = _queueTracks[_index].Id;
+			Track lyricTrack = _queueTracks[_index];
 			Post(delegate
 			{
-				LoadLyrics(song);
+				LoadLyrics(lyricTrack);
 			});
 		}
 	}
@@ -9738,6 +11735,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		if (_lockedOut)
 		{
+			bool kugou;
+			lock (_lock)
+			{
+				kugou = index >= 0 && index < _searchResults.Count && IsKugouTrack(_searchResults[index]);
+			}
+			if (kugou)
+			{
+				Notice(I18n.Text("酷狗曲目需要插件接管播放，请先退出网易云在线助手"));
+				return;
+			}
 			DelegateSearchPlay(index);
 			return;
 		}
