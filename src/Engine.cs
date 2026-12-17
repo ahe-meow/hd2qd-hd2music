@@ -6645,60 +6645,139 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>Kugou stream URL for the anonymous free-listen path: album_audio_id=0 and
 	/// free_part=1 (a real album_audio_id triggers the 35104 paywall). Only *.kugou.com CDN
 	/// hosts are accepted, mirroring the NetEase host guard in NeteaseClient.Stream.</summary>
-	string KugouStream(Track track)
+	static string[] KugouQualityChain(string quality)
 	{
-		// Anonymous free-listen path; VIP/restricted songs answer status 3 here.
-		try
+		switch (quality)
 		{
-			string url = KugouUrlFromBody(Kugou.SongUrl(track.Id, 0, 0, "128", true));
-			if (url != null)
-			{
-				return url;
-			}
-		}
-		catch
-		{
-		}
-		// Logged-in auth chain (user_verify -> song/auth -> song/url/auth): the concept client's
-		// free full 128 kbps stream for songs the plain URL call refuses.
-		try
-		{
-			KugouCredentialSlot slot = Kugou.Device.Slot(Kugou.Lite);
-			if (string.IsNullOrEmpty(slot.Token) || string.IsNullOrEmpty(slot.UserId))
-			{
-				return null;
-			}
-			string auth = slot.Auth ?? "";
-			if (string.IsNullOrEmpty(auth))
-			{
-				Kugou.UserVerify();
-				auth = slot.Auth ?? "";
-			}
-			if (string.IsNullOrEmpty(auth))
-			{
-				return null;
-			}
-			string url = KugouStreamAuth(track.Id, auth);
-			if (url == null)
-			{
-				// The cached auth may be stale: fetch a fresh one once and retry.
-				Kugou.UserVerify();
-				auth = slot.Auth ?? "";
-				if (!string.IsNullOrEmpty(auth))
-				{
-					url = KugouStreamAuth(track.Id, auth);
-				}
-			}
-			return url;
-		}
-		catch
-		{
-			return null;
+			case "hires":
+				return new[] { "high", "flac", "320", "128" };
+			case "lossless":
+				return new[] { "flac", "320", "128" };
+			case "exhigh":
+			case "higher":
+				return new[] { "320", "128" };
+			default:
+				return new[] { "128" };
 		}
 	}
 
-	string KugouStreamAuth(string hash, string userAuth)
+	/// <summary>Per-quality resource hashes from /privilege/lite (relate_goods); an empty
+	/// map falls back to the track's own hash.</summary>
+	Dictionary<string, string> KugouQualityHashes(string hash)
 	{
+		var map = new Dictionary<string, string>(StringComparer.Ordinal);
+		try
+		{
+			Dictionary<string, object> body = Kugou.PrivilegeLite(hash, 0);
+			List<object> data = Util.List(body.ContainsKey("data") ? body["data"] : null);
+			Dictionary<string, object> item = data.Count > 0 ? Util.Obj(data[0]) : null;
+			if (item == null)
+			{
+				return map;
+			}
+			foreach (object entry in Util.List(item.ContainsKey("relate_goods") ? item["relate_goods"] : null))
+			{
+				Dictionary<string, object> good = Util.Obj(entry);
+				if (good == null)
+				{
+					continue;
+				}
+				string quality = Util.Str(good, "quality", "");
+				string candidate = Util.Str(good, "hash", "");
+				if (quality.Length > 0 && candidate.Length > 0 && !map.ContainsKey(quality))
+				{
+					map[quality] = candidate.ToLowerInvariant();
+				}
+			}
+		}
+		catch
+		{
+		}
+		return map;
+	}
+
+	string KugouStream(Track track, string quality)
+	{
+		string[] chain = KugouQualityChain(quality);
+		Dictionary<string, string> hashes = null;
+		KugouCredentialSlot slot = null;
+		try
+		{
+			slot = Kugou.Device.Slot(Kugou.Lite);
+		}
+		catch
+		{
+		}
+		bool loggedIn = slot != null && !string.IsNullOrEmpty(slot.Token) && !string.IsNullOrEmpty(slot.UserId);
+		foreach (string kugouQuality in chain)
+		{
+			if (kugouQuality != "128" && hashes == null)
+			{
+				hashes = KugouQualityHashes(track.Id);
+			}
+			string hash = track.Id;
+			if (hashes != null && hashes.TryGetValue(kugouQuality, out string mapped) && mapped.Length > 0)
+			{
+				hash = mapped;
+			}
+			// Plain path first: anonymous free-listen, and with a signed-in account it serves
+			// 320/flac/high directly (the response bitRate/extName reflect the real file).
+			try
+			{
+				string url = KugouUrlFromBody(Kugou.SongUrl(hash, 0, 0, kugouQuality, true));
+				if (url != null)
+				{
+					return url;
+				}
+			}
+			catch
+			{
+			}
+			if (!loggedIn)
+			{
+				continue;
+			}
+			// Signed-in auth chain (user_verify -> song/auth -> song/url/auth): the concept
+			// client's full 128 kbps stream for songs the plain URL call refuses. Higher tiers
+			// answer status 2 for non-VIP accounts, so a failure here falls through the chain.
+			try
+			{
+				string auth = slot.Auth ?? "";
+				if (string.IsNullOrEmpty(auth))
+				{
+					Kugou.UserVerify();
+					auth = slot.Auth ?? "";
+				}
+				if (string.IsNullOrEmpty(auth))
+				{
+					continue;
+				}
+				string url = KugouStreamAuth(hash, auth, kugouQuality, out bool authInvalid);
+				if (url == null && authInvalid)
+				{
+					// The cached auth may be stale: fetch a fresh one once and retry.
+					Kugou.UserVerify();
+					auth = slot.Auth ?? "";
+					if (!string.IsNullOrEmpty(auth))
+					{
+						url = KugouStreamAuth(hash, auth, kugouQuality, out _);
+					}
+				}
+				if (url != null)
+				{
+					return url;
+				}
+			}
+			catch
+			{
+			}
+		}
+		return null;
+	}
+
+	string KugouStreamAuth(string hash, string userAuth, string quality, out bool authInvalid)
+	{
+		authInvalid = false;
 		try
 		{
 			Dictionary<string, object> authBody = Kugou.SongAuth(hash, 0, userAuth);
@@ -6707,9 +6786,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			long openTime = data == null ? 0L : Util.Long(data, "open_time", 0L);
 			if (string.IsNullOrEmpty(songAuth) || openTime <= 0L)
 			{
+				authInvalid = true;
 				return null;
 			}
-			return KugouUrlFromBody(Kugou.SongUrlAuth(hash, 0, songAuth, openTime, "128"));
+			return KugouUrlFromBody(Kugou.SongUrlAuth(hash, 0, songAuth, openTime, quality));
+		}
+		catch (KugouApiException)
+		{
+			authInvalid = true;
+			return null;
 		}
 		catch
 		{
@@ -8550,7 +8635,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_mixGame = token;
 				string quality = _quality;
 				Dictionary<string, string> cookies = Api.Session.Cookies;
-				_mixTask = Task.Run(() => IsKugouTrack(nextTrack) ? KugouStream(nextTrack) : Api.PreferredStream(songId, quality, cookies));
+				_mixTask = Task.Run(() => IsKugouTrack(nextTrack) ? KugouStream(nextTrack, quality) : Api.PreferredStream(songId, quality, cookies));
 			}
 		}
 	}
@@ -8847,7 +8932,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		try
 		{
 			text = string.IsNullOrEmpty(track.LocalPath)
-				? (IsKugouTrack(track) ? KugouStream(track) : Api.PreferredStream(track.Id, _playbackQuality ?? _quality))
+				? (IsKugouTrack(track) ? KugouStream(track, _playbackQuality ?? _quality) : Api.PreferredStream(track.Id, _playbackQuality ?? _quality))
 				: track.LocalPath;
 		}
 		catch (Exception ex)

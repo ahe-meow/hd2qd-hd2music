@@ -729,6 +729,35 @@ public sealed class KugouClient
 		}
 	}
 
+	/// <summary>Per-quality candidate hashes for a track (module/privilege_lite.js): the
+	/// relate_goods records carry the hash to request at each quality.</summary>
+	public Dictionary<string, object> PrivilegeLite(string hash, long albumId = 0)
+	{
+		var resource = new List<object>
+		{
+			new Dictionary<string, object>
+			{
+				{ "type", "audio" }, { "page_id", 0 }, { "hash", (hash ?? "").ToLowerInvariant() }, { "album_id", albumId }
+			}
+		};
+		var qualities = new List<object> { "128", "320", "flac", "high", "viper_atmos", "viper_tape", "viper_clear", "super", "multitrack" };
+		var data = new Dictionary<string, object>
+		{
+			{ "appid", AppId },
+			{ "area_code", 1 },
+			{ "behavior", "play" },
+			{ "clientver", ClientVer },
+			{ "need_hash_offset", 1 },
+			{ "relate", 1 },
+			{ "support_verify", 1 },
+			{ "resource", resource },
+			{ "qualities", qualities }
+		};
+		KugouRequest request = BuildRequest(GatewayHttps, "/v2/get_res_privilege/lite", "POST", null, data, "android", "media.store.kugou.com",
+			new Dictionary<string, string> { { "Content-Type", "application/json" } }, false, false, false, out _);
+		return Send(request, "/v2/get_res_privilege/lite").Body;
+	}
+
 	// --- playlists / recommendations / login (module/top_playlist.js, playlist_*.js, user_playlist.js, everyday_recommend.js, login_qr_*.js) ---
 
 	public Dictionary<string, object> TopPlaylists(int page = 1, int pageSize = 30)
