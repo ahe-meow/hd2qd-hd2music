@@ -200,6 +200,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	// Offline seams for the account refresh (saved login at Start, QR success and the manual
 	// refresh button). Verify pins one refresh in flight while a newer sign-in completes.
 	internal static Func<object> AccountRefreshSource;
+	internal static Func<string, int, string, Dictionary<string, object>> KugouSideDtSource;
 	internal static Func<string, object> PlaylistsRefreshSource;
 
 	/// <summary>Test seam for audio output enumeration; null uses WaveOut.Devices.</summary>
@@ -8301,7 +8302,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			try
 			{
 				Dictionary<string, object> body = Kugou.LoginByToken(user, tok);
-				if (Util.Long(body, "status", 0L) == 1L)
+				bool adopted = Kugou.LastLoginAdopted;
+				if (Util.Long(body, "status", 0L) == 1L && adopted)
 				{
 					KugouLoginOutcome(generation, body);
 				}
@@ -8403,6 +8405,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			key = _kgKey;
 			generation = _kgGeneration;
+			if (!string.IsNullOrEmpty(_kgRiskEventId))
+			{
+				return;
+			}
 			if (string.IsNullOrEmpty(key) || Now() < _kgNextScan)
 			{
 				return;
@@ -8460,7 +8466,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
-				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgGeneration && key == _kgKey; }, () => PollKugouLogin()))
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgGeneration && key == _kgKey; }, () =>
+				{
+					lock (_lock)
+					{
+						if (generation == _kgGeneration && key == _kgKey)
+						{
+							_kgNextScan = 0.0;
+						}
+					}
+					PollKugouLogin();
+				}))
 				{
 					lock (_lock)
 					{
@@ -8507,6 +8523,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		int serial;
 		lock (_lock)
 		{
+			if (eventId == _kgRiskEventId && !string.IsNullOrEmpty(_kgRiskStage) && _kgRiskStage != "failed")
+			{
+				return true;
+			}
 			serial = ++_kgRiskSerial;
 			_kgRiskEventId = eventId;
 			_kgRiskStage = "preparing";
@@ -8602,7 +8622,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				Kugou.SideDt(eventId, type, value);
+				if (KugouSideDtSource != null)
+				{
+					KugouSideDtSource(eventId, type, value);
+				}
+				else
+				{
+					Kugou.SideDt(eventId, type, value);
+				}
 			}
 			catch (Exception ex)
 			{
@@ -8628,7 +8655,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				retry = _kgRiskRetry;
 				current = _kgRiskStillCurrent;
 				ClearKugouRiskLocked();
-				_notice = "酷狗验证成功，正在重试…";
+				ClearKugouRiskNoticesLocked();
 			}
 			if (retry != null && (current == null || current()))
 			{
@@ -8651,16 +8678,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				return;
 			}
-			string notice = _notice;
 			ClearKugouRiskLocked();
-			if (notice == "酷狗要求安全验证，请完成验证后重试" || notice == "正在获取酷狗验证信息…"
-				|| notice == "酷狗验证成功，正在重试…" || notice == "请在浏览器完成验证，然后把显示的验证字符串粘贴到这里"
-				|| notice == "请输入短信验证码" || notice == "正在提交验证…"
-				|| notice.StartsWith("无法获取酷狗验证信息：", StringComparison.Ordinal)
-				|| notice.StartsWith("酷狗验证失败：", StringComparison.Ordinal))
-			{
-				_notice = "";
-			}
+			ClearKugouRiskNoticesLocked();
+		}
+	}
+
+	void ClearKugouRiskNoticesLocked()
+	{
+		if (_notice == "酷狗验证成功，正在重试…" || _notice == "酷狗要求安全验证，请完成验证后重试"
+			|| _notice == "正在获取酷狗验证信息…" || _notice == "请在浏览器完成验证，然后把显示的验证字符串粘贴到这里"
+			|| _notice == "请输入短信验证码" || _notice == "正在提交验证…" || _notice == "请输入验证码"
+			|| _notice.StartsWith("无法获取酷狗验证信息：", StringComparison.Ordinal)
+			|| _notice.StartsWith("酷狗验证失败：", StringComparison.Ordinal))
+		{
+			_notice = "";
+		}
+		if (_kgLoginNotice == "酷狗要求安全验证，请完成验证后重试")
+		{
+			_kgLoginNotice = "";
+		}
+		if (_kgQrNotice == "酷狗要求安全验证，请完成验证后重试")
+		{
+			_kgQrNotice = "";
 		}
 	}
 

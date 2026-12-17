@@ -1891,6 +1891,20 @@ namespace Hd2Qd.HD2Music.Verify
                     || !tkBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"") || !tkBody.Contains("\"pk\":")
                     || !tkBody.Contains("\"params\":") || !tkBody.Contains("\"userid\":\"UIDT\"") || !tkBody.Contains("\"dev\":"))
                 { Fail("kugou login_by_token request wrong: " + tkUrl + " " + tkBody); return; }
+                if ((bool)tkClient.GetType().GetField("LastLoginAdopted").GetValue(tkClient)) { Fail("LoginByToken must report not-adopted when the response carried no credentials"); return; }
+                Delegate tokenOkSender = MakeKugouSender(asm, rq =>
+                {
+                    Type rt10 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r10 = Activator.CreateInstance(rt10);
+                    rt10.GetField("HttpStatus").SetValue(r10, 200);
+                    rt10.GetField("Ok").SetValue(r10, true);
+                    rt10.GetField("RawText").SetValue(r10, "{\"status\":1,\"data\":{\"token\":\"TKNEW\",\"userid\":\"UIDNEW\"}}");
+                    rt10.GetField("Body").SetValue(r10, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "token", "TKNEW" }, { "userid", "UIDNEW" } } } });
+                    return r10;
+                });
+                object tkClient2 = ct.GetConstructors()[0].Invoke(new object[] { dev, true, tmp, tokenOkSender });
+                ct.GetMethod("LoginByToken", BindingFlags.Public | BindingFlags.Instance).Invoke(tkClient2, new object[] { "UIDT", "TOKT" });
+                if (!(bool)tkClient2.GetType().GetField("LastLoginAdopted").GetValue(tkClient2)) { Fail("LoginByToken must report adopted when data carries token/userid"); return; }
                 var recAudio = new List<object>();
                 Delegate audioSender = MakeKugouSender(asm, rq =>
                 {
@@ -2075,7 +2089,8 @@ namespace Hd2Qd.HD2Music.Verify
             { Fail("NetEase password login wiring is missing"); return; }
             string kgClientText = File.ReadAllText(SourceOf("src", "KugouClient.cs"));
             if (!kgClientText.Contains("LoginByToken(") || !kgClientText.Contains("login_by_token") || !kgClientText.Contains("AdoptLoginData(result, encryptParams.Value, slot)")
-                || !engine.Contains("KugouTokenLogin(")
+                || !kgClientText.Contains("LastLoginAdopted")
+                || !engine.Contains("KugouTokenLogin(") || !engine.Contains("Kugou.LastLoginAdopted")
                 || !loginText.Contains("KugouTab(\"kugou-token\"") || !loginText.Contains("_engine.KugouTokenLogin("))
             { Fail("Kugou token login wiring is missing"); return; }
             MethodInfo parsePhone = engineType.GetMethod("ParseKugouPhone", BindingFlags.NonPublic | BindingFlags.Static);
@@ -2133,6 +2148,77 @@ namespace Hd2Qd.HD2Music.Verify
                 || !engine.Contains("StartKugouDeviceRegister()") || !engine.Contains("Kugou.RegisterDev()")
                 || !engine.Contains("KugouRiskEventId(ex)"))
             { Fail("risk hooks or startup device registration are missing"); return; }
+            // risk retry guards: dedupe same event, pause QR polling while a risk is pending
+            object riskEng = engineOf(asm);
+            var rf = BindingFlags.Instance | BindingFlags.NonPublic;
+            object evResp = Activator.CreateInstance(kgRespT2);
+            kgRespT2.GetField("SsaCode").SetValue(evResp, "evtD");
+            object evEx = Activator.CreateInstance(kgApiT, new object[] { "x", (int?)20028, "", evResp });
+            MethodInfo handleRisk = engineType.GetMethod("HandleKugouRisk", rf);
+            if (handleRisk == null) { Fail("Engine.HandleKugouRisk is missing"); return; }
+            int retryRuns = 0;
+            Func<bool> stale = () => false;
+            Action retryStale = () => { retryRuns++; };
+            if (!(bool)handleRisk.Invoke(riskEng, new object[] { evEx, stale, retryStale })) { Fail("HandleKugouRisk must accept a Kugou risk exception"); return; }
+            int serial1 = (int)engineType.GetField("_kgRiskSerial", rf).GetValue(riskEng);
+            handleRisk.Invoke(riskEng, new object[] { evEx, stale, retryStale });
+            if ((int)engineType.GetField("_kgRiskSerial", rf).GetValue(riskEng) != serial1) { Fail("HandleKugouRisk must dedupe the same pending event id"); return; }
+            object evResp2 = Activator.CreateInstance(kgRespT2);
+            kgRespT2.GetField("SsaCode").SetValue(evResp2, "evtE");
+            object evEx2 = Activator.CreateInstance(kgApiT, new object[] { "x", (int?)20028, "", evResp2 });
+            handleRisk.Invoke(riskEng, new object[] { evEx2, stale, retryStale });
+            if ((int)engineType.GetField("_kgRiskSerial", rf).GetValue(riskEng) == serial1 || (string)engineType.GetField("_kgRiskEventId", rf).GetValue(riskEng) != "evtE") { Fail("HandleKugouRisk must replace a pending event when the event id changes"); return; }
+            var qObj = (System.Collections.Concurrent.BlockingCollection<Action>)engineType.GetField("_queue", rf).GetValue(riskEng);
+            while (qObj.TryTake(out _)) { }
+            engineType.GetField("_kgKey", rf).SetValue(riskEng, "qk1");
+            engineType.GetField("_kgNextScan", rf).SetValue(riskEng, 0.0);
+            engineType.GetMethod("PollKugouLogin", rf).Invoke(riskEng, null);
+            if ((double)engineType.GetField("_kgNextScan", rf).GetValue(riskEng) != 0.0) { Fail("PollKugouLogin must pause while a risk challenge is pending"); return; }
+            // risk verification: stale retry is dropped and the retry notice is cleared; current retry runs
+            object subEng = engineOf(asm);
+            var sideDtField = engineType.GetField("KugouSideDtSource", BindingFlags.Static | BindingFlags.NonPublic);
+            if (sideDtField == null) { Fail("Engine.KugouSideDtSource seam is missing"); return; }
+            int sideCalls = 0;
+            string sideCode = "";
+            int sideType = 0;
+            sideDtField.SetValue(null, (Func<string, int, string, Dictionary<string, object>>)((eid, vt, code) =>
+            {
+                sideCalls++;
+                sideType = vt;
+                sideCode = code;
+                return new Dictionary<string, object> { { "status", 1 } };
+            }));
+            try
+            {
+                Action bump = () => { retryRuns++; };
+                handleRisk.Invoke(subEng, new object[] { evEx, stale, bump });
+                var subQ = (System.Collections.Concurrent.BlockingCollection<Action>)engineType.GetField("_queue", rf).GetValue(subEng);
+                while (subQ.TryTake(out _)) { }
+                engineType.GetField("_kgRiskStage", rf).SetValue(subEng, "need_code");
+                engineType.GetField("_kgRiskType", rf).SetValue(subEng, 32);
+                int before = retryRuns;
+                engineType.GetMethod("KugouRiskSubmit", BindingFlags.Instance | BindingFlags.Public).Invoke(subEng, new object[] { "123456" });
+                if (!subQ.TryTake(out Action verifyAction) || verifyAction == null) { Fail("KugouRiskSubmit did not post the verify action"); return; }
+                verifyAction();
+                if (sideCalls != 1 || sideType != 32 || sideCode != "123456") { Fail("KugouRiskSubmit must call SideDt with the event/type/code"); return; }
+                if (retryRuns != before) { Fail("a stale risk retry must be dropped"); return; }
+                if ((string)engineType.GetField("_kgRiskEventId", rf).GetValue(subEng) != "") { Fail("risk state must clear after verification"); return; }
+                string noticeAfterStale = (string)engineType.GetField("_notice", rf).GetValue(subEng) ?? "";
+                if (noticeAfterStale.Length != 0) { Fail("stale retry must clear the risk notice: " + noticeAfterStale); return; }
+                Func<bool> fresh = () => true;
+                handleRisk.Invoke(subEng, new object[] { evEx, fresh, bump });
+                while (subQ.TryTake(out _)) { }
+                engineType.GetField("_kgRiskStage", rf).SetValue(subEng, "need_code");
+                engineType.GetField("_kgRiskType", rf).SetValue(subEng, 32);
+                before = retryRuns;
+                engineType.GetMethod("KugouRiskSubmit", BindingFlags.Instance | BindingFlags.Public).Invoke(subEng, new object[] { "654321" });
+                if (!subQ.TryTake(out verifyAction) || verifyAction == null) { Fail("KugouRiskSubmit did not post the second verify action"); return; }
+                verifyAction();
+                if (retryRuns != before + 1) { Fail("a current risk retry must run after verification"); return; }
+                string noticeAfterFresh = (string)engineType.GetField("_notice", rf).GetValue(subEng) ?? "";
+                if (noticeAfterFresh.Length != 0) { Fail("successful verification must clear the retry notice: " + noticeAfterFresh); return; }
+            }
+            finally { sideDtField.SetValue(null, null); }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 

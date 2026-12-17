@@ -1037,6 +1037,7 @@ public sealed class KugouClient
 
 	public Dictionary<string, object> LoginByToken(string userId, string token)
 	{
+		LastLoginAdopted = false;
 		KugouCredentialSlot slot = Device.Slot(Lite);
 		long dateNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 		string effectiveToken = string.IsNullOrEmpty(token) ? (slot.Token ?? "") : token;
@@ -1070,10 +1071,13 @@ public sealed class KugouClient
 		Dictionary<string, object> result = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
 		if (Util.Long(body, "status", 0L) == 1L && result != null)
 		{
-			AdoptLoginData(result, encryptParams.Value, slot);
+			LastLoginAdopted = AdoptLoginData(result, encryptParams.Value, slot);
 		}
 		return body;
 	}
+
+	/// <summary>True when the most recent LoginByToken call adopted a token/userid into the slot.</summary>
+	public bool LastLoginAdopted;
 
 	public Dictionary<string, object> LoginByPassword(string username, string password, string aesKey = null)
 	{
