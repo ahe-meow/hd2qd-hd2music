@@ -76,6 +76,11 @@ internal static class KugouCrypto
 		{
 			return Util.Serialize(value);
 		}
+		if (value is decimal dec)
+		{
+			// JavaScriptSerializer yields decimal for 1.0; JS String(1.0) is "1".
+			return dec.ToString("G29", CultureInfo.InvariantCulture);
+		}
 		if (value is IFormattable formattable)
 		{
 			return formattable.ToString(null, CultureInfo.InvariantCulture);
@@ -166,7 +171,9 @@ internal static class KugouCrypto
 
 	public static string CalculateMid(string guid)
 	{
-		return BigInteger.Parse(Md5Hex(guid), NumberStyles.HexNumber, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+		// Unsigned: BigInteger.Parse(hex, HexNumber) would read the 32 hex digits as a signed
+		// two's-complement value and return a negative mid for half of all GUIDs.
+		return BigEndianInteger(HexBytes(Md5Hex(guid))).ToString(CultureInfo.InvariantCulture);
 	}
 
 	public static string GenerateWebGlHash()

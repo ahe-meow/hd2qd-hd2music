@@ -304,6 +304,17 @@ public sealed class KugouClient
 		return result;
 	}
 
+	/// <summary>Drops the query string (token/userid live there) before a URL reaches an error message.</summary>
+	public static string RedactUrl(string url)
+	{
+		if (string.IsNullOrEmpty(url))
+		{
+			return "";
+		}
+		int at = url.IndexOf('?');
+		return at < 0 ? url : url.Substring(0, at);
+	}
+
 	internal static KugouResponse DefaultSender(KugouRequest request)
 	{
 		Uri uri = new Uri(request.Url);
@@ -362,7 +373,7 @@ public sealed class KugouClient
 			{
 				return ReadResponse(response);
 			}
-			throw new ApiException("network error for " + request.Url + ": " + ex.Message);
+			throw new ApiException("network error for " + RedactUrl(request.Url) + ": " + ex.Message);
 		}
 	}
 
@@ -374,12 +385,12 @@ public sealed class KugouClient
 		return long.TryParse(slot.UserId ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) ? (object)parsed : 0;
 	}
 
-	public Dictionary<string, object> RegisterDev(string userId = null, string token = null)
+	public Dictionary<string, object> RegisterDev(string userId = null, string token = null, string key6 = null)
 	{
 		KugouCredentialSlot slot = Device.Slot(Lite);
 		string uid = userId ?? slot.UserId ?? "";
 		string tok = token ?? slot.Token ?? "";
-		string key6 = KugouCrypto.RandomString(6).ToLowerInvariant();
+		string effectiveKey6 = string.IsNullOrEmpty(key6) ? KugouCrypto.RandomString(6).ToLowerInvariant() : key6;
 		var dataMap = new Dictionary<string, object>
 		{
 			{ "availableRamSize", 4983533568L }, { "availableRomSize", 48114719L }, { "availableSDSize", 48114717L },
@@ -396,8 +407,8 @@ public sealed class KugouClient
 			{ "step_counter", false }, { "step_counterValue", "" },
 			{ "temperature", false }, { "temperatureValue", "" }
 		};
-		string body = KugouCrypto.PlaylistAesEncryptB64(dataMap, key6);
-		string p = KugouCrypto.RsaEncrypt2(new Dictionary<string, object> { { "aes", key6 }, { "uid", uid }, { "token", tok } }, Lite);
+		string body = KugouCrypto.PlaylistAesEncryptB64(dataMap, effectiveKey6);
+		string p = KugouCrypto.RsaEncrypt2(new Dictionary<string, object> { { "aes", effectiveKey6 }, { "uid", uid }, { "token", tok } }, Lite);
 		var query = new Dictionary<string, object> { { "part", 1 }, { "platid", 1 }, { "p", p } };
 		KugouRequest request = BuildRequest("https://userservice.kugou.com", "/risk/v3/r_register_dev", "POST", query, body, "android", null, null, false, false, false, out _);
 		KugouResponse response = _sender(request);
@@ -413,12 +424,12 @@ public sealed class KugouClient
 		}
 		if (parsed == null)
 		{
-			try { parsed = Util.Obj(Util.Parse(KugouCrypto.PlaylistAesDecryptB64(Convert.ToBase64String(response.RawBytes), key6))); }
+			try { parsed = Util.Obj(Util.Parse(KugouCrypto.PlaylistAesDecryptB64(Convert.ToBase64String(response.RawBytes), effectiveKey6))); }
 			catch { parsed = null; }
 		}
 		if (parsed == null && raw.Length > 0)
 		{
-			try { parsed = Util.Obj(Util.Parse(KugouCrypto.PlaylistAesDecryptB64(raw, key6))); }
+			try { parsed = Util.Obj(Util.Parse(KugouCrypto.PlaylistAesDecryptB64(raw, effectiveKey6))); }
 			catch { parsed = null; }
 		}
 		if (parsed == null)

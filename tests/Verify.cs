@@ -1377,13 +1377,12 @@ namespace Hd2Qd.HD2Music.Verify
             if ((string)m("SignKey").Invoke(null, new object[] { "abcdef0123456789abcdef0123456789", "123", "0", "3116", true }) != "02b036d1fcf8c816662dd89fab46acba") { Fail("kugou signKey lite vector"); return; }
             if ((string)m("SignParamsKey").Invoke(null, new object[] { "1700000000", "1005", "20489", false }) != "a1f65b6a8fe7e191521406ce8661ae02") { Fail("kugou signParamsKey std vector"); return; }
             if ((string)m("SignParamsKey").Invoke(null, new object[] { "1700000000", "3116", "11440", true }) != "bad0ee207bf429bd91402b77fc8f7a5b") { Fail("kugou signParamsKey lite vector"); return; }
+            var pd = new Dictionary<string, object> { { "appid", "1005" }, { "clientver", "20489" }, { "keyword", "hello world" }, { "mid", "123" }, { "page", 1.0m } };
+            if ((string)m("SignatureAndroid").Invoke(null, new object[] { pd, "{\"q\":\"a\"}", false }) != "02d68ef6b839f608dd3fab75eaa3bcab") { Fail("kugou signature decimal 1.0 must format as 1"); return; }
             string guid = (string)m("GenerateGuid").Invoke(null, null);
             if (!Regex.IsMatch(guid, "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")) { Fail("kugou guid not uuid v4: " + guid); return; }
             string mid = (string)m("CalculateMid").Invoke(null, new object[] { "550e8400-e29b-41d4-a716-446655440000" });
-            string expectedMid = System.Numerics.BigInteger.Parse(
-                string.Concat(System.Security.Cryptography.MD5.Create().ComputeHash(Encoding.UTF8.GetBytes("550e8400-e29b-41d4-a716-446655440000")).Select(b => b.ToString("x2"))),
-                System.Globalization.NumberStyles.HexNumber).ToString();
-            if (mid != expectedMid) { Fail("kugou CalculateMid mismatch: " + mid); return; }
+            if (mid != "308741372901437977228425563242293240765") { Fail("kugou CalculateMid unsigned decimal mismatch: " + mid); return; }
             string rs = (string)m("RandomString").Invoke(null, new object[] { 10, null });
             if (rs.Length != 10 || rs.Any(ch => !"1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ".Contains(ch))) { Fail("kugou RandomString alphabet/length"); return; }
             string aesEmpty = (string)m("CryptoAesEncryptHex").Invoke(null, new object[] { new Dictionary<string, object>(), "abcdefghijklmnop" });
@@ -1606,6 +1605,79 @@ namespace Hd2Qd.HD2Music.Verify
                 string sunUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
                 string sunBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
                 if (!sunUrl.StartsWith("http://gateway.kugou.com/v6/priv_url") || !sunBody.Contains("\"resource\":") || !sunBody.Contains("\"qualities\":[") || !sunBody.Contains("\"viper_tape\"") || !sunBody.Contains("\"tracker_param\":") || !sunBody.Contains("\"token\":\"TOK1\"")) { Fail("kugou song_url_new request wrong: " + sunUrl + " " + sunBody); return; }
+                string devMid = (string)dt.GetField("Mid").GetValue(dev);
+                string expectedKey = (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("Md5Hex", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null).Invoke(null, new object[] { "hash1" + "185672dd44712f60bb1736df5a377e82" + "1005" + devMid + "0" });
+                if (!sunBody.Contains("\"key\":\"" + expectedKey + "\"")) { Fail("kugou song_url_new tracker key mismatch"); return; }
+                if (!hh.ContainsKey("kg-rc") || !hh.ContainsKey("kg-thash") || !hh.ContainsKey("kg-rec") || !hh.ContainsKey("kg-rf") || !hh.ContainsKey("User-Agent") || hh["User-Agent"] != "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi" || hh.ContainsKey("Referer") || hh.ContainsKey("Cookie")) { Fail("kugou default headers wrong"); return; }
+                MethodInfo redact = ct.GetMethod("RedactUrl", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                if (redact == null || (string)redact.Invoke(null, new object[] { "http://gateway.kugou.com/v1/x?token=secret&a=1" }) != "http://gateway.kugou.com/v1/x") { Fail("kugou RedactUrl must drop the query string"); return; }
+                // SongUrlAuthMerge: auth then url, in order
+                var mergeCalls = new List<object>();
+                int mergeStep = 0;
+                Delegate mergeSender = MakeKugouSender(asm, rq =>
+                {
+                    mergeCalls.Add(rq);
+                    mergeStep++;
+                    Type rt3 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r3 = Activator.CreateInstance(rt3);
+                    rt3.GetField("HttpStatus").SetValue(r3, 200);
+                    rt3.GetField("Ok").SetValue(r3, true);
+                    if (mergeStep == 1)
+                    {
+                        rt3.GetField("RawText").SetValue(r3, "{\"status\":1,\"data\":{\"auth\":\"A9\",\"open_time\":77}}");
+                        rt3.GetField("Body").SetValue(r3, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "auth", "A9" }, { "open_time", 77 } } } });
+                    }
+                    else
+                    {
+                        rt3.GetField("RawText").SetValue(r3, "{\"status\":1,\"data\":{}}");
+                        rt3.GetField("Body").SetValue(r3, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object>() } });
+                    }
+                    return r3;
+                });
+                object mc = ctor.Invoke(new object[] { dev, false, tmp, mergeSender });
+                ct.GetMethod("SongUrlAuthMerge", BindingFlags.Public | BindingFlags.Instance).Invoke(mc, new object[] { "hash1", 42L, "AUTH1", "128" });
+                string m1 = (string)mergeCalls[0].GetType().GetField("Url").GetValue(mergeCalls[0]);
+                string m2 = (string)mergeCalls[1].GetType().GetField("Url").GetValue(mergeCalls[1]);
+                if (mergeCalls.Count != 2 || !m1.Contains("/v1/authorization?") || !m2.Contains("/tracker/v5/url?") || !m2.Contains("auth=A9") || !m2.Contains("open_time=77")) { Fail("kugou SongUrlAuthMerge sequence wrong: " + m1 + " | " + m2); return; }
+                // UserVerify stores auth in the active slot
+                Delegate authSender = MakeKugouSender(asm, rq =>
+                {
+                    Type rt4 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r4 = Activator.CreateInstance(rt4);
+                    rt4.GetField("HttpStatus").SetValue(r4, 200);
+                    rt4.GetField("Ok").SetValue(r4, true);
+                    rt4.GetField("RawText").SetValue(r4, "{\"status\":1,\"data\":{\"auth\":\"AUTHX\"}}");
+                    rt4.GetField("Body").SetValue(r4, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "auth", "AUTHX" } } } });
+                    return r4;
+                });
+                object ac = ctor.Invoke(new object[] { dev, false, tmp, authSender });
+                ct.GetMethod("UserVerify", BindingFlags.Public | BindingFlags.Instance).Invoke(ac, null);
+                object slotNow = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if ((string)slotNow.GetType().GetField("Auth").GetValue(slotNow) != "AUTHX" || !File.ReadAllText(tmp).Contains("AUTHX")) { Fail("kugou UserVerify did not persist auth"); return; }
+                // RegisterDev: AES-encrypted response decrypts and stores dfid (key6 seam)
+                var regReq = new List<object>();
+                Delegate regSender = MakeKugouSender(asm, rq =>
+                {
+                    regReq.Add(rq);
+                    Type rt5 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r5 = Activator.CreateInstance(rt5);
+                    string enc = (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("PlaylistAesEncryptB64", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "dfid", "DFID123" } } } }, "abc123" });
+                    byte[] bytes = Encoding.UTF8.GetBytes(enc);
+                    rt5.GetField("HttpStatus").SetValue(r5, 200);
+                    rt5.GetField("RawText").SetValue(r5, enc);
+                    rt5.GetField("RawBytes").SetValue(r5, bytes);
+                    return r5;
+                });
+                object rc = ctor.Invoke(new object[] { dev, false, tmp, regSender });
+                object regResult = ct.GetMethod("RegisterDev", BindingFlags.Public | BindingFlags.Instance).Invoke(rc, new object[] { "", "", "abc123" });
+                string regUrl = (string)regReq[0].GetType().GetField("Url").GetValue(regReq[0]);
+                string regBody = (string)regReq[0].GetType().GetField("Body").GetValue(regReq[0]);
+                int pAt = regUrl.IndexOf("&p=", StringComparison.Ordinal);
+                int pEnd = pAt < 0 ? -1 : regUrl.IndexOf('&', pAt + 3);
+                string pValue = pAt < 0 || pEnd < 0 ? "" : regUrl.Substring(pAt + 3, pEnd - (pAt + 3));
+                if (!regUrl.Contains("/risk/v3/r_register_dev?") || !regUrl.Contains("part=1") || !regUrl.Contains("platid=1") || regBody == null || regBody.Length == 0 || pValue.Length != 256) { Fail("kugou register_dev request wrong: " + regUrl); return; }
+                object slotReg = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if (Convert.ToInt64(((Dictionary<string, object>)regResult)["status"], CultureInfo.InvariantCulture) != 1 || (string)slotReg.GetType().GetField("Dfid").GetValue(slotReg) != "DFID123" || !File.ReadAllText(tmp).Contains("DFID123")) { Fail("kugou register_dev did not decrypt/store dfid"); return; }
                 Pass("kugou client builds signed requests, attaches SSA, and throws typed failure with Response");
             }
             finally { try { File.Delete(tmp); } catch { } }
