@@ -1365,6 +1365,25 @@ namespace Hd2Qd.HD2Music.Verify
             if (mid != expectedMid) { Fail("kugou CalculateMid mismatch: " + mid); return; }
             string rs = (string)m("RandomString").Invoke(null, new object[] { 10, null });
             if (rs.Length != 10 || rs.Any(ch => !"1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ".Contains(ch))) { Fail("kugou RandomString alphabet/length"); return; }
+            string aesEmpty = (string)m("CryptoAesEncryptHex").Invoke(null, new object[] { new Dictionary<string, object>(), "abcdefghijklmnop" });
+            if (aesEmpty != "71d7972d8b00ba9a8c0228465243f08b") { Fail("kugou cryptoAesEncrypt {} vector: " + aesEmpty); return; }
+            string aesCode = (string)m("CryptoAesEncryptHex").Invoke(null, new object[] { new Dictionary<string, object> { { "code", "123456" } }, "abcdefghijklmnop" });
+            if (aesCode != "38da4e10c685da54141d959cb7552b6721537bb4d8fae703b2172366924d6712") { Fail("kugou cryptoAesEncrypt code vector"); return; }
+            if ((string)m("CryptoAesDecryptHex").Invoke(null, new object[] { aesCode, "abcdefghijklmnop" }) != "{\"code\":\"123456\"}") { Fail("kugou cryptoAesDecrypt round trip"); return; }
+            var pair2 = (System.Collections.Generic.KeyValuePair<string, string>)m("CryptoAesEncryptWithKey").Invoke(null, new object[] { new Dictionary<string, object>(), "abcdefghijklmnop" });
+            if (pair2.Key != aesEmpty || pair2.Value != "abcdefghijklmnop") { Fail("kugou CryptoAesEncryptWithKey fixed key mismatch"); return; }
+            string plAes = (string)m("PlaylistAesEncryptB64").Invoke(null, new object[] { new Dictionary<string, object> { { "a", 1 } }, "abc123" });
+            if (plAes != "yywIyMHjBI3COREyEfp/JQ==") { Fail("kugou playlistAesEncrypt vector: " + plAes); return; }
+            if ((string)m("PlaylistAesDecryptB64").Invoke(null, new object[] { plAes, "abc123" }) != "{\"a\":1}") { Fail("kugou playlistAesDecrypt round trip"); return; }
+            string rsaStd = (string)m("CryptoRsaEncrypt").Invoke(null, new object[] { new Dictionary<string, object> { { "key", "abcdefghijklmnop" } }, false });
+            if (rsaStd != "8327722bfd82fe79892de4e3419b1f68d90836367cb9639aa6fc6bac4064e8d3242e9c4e06aadb9688c98ff2c06aadad2352544e1a796f464bc9297f66b2ad42ab6cd27f061cb18453dda1f02108cffd26614299366209d069de999419d034611b598bfa57eb54a43c58c553049a830cd4c47c922268ee062508c0479988c4f4") { Fail("kugou cryptoRsaEncrypt std vector: " + rsaStd); return; }
+            string rsaLite = (string)m("CryptoRsaEncrypt").Invoke(null, new object[] { new Dictionary<string, object> { { "key", "abcdefghijklmnop" } }, true });
+            if (!rsaLite.StartsWith("ace67bdc7adb878dda7a606bb33715c8ab7d699099b8a8b215206e9e1cbb45799ae8702c59dd935b66f05c7afa03400a41c61efb619880274b5de90de41c6f4a", StringComparison.Ordinal)) { Fail("kugou cryptoRsaEncrypt lite vector: " + rsaLite); return; }
+            byte[] ps = Enumerable.Repeat((byte)0x11, 128 - 3 - Encoding.UTF8.GetByteCount("{\"aes\":\"abc123\",\"uid\":\"0\",\"token\":\"\"}")).ToArray();
+            string r2 = (string)m("RsaEncrypt2").Invoke(null, new object[] { new Dictionary<string, object> { { "aes", "abc123" }, { "uid", "0" }, { "token", "" } }, false, ps });
+            if (r2 != "2e6db4a49595435a72fa47a243c238002d0f9988c29d6ce4da9362cc8801b3455ddc611c84edd22bc6bc8af6f3bb7366e37bba55ecbe5c7326165150d0516219f02f43594210b6c3c1056bc01f05d7c7129aa7b7015be22c27372f566f97bd4afef17e625d08b7067180bbfd048c01c444ba4e3b73eb2c3e549aed65b8156be6") { Fail("kugou rsaEncrypt2 std vector: " + r2); return; }
+            string oaep = (string)m("RsaOaepSha256Base64").Invoke(null, new object[] { Encoding.UTF8.GetBytes("0123456789abcdef"), Enumerable.Repeat((byte)0x01, 32).ToArray() });
+            if (oaep != "dPc2BuP/6r8NBlODQ07Ic+Nb+3PCdLzcYihx4gCySLNDSKaQwaWTCVHeToBmzWJMbi+x5hO8ReXHJc1DUw46hlfF/hr1O6zUTvdazh9htOOHLK7nZlkzWBiNnGK2qFweDajkpqjgjX5XcdrDHvUa7cSvh4txG7iBT5uIgqAGJVDuZMJ4TkFBmA3SrN2us9eyV/6TQTkqV9GfWofe9xPUDCkETGwG7uhCmTGXkSRG6op1rgQT/rpCr18O1HtRcEv7CDRl0H10R9bN9DOI4XlxfoyOhXYuXQ0LqO2NqiZU+hjp3ycoyjnNIrA3nBCdTBnR4PuJoHNg0wRvIW3rYp3Bzw==") { Fail("kugou OAEP vector: " + oaep); return; }
             Pass("kugou crypto signatures and device helpers match pinned vectors");
         }
 

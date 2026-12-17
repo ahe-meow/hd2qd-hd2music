@@ -180,4 +180,334 @@ internal static class KugouCrypto
 		ulong lo = BitConverter.ToUInt32(bytes, 4) % 0xffffffffUL;
 		return ((hi << 32) | lo).ToString(CultureInfo.InvariantCulture);
 	}
+
+	// --- AES helpers (util/crypto.js cryptoAesEncrypt/Decrypt + playlistAesEncrypt/Decrypt) ---
+
+	internal static byte[] AesCbc(bool encrypt, byte[] key, byte[] iv, byte[] data)
+	{
+		using (AesCryptoServiceProvider aes = new AesCryptoServiceProvider())
+		{
+			aes.Key = key;
+			aes.IV = iv;
+			aes.Mode = CipherMode.CBC;
+			aes.Padding = PaddingMode.PKCS7;
+			using (ICryptoTransform transform = encrypt ? aes.CreateEncryptor() : aes.CreateDecryptor())
+			{
+				return transform.TransformFinalBlock(data, 0, data.Length);
+			}
+		}
+	}
+
+	static byte[] HexBytes(string hex)
+	{
+		byte[] bytes = new byte[hex.Length / 2];
+		for (int i = 0; i < bytes.Length; i++)
+		{
+			bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+		}
+		return bytes;
+	}
+
+	static string PlainText(object data)
+	{
+		return data is string text ? text : Util.Serialize(data);
+	}
+
+	/// <summary>cryptoAesEncrypt: AES-256 key is the 32 ASCII chars of md5(key), IV the last 16.</summary>
+	public static string CryptoAesEncryptHex(object data, string key)
+	{
+		string derived = Md5Hex(key);
+		byte[] cipher = AesCbc(true, Encoding.UTF8.GetBytes(derived.Substring(0, 32)),
+			Encoding.UTF8.GetBytes(derived.Substring(16, 16)), Encoding.UTF8.GetBytes(PlainText(data)));
+		return Lower(cipher);
+	}
+
+	public static KeyValuePair<string, string> CryptoAesEncryptWithKey(object data, string key = null)
+	{
+		string effective = key ?? RandomString(16).ToLowerInvariant();
+		return new KeyValuePair<string, string>(CryptoAesEncryptHex(data, effective), effective);
+	}
+
+	public static string CryptoAesDecryptHex(string hex, string key)
+	{
+		string derived = Md5Hex(key);
+		byte[] plain = AesCbc(false, Encoding.UTF8.GetBytes(derived.Substring(0, 32)),
+			Encoding.UTF8.GetBytes(derived.Substring(16, 16)), HexBytes(hex));
+		return Encoding.UTF8.GetString(plain);
+	}
+
+	/// <summary>playlistAesEncrypt: AES-128 key is md5(key)[0..16], IV md5(key)[16..32], base64.</summary>
+	public static string PlaylistAesEncryptB64(object data, string key6)
+	{
+		string derived = Md5Hex(key6);
+		byte[] cipher = AesCbc(true, Encoding.UTF8.GetBytes(derived.Substring(0, 16)),
+			Encoding.UTF8.GetBytes(derived.Substring(16, 16)), Encoding.UTF8.GetBytes(PlainText(data)));
+		return Convert.ToBase64String(cipher);
+	}
+
+	public static string PlaylistAesDecryptB64(string base64, string key6)
+	{
+		string derived = Md5Hex(key6);
+		byte[] plain = AesCbc(false, Encoding.UTF8.GetBytes(derived.Substring(0, 16)),
+			Encoding.UTF8.GetBytes(derived.Substring(16, 16)), Convert.FromBase64String(base64));
+		return Encoding.UTF8.GetString(plain);
+	}
+
+	// --- RSA helpers (util/crypto.js cryptoRSAEncrypt/rsaEncrypt2 + generate_simulate.js OAEP) ---
+
+	const string RsaPublicKeyStandard =
+		"MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJX51HBNnEl5HXqTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOGOqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WLFxwAtRQIDAQAB";
+	const string RsaPublicKeyLite =
+		"MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBbbBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzIY41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBszvb3QiwIDAQAB";
+	const string RsaPublicKeyOaep =
+		"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoW2+Ylo8ALePSQTP0xBF" +
+		"lFmEOHvBD9tS+s7DBlfKEu3RzzvZTaX1JtYbX4+AVUqj6ARz8IM+CKByqGFvbHN/" +
+		"W64XxNI+q7z36ajCL3VTJ2W5G9MCJitc6oGbire4NQfhaEq0nC+hxBWQvCbIFflA" +
+		"2ItrLUbSU7z1bHA/a+jlQm4OWvY+IKnTryOJTPuT1yNOVjbJ8wBLKy2DgQr9pPqW" +
+		"PmEQtGpR5IM9V8Kao6PaSdKYOWGbX3i2+RzIKhvZUxxtJwdVbqPlDPlW9h4/xIBc" +
+		"56Lgvr4aIl8nFtwbj4UJVUTFuGrs0tY9H/tXvZ22dUCKuGxW/gW7ZF+gXz6vHtYa" +
+		"rQIDAQAB";
+
+	sealed class RsaKey
+	{
+		public BigInteger Modulus;
+		public BigInteger Exponent;
+		public int ByteLength;
+	}
+
+	static RsaKey _keyStandard;
+	static RsaKey _keyLite;
+	static RsaKey _keyOaep;
+	static readonly object KeyLock = new object();
+
+	static byte[] DerElement(byte[] data, ref int offset, out int tag)
+	{
+		tag = data[offset++];
+		int length = data[offset++];
+		if ((length & 0x80) != 0)
+		{
+			int count = length & 0x7f;
+			length = 0;
+			for (int i = 0; i < count; i++)
+			{
+				length = (length << 8) | data[offset++];
+			}
+		}
+		byte[] value = new byte[length];
+		Array.Copy(data, offset, value, 0, length);
+		offset += length;
+		return value;
+	}
+
+	static BigInteger BigEndianInteger(byte[] data)
+	{
+		int start = 0;
+		while (start < data.Length - 1 && data[start] == 0)
+		{
+			start++;
+		}
+		int length = data.Length - start;
+		byte[] little = new byte[length + 1];
+		for (int i = 0; i < length; i++)
+		{
+			little[i] = data[data.Length - 1 - i];
+		}
+		return new BigInteger(little);
+	}
+
+	static byte[] BigEndianBytes(BigInteger value, int length)
+	{
+		byte[] raw = value.ToByteArray();
+		int size = raw.Length;
+		while (size > 0 && raw[size - 1] == 0)
+		{
+			size--;
+		}
+		byte[] result = new byte[length];
+		for (int i = 0; i < size && i < length; i++)
+		{
+			result[length - 1 - i] = raw[i];
+		}
+		return result;
+	}
+
+	static RsaKey ParseSpki(string base64)
+	{
+		byte[] der = Convert.FromBase64String(base64);
+		int offset = 0;
+		byte[] outer = DerElement(der, ref offset, out int tag);
+		int inner = 0;
+		DerElement(outer, ref inner, out tag); // AlgorithmIdentifier SEQUENCE
+		byte[] bitString = DerElement(outer, ref inner, out tag);
+		byte[] rsaKey = new byte[bitString.Length - 1];
+		Array.Copy(bitString, 1, rsaKey, 0, rsaKey.Length);
+		int keyOffset = 0;
+		byte[] sequence = DerElement(rsaKey, ref keyOffset, out tag);
+		int seqOffset = 0;
+		byte[] modulusBytes = DerElement(sequence, ref seqOffset, out tag);
+		byte[] exponentBytes = DerElement(sequence, ref seqOffset, out tag);
+		return new RsaKey
+		{
+			Modulus = BigEndianInteger(modulusBytes),
+			Exponent = BigEndianInteger(exponentBytes),
+			ByteLength = modulusBytes.Length > 0 && modulusBytes[0] == 0 ? modulusBytes.Length - 1 : modulusBytes.Length
+		};
+	}
+
+	static RsaKey Key(bool lite, bool oaep = false)
+	{
+		lock (KeyLock)
+		{
+			if (oaep)
+			{
+				return _keyOaep ?? (_keyOaep = ParseSpki(RsaPublicKeyOaep));
+			}
+			if (lite)
+			{
+				return _keyLite ?? (_keyLite = ParseSpki(RsaPublicKeyLite));
+			}
+			return _keyStandard ?? (_keyStandard = ParseSpki(RsaPublicKeyStandard));
+		}
+	}
+
+	static byte[] RawRsa(RsaKey key, byte[] block)
+	{
+		BigInteger message = BigEndianInteger(block);
+		BigInteger cipher = BigInteger.ModPow(message, key.Exponent, key.Modulus);
+		return BigEndianBytes(cipher, key.ByteLength);
+	}
+
+	/// <summary>cryptoRSAEncrypt: the plaintext is right-padded with zeros to the key size and
+	/// raised to e mod n (no PKCS#1 padding).</summary>
+	public static string CryptoRsaEncrypt(object data, bool lite)
+	{
+		RsaKey key = Key(lite);
+		byte[] plain = Encoding.UTF8.GetBytes(PlainText(data));
+		byte[] block = new byte[key.ByteLength];
+		Array.Copy(plain, block, Math.Min(plain.Length, block.Length));
+		return Lower(RawRsa(key, block));
+	}
+
+	/// <summary>rsaEncrypt2: PKCS#1 v1.5 type 2 block. paddingString is a deterministic test seam.</summary>
+	public static string RsaEncrypt2(object data, bool lite, byte[] paddingString = null)
+	{
+		RsaKey key = Key(lite);
+		byte[] message = Encoding.UTF8.GetBytes(PlainText(data));
+		int paddingLength = key.ByteLength - 3 - message.Length;
+		if (paddingLength < 8)
+		{
+			throw new ArgumentException("message too long for PKCS#1 v1.5");
+		}
+		byte[] padding = new byte[paddingLength];
+		if (paddingString != null)
+		{
+			if (paddingString.Length != paddingLength)
+			{
+				throw new ArgumentException("paddingString length mismatch");
+			}
+			Array.Copy(paddingString, padding, paddingLength);
+		}
+		else
+		{
+			byte[] random = new byte[paddingLength];
+			using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
+			{
+				int filled = 0;
+				while (filled < paddingLength)
+				{
+					rng.GetBytes(random);
+					foreach (byte b in random)
+					{
+						if (b != 0 && filled < paddingLength)
+						{
+							padding[filled++] = b;
+						}
+					}
+				}
+			}
+		}
+		byte[] block = new byte[key.ByteLength];
+		block[0] = 0x00;
+		block[1] = 0x02;
+		Array.Copy(padding, 0, block, 2, paddingLength);
+		block[2 + paddingLength] = 0x00;
+		Array.Copy(message, 0, block, 3 + paddingLength, message.Length);
+		return Lower(RawRsa(key, block));
+	}
+
+	static byte[] Sha256(byte[] data)
+	{
+		using (SHA256 sha = SHA256.Create())
+		{
+			return sha.ComputeHash(data);
+		}
+	}
+
+	static byte[] Mgf1(byte[] seed, int length)
+	{
+		byte[] output = new byte[length];
+		byte[] input = new byte[seed.Length + 4];
+		Array.Copy(seed, input, seed.Length);
+		int written = 0;
+		for (int counter = 0; written < length; counter++)
+		{
+			input[seed.Length] = (byte)(counter >> 24);
+			input[seed.Length + 1] = (byte)(counter >> 16);
+			input[seed.Length + 2] = (byte)(counter >> 8);
+			input[seed.Length + 3] = (byte)counter;
+			byte[] digest = Sha256(input);
+			int take = Math.Min(digest.Length, length - written);
+			Array.Copy(digest, 0, output, written, take);
+			written += take;
+		}
+		return output;
+	}
+
+	/// <summary>RSA-OAEP with SHA-256 and MGF1-SHA-256 on the 2048-bit key from
+	/// generate_simulate.js. seed is a deterministic test seam (32 bytes).</summary>
+	public static string RsaOaepSha256Base64(byte[] message, byte[] seed = null)
+	{
+		RsaKey key = Key(false, true);
+		const int hashLength = 32;
+		int keyLength = key.ByteLength;
+		if (message.Length > keyLength - 2 * hashLength - 2)
+		{
+			throw new ArgumentException("message too long for OAEP");
+		}
+		byte[] lHash = Sha256(new byte[0]);
+		byte[] db = new byte[keyLength - hashLength - 1];
+		Array.Copy(lHash, 0, db, 0, hashLength);
+		int psEnd = keyLength - hashLength - 1 - message.Length - 1;
+		db[psEnd] = 0x01;
+		Array.Copy(message, 0, db, psEnd + 1, message.Length);
+		if (seed == null)
+		{
+			seed = new byte[hashLength];
+			using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
+			{
+				rng.GetBytes(seed);
+			}
+		}
+		if (seed.Length != hashLength)
+		{
+			throw new ArgumentException("seed must be 32 bytes");
+		}
+		byte[] dbMask = Mgf1(seed, db.Length);
+		byte[] maskedDb = new byte[db.Length];
+		for (int i = 0; i < db.Length; i++)
+		{
+			maskedDb[i] = (byte)(db[i] ^ dbMask[i]);
+		}
+		byte[] seedMask = Mgf1(maskedDb, hashLength);
+		byte[] maskedSeed = new byte[hashLength];
+		for (int i = 0; i < hashLength; i++)
+		{
+			maskedSeed[i] = (byte)(seed[i] ^ seedMask[i]);
+		}
+		byte[] em = new byte[keyLength];
+		em[0] = 0x00;
+		Array.Copy(maskedSeed, 0, em, 1, hashLength);
+		Array.Copy(maskedDb, 0, em, 1 + hashLength, maskedDb.Length);
+		return Convert.ToBase64String(RawRsa(key, em));
+	}
 }
