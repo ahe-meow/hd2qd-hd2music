@@ -775,8 +775,23 @@ public sealed class NeteaseClient
 	/// <summary>When <paramref name="stillCurrent"/> is supplied it is re-checked before every
 	/// network step, so a newer play request or Stop can cut a slow opt-in lookup short instead
 	/// of holding the single command worker through all six sequential HTTP calls.</summary>
+	/// <summary>Lyric provider of the last LyricsFor call on this thread: "netease",
+	/// the fallback provider ("qq"/"lrclib") or "". 1.5.7 reads it as lyric_source.</summary>
+	[ThreadStatic]
+	internal static string LastLyricsSource;
+
+	internal static string LyricsSource(bool hasNeteaseRows, int fallbackRows, string fallbackProvider)
+	{
+		if (hasNeteaseRows)
+		{
+			return "netease";
+		}
+		return fallbackRows > 0 && !string.IsNullOrEmpty(fallbackProvider) ? fallbackProvider : "";
+	}
+
 	public List<LyricLine> LyricsFor(string song, Func<bool> stillCurrent)
 	{
+		LastLyricsSource = "";
 		Func<bool> current = () => stillCurrent == null || stillCurrent();
 		var emptyRows = new List<LyricLine>();
 		if (!current())
@@ -828,6 +843,7 @@ public sealed class NeteaseClient
 			text2 = Util.Str(dictionary7, "lyric");
 		}
 		List<LyricLine> rows = Lyrics.Build(obj2, text, text2);
+		LastLyricsSource = LyricsSource(rows.Count > 0, 0, "");
 		// Opt-in fallback for the plugin's own playback only. Never runs for SMTC follow.
 		// TrackNames is the existing song-detail lookup built on SongDetailPayload.
 		if (UiState.OnlineLyricMatch && rows.Count == 0 && current())
@@ -848,6 +864,7 @@ public sealed class NeteaseClient
 			{
 				rows = OnlineLyricFallback.ResolveGated(metadata.Title, metadata.Artist, metadata.Album,
 					(int)Math.Round(metadata.Duration), OnlineLyricFallback.HttpGet, current);
+				LastLyricsSource = LyricsSource(false, rows.Count, OnlineLyricFallback.LastProvider);
 			}
 		}
 		return current() ? rows : emptyRows;

@@ -204,6 +204,11 @@ internal sealed class SmtcSnapshot
 	/// <summary>The album the player publishes, empty when it publishes none; the overlay
 	/// collapses the line rather than leaving a gap under the artist.</summary>
 	public string Album = "";
+	/// <summary>When the opt-in online fallback supplied the timed lines overlaid on this
+	/// snapshot, their rows and provider travel with it so 1.5.7 can consume smtc_cue and
+	/// lyric_source; native player lyrics leave both empty.</summary>
+	public List<LyricLine> OnlineLyricRows;
+	public string OnlineLyricSource = "";
 	public string State = "idle";
 	public string ListId = "smtc-0";
 	public double Position;
@@ -547,6 +552,7 @@ internal static class SmtcStateLines
 			"lyrics_on=1",
 			"title=" + Util.Clean(live ? snapshot.Title : ""),
 			"artist=" + Util.Clean(live ? snapshot.Artist : ""),
+			"smtc_album=" + Util.Clean(live ? snapshot.Album : ""),
 			"duration=" + (live ? snapshot.Duration : 0.0).ToString("0.000", CultureInfo.InvariantCulture),
 			"pos=" + (snapshot != null ? snapshot.Position : 0.0).ToString("0.000", CultureInfo.InvariantCulture),
 			"lyric_index=" + (live ? snapshot.LyricIndex : -1).ToString(CultureInfo.InvariantCulture),
@@ -581,6 +587,25 @@ internal static class SmtcStateLines
 			rows.Add("world_timed=next\t" + (snapshot.LyricIndex + 1).ToString(CultureInfo.InvariantCulture)
 				+ "\t" + snapshot.NextAt.ToString("0.000", CultureInfo.InvariantCulture)
 				+ "\t" + Util.Clean(snapshot.NextLyric) + "\t" + Util.Clean(snapshot.NextTranslation));
+		}
+		if (live && snapshot.OnlineLyricRows != null && snapshot.OnlineLyricRows.Count > 0
+			&& !string.IsNullOrEmpty(snapshot.OnlineLyricSource))
+		{
+			rows.Add("lyric_source=" + Util.Clean(snapshot.OnlineLyricSource));
+			int active = snapshot.LyricIndex;
+			if (active >= 0 && active < snapshot.OnlineLyricRows.Count)
+			{
+				int[] flags = Engine.LyricFastFlags(snapshot.OnlineLyricRows, snapshot.Duration);
+				rows.Add("lyric_fast=" + (flags[active] == 0 ? "" : flags[active].ToString(CultureInfo.InvariantCulture)));
+				if (active + 1 < snapshot.OnlineLyricRows.Count)
+				{
+					rows.Add("lyric_next_fast=" + (flags[active + 1] == 0 ? ""
+						: flags[active + 1].ToString(CultureInfo.InvariantCulture)));
+					rows.Add("lyric_next_until=" + Engine.LyricLineUntil(snapshot.OnlineLyricRows, active + 1, snapshot.Duration)
+						.ToString("0.000", CultureInfo.InvariantCulture));
+				}
+				rows.AddRange(Engine.LyricCueRows(snapshot.OnlineLyricRows, active, snapshot.Duration, "smtc_cue"));
+			}
 		}
 		return rows;
 	}

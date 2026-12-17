@@ -878,6 +878,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check156Handshake(asm);
             Check157Handshake(asm);
             Check157IslandData(asm);
+            Check157LyricTimeline(asm);
             CheckF7BrowserRevisionSync(asm);
             CheckCoverLoadingState(asm);
             CheckFmResetsLoopOrder(asm);
@@ -964,6 +965,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.6 handshake", () => Check156Handshake(asm));
             gate("1.5.7 handshake", () => Check157Handshake(asm));
             gate("1.5.7 island data", () => Check157IslandData(asm));
+            gate("1.5.7 lyric timeline", () => Check157LyricTimeline(asm));
             gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
             gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
@@ -8983,6 +8985,300 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.7 lyric timeline: lyric_cue rows (i/t/stop/motion/text/tr/marks, consecutive
+        /// from lyric_index+1, 48 rows / 16 KiB), lyric_fast/lyric_next_fast/lyric_next_until,
+        /// lyric_source (netease/local/qq/lrclib), smtc_album, smtc_cue and the fallback provider.</summary>
+        static void Check157LyricTimeline(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            Type wordType = asm.GetType("Hd2Qd.HD2Music.LyricWord", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type snapshotType = asm.GetType("Hd2Qd.HD2Music.SmtcSnapshot", true);
+            Type linesType = asm.GetType("Hd2Qd.HD2Music.SmtcStateLines", true);
+            Type fallbackType = asm.GetType("Hd2Qd.HD2Music.OnlineLyricFallback", true);
+            Type clientType = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo loadLyrics = engineType.GetMethod("LoadLyrics", f);
+            MethodInfo stepSmtc = engineType.GetMethod("StepSmtcOnline", f);
+            MethodInfo buildSmtc = linesType?.GetMethod("Build", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo rowsField = engineType.GetField("_lyricsRows", f);
+            FieldInfo sourceField = engineType.GetField("_lyricSource", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo indexField = engineType.GetField("_index", f);
+            FieldInfo lyricsEnabled = engineType.GetField("_lyricsEnabled", f);
+            FieldInfo stateField = engineType.GetField("_state", f);
+            FieldInfo smtcSnapshotField = engineType.GetField("_smtcSnapshot", f);
+            FieldInfo followField = engineType.GetField("_smtcFollow", f);
+            FieldInfo onlineState = engineType.GetField("_smtcOnlineState", f);
+            FieldInfo onlineRowsField = snapshotType?.GetField("OnlineLyricRows");
+            FieldInfo onlineSourceField = snapshotType?.GetField("OnlineLyricSource");
+            FieldInfo transportField = engineType.GetField("SmtcLyricTransport", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo uiMatch = asm.GetType("Hd2Qd.HD2Music.UiState", true).GetField("OnlineLyricMatch",
+                BindingFlags.Static | BindingFlags.Public);
+            FieldInfo providerField = fallbackType?.GetField("LastProvider", sf);
+            if (publish == null || command == null || loadLyrics == null || stepSmtc == null || buildSmtc == null
+                || rowsField == null || sourceField == null || queue == null || indexField == null
+                || lyricsEnabled == null || stateField == null || smtcSnapshotField == null || followField == null
+                || onlineState == null || onlineRowsField == null || onlineSourceField == null
+                || transportField == null || uiMatch == null || providerField == null
+                || lineType == null || wordType == null || trackType == null || playerType == null
+                || snapshotType == null || linesType == null || fallbackType == null || clientType == null)
+            {
+                Fail("1.5.7 lyric timeline: Engine/SmtcStateLines/OnlineLyricFallback seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-lyric157-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            Func<object> newLine = () => Activator.CreateInstance(lineType);
+            Action<object, double, string, string> setLine = (row, at, text, tr) =>
+            {
+                lineType.GetField("At").SetValue(row, at);
+                lineType.GetField("Text").SetValue(row, text);
+                lineType.GetField("Translation").SetValue(row, tr);
+            };
+            Func<double, string, object> word = (at, text) =>
+            {
+                object w = Activator.CreateInstance(wordType);
+                wordType.GetField("At").SetValue(w, at);
+                wordType.GetField("Text").SetValue(w, text);
+                return w;
+            };
+            var savedTransport = transportField.GetValue(null);
+            bool savedMatch = (bool)uiMatch.GetValue(null);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                var tracks = (System.Collections.IList)queue.GetValue(engine);
+                object track = CreateRow(trackType, "Id", "song-1", "Title", "歌", "Artist", "歌手");
+                tracks.Add(track);
+                indexField.SetValue(engine, 0);
+                lyricsEnabled.SetValue(engine, true);
+                stateField.SetValue(engine, "playing");
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                Func<string, bool> rowIs = line => System.Text.RegularExpressions.Regex.IsMatch(
+                    File.ReadAllText(stateFile), "(?m)^" + System.Text.RegularExpressions.Regex.Escape(line) + "$");
+                Func<string, int> count = prefix => System.Text.RegularExpressions.Regex.Matches(
+                    File.ReadAllText(stateFile), "(?m)^" + System.Text.RegularExpressions.Regex.Escape(prefix)).Count;
+
+                // Table: short chain (fast 1, then fast 2), long line with word marks, empty
+                // line (kept for index continuity), last line. Position 0 makes row 0 current.
+                var rows = (System.Collections.IList)rowsField.GetValue(engine);
+                rows.Clear();
+                object l0 = newLine(); setLine(l0, 0.0, "短首", "s0");
+                object l1 = newLine(); setLine(l1, 0.5, "短二", "s1");
+                object l2 = newLine(); setLine(l2, 2.0, "长三", "s2");
+                var l2Words = (System.Collections.IList)lineType.GetField("Words").GetValue(l2);
+                l2Words.Add(word(2.0, "长"));
+                l2Words.Add(word(2.6, "三"));
+                object l3 = newLine(); setLine(l3, 7.0, "", "");
+                object l4 = newLine(); setLine(l4, 8.0, "尾句", "s4");
+                rows.Add(l0); rows.Add(l1); rows.Add(l2); rows.Add(l3); rows.Add(l4);
+                sourceField.SetValue(engine, "");
+                publish.Invoke(engine, null);
+                string body = File.ReadAllText(stateFile);
+                if (!rowIs("lyric_index=0") || !rowIs("lyric_fast=1") || !rowIs("lyric_next_fast=2")
+                    || !rowIs("lyric_next_until=2.000") || !rowIs("lyric_source=")
+                    || !rowIs("lyric_cue=1\t0.500\t2.000\t2\t短二\ts1\t")
+                    || !rowIs("lyric_cue=2\t2.000\t7.000\t0\t长三\ts2\t2000:3,2600:6")
+                    || !rowIs("lyric_cue=3\t7.000\t8.000\t0\t\t\t")
+                    || !rowIs("lyric_cue=4\t8.000\t9.000\t0\t尾句\ts4\t"))
+                {
+                    Fail("1.5.7 lyric timeline: state rows must carry fast flags and consecutive cue rows\n" + body);
+                    return;
+                }
+
+                // 60 upcoming lines cap at 48 cue rows.
+                rows.Clear();
+                for (int i = 0; i < 60; i++)
+                {
+                    object row = newLine();
+                    setLine(row, i * 0.25, "行" + i, "");
+                    rows.Add(row);
+                }
+                publish.Invoke(engine, null);
+                if (count("lyric_cue=") != 48 || count("lyric_cue=48\t") != 1
+                    || count("lyric_cue=49\t") != 0)
+                {
+                    Fail("1.5.7 lyric timeline: lyric_cue must cap at 48 rows, got " + count("lyric_cue="));
+                    return;
+                }
+
+                // Local .lrc through the real LoadLyrics path sets lyric_source=local.
+                string lrc = Path.Combine(root, "song.lrc");
+                File.WriteAllText(lrc, "[00:00.00]第一句\n[00:03.00]第二句\n", Encoding.UTF8);
+                loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                publish.Invoke(engine, null);
+                body = File.ReadAllText(stateFile);
+                if (!body.Contains("lyric_source=local") || !rowIs("lyric_cue=1\t3.000\t4.000\t0\t第二句\t\t"))
+                {
+                    Fail("1.5.7 lyric timeline: a local .lrc load must publish lyric_source=local and its cue:\n" + body);
+                    return;
+                }
+                if (Same(sourceField.GetValue(engine) as string, ""))
+                {
+                    Fail("1.5.7 lyric timeline: the local .lrc source was not recorded");
+                    return;
+                }
+
+                // Fallback provider: QQ hit -> qq, LRCLIB hit -> lrclib, miss -> empty.
+                MethodInfo resolve = fallbackType.GetMethod("Resolve", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                string provider = (string)providerField.GetValue(null);
+                Func<string, string> qqHit = url =>
+                {
+                    string decoded = Uri.UnescapeDataString(url);
+                    if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                        return "{\"req_1\":{\"data\":{\"body\":{\"songlist\":{\"list\":[{\"songmid\":\"MOCKMID\"}]}}}}}";
+                    if (decoded.Contains("c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"))
+                        return "{\"lyric\":\"[00:01.00]QQ line\\n[00:02.00]QQ second\",\"translyric\":\"\"}";
+                    throw new InvalidOperationException("QQ hit must not call LRCLIB: " + url);
+                };
+                object qqRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, qqHit });
+                provider = (string)providerField.GetValue(null);
+                if (((System.Collections.ICollection)qqRows).Count != 2 || provider != "qq")
+                {
+                    Fail("1.5.7 lyric timeline: QQ fallback rows must report provider qq, got '" + provider + "'");
+                    return;
+                }
+                Func<string, string> lrHit = url =>
+                {
+                    string decoded = Uri.UnescapeDataString(url);
+                    if (decoded.Contains("lrclib.net/api/get"))
+                        return "{\"syncedLyrics\":\"[00:01.00]LR line\\n[00:02.00]LR second\"}";
+                    return "{}";
+                };
+                object lrRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, lrHit });
+                provider = (string)providerField.GetValue(null);
+                if (((System.Collections.ICollection)lrRows).Count != 2 || provider != "lrclib")
+                {
+                    Fail("1.5.7 lyric timeline: LRCLIB fallback rows must report provider lrclib, got '" + provider + "'");
+                    return;
+                }
+                resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, (Func<string, string>)(u => "{}") });
+                provider = (string)providerField.GetValue(null);
+                if (!string.IsNullOrEmpty(provider))
+                {
+                    Fail("1.5.7 lyric timeline: a fallback miss must clear the provider, got '" + provider + "'");
+                    return;
+                }
+                MethodInfo pick = clientType.GetMethod("LyricsSource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (pick == null || (string)pick.Invoke(null, new object[] { true, 0, "" }) != "netease"
+                    || (string)pick.Invoke(null, new object[] { false, 2, "qq" }) != "qq"
+                    || (string)pick.Invoke(null, new object[] { false, 0, "qq" }) != "")
+                {
+                    Fail("1.5.7 lyric timeline: NeteaseClient.LyricsSource must map netease/fallback/empty");
+                    return;
+                }
+
+                // SMTC: smtc_album always; fallback match adds lyric_source + smtc_cue + fast rows.
+                object snap = Activator.CreateInstance(snapshotType);
+                snapshotType.GetField("HasSession").SetValue(snap, true);
+                snapshotType.GetField("Title").SetValue(snap, "歌名");
+                snapshotType.GetField("Artist").SetValue(snap, "歌手");
+                snapshotType.GetField("Album").SetValue(snap, "专辑甲");
+                snapshotType.GetField("Duration").SetValue(snap, 200.0);
+                snapshotType.GetField("Position").SetValue(snap, 5.0);
+                snapshotType.GetField("State").SetValue(snap, "playing");
+                snapshotType.GetField("LyricIndex").SetValue(snap, 1);
+                snapshotType.GetField("Lyric").SetValue(snap, "第二句");
+                snapshotType.GetField("LyricAt").SetValue(snap, 4.0);
+                snapshotType.GetField("LyricUntil").SetValue(snap, 9.0);
+                var smtcRows = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(lineType));
+                object s0 = newLine(); setLine(s0, 0.0, "第一句", "");
+                object s1 = newLine(); setLine(s1, 4.0, "第二句", "");
+                object s2 = newLine(); setLine(s2, 9.0, "第三句", "");
+                smtcRows.Add(s0); smtcRows.Add(s1); smtcRows.Add(s2);
+                onlineRowsField.SetValue(snap, smtcRows);
+                onlineSourceField.SetValue(snap, "qq");
+                var built = (List<string>)buildSmtc.Invoke(null, new object[] { snap, 1700000000L });
+                string builtText = string.Join("\n", built);
+                if (!builtText.Contains("smtc_album=专辑甲") || !builtText.Contains("lyric_source=qq")
+                    || !builtText.Contains("smtc_cue=2\t9.000\t200.000\t0\t第三句\t\t")
+                    || !builtText.Contains("lyric_next_until=200.000"))
+                {
+                    Fail("1.5.7 lyric timeline: SMTC fallback rows must add smtc_album, lyric_source and smtc_cue:\n" + builtText);
+                    return;
+                }
+                onlineRowsField.SetValue(snap, null);
+                onlineSourceField.SetValue(snap, "");
+                built = (List<string>)buildSmtc.Invoke(null, new object[] { snap, 1700000000L });
+                builtText = string.Join("\n", built);
+                if (builtText.Contains("lyric_source=") || builtText.Contains("smtc_cue="))
+                {
+                    Fail("1.5.7 lyric timeline: native SMTC lyrics must not write lyric_source/smtc_cue:\n" + builtText);
+                    return;
+                }
+
+                // Engine SMTC lookup records the provider on the overlaid snapshot and Publish
+                // writes it to ncm_state.txt.
+                uiMatch.SetValue(null, true);
+                followField.SetValue(engine, true);
+                transportField.SetValue(null, (Func<string, string>)(url =>
+                {
+                    string decoded = Uri.UnescapeDataString(url);
+                    if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                        return "{\"req_1\":{\"data\":{\"body\":{\"songlist\":{\"list\":[{\"songmid\":\"M1\"}]}}}}}";
+                    if (decoded.Contains("c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"))
+                        return "{\"lyric\":\"[00:00.00]第一句\\n[00:04.00]第二句\\n[00:09.00]第三句\",\"translyric\":\"\"}";
+                    throw new InvalidOperationException("unexpected lyric URL: " + url);
+                }));
+                Func<object> newSnap = () =>
+                {
+                    object sn = Activator.CreateInstance(snapshotType);
+                    snapshotType.GetField("HasSession").SetValue(sn, true);
+                    snapshotType.GetField("Title").SetValue(sn, "歌名");
+                    snapshotType.GetField("Artist").SetValue(sn, "歌手");
+                    snapshotType.GetField("Album").SetValue(sn, "专辑甲");
+                    snapshotType.GetField("Duration").SetValue(sn, 200.0);
+                    snapshotType.GetField("Position").SetValue(sn, 5.0);
+                    snapshotType.GetField("State").SetValue(sn, "playing");
+                    snapshotType.GetField("HasPlayerLyric").SetValue(sn, false);
+                    return sn;
+                };
+                object live = newSnap();
+                stepSmtc.Invoke(engine, new object[] { live });
+                DateTime until = DateTime.UtcNow.AddSeconds(5.0);
+                while (DateTime.UtcNow < until && !Same((string)onlineState.GetValue(engine), "hit"))
+                {
+                    Thread.Sleep(20);
+                }
+                object overlaid = stepSmtc.Invoke(engine, new object[] { newSnap() });
+                if (!Same((string)onlineState.GetValue(engine), "hit")
+                    || !Same((string)onlineSourceField.GetValue(overlaid), "qq")
+                    || onlineRowsField.GetValue(overlaid) == null)
+                {
+                    Fail("1.5.7 lyric timeline: StepSmtcOnline must record the fallback provider on the snapshot");
+                    return;
+                }
+                smtcSnapshotField.SetValue(engine, overlaid);
+                publish.Invoke(engine, null);
+                body = File.ReadAllText(stateFile);
+                if (!body.Contains("smtc_album=专辑甲") || !body.Contains("lyric_source=qq")
+                    || !body.Contains("smtc_cue=2\t9.000\t200.000\t0\t第三句\t\t"))
+                {
+                    Fail("1.5.7 lyric timeline: SMTC Publish must carry smtc_album, lyric_source and smtc_cue:\n" + body);
+                    return;
+                }
+                Pass("1.5.7 lyric timeline: cues, fast flags, source, smtc_album and smtc_cue are pinned");
+            }
+            finally
+            {
+                transportField.SetValue(null, savedTransport);
+                uiMatch.SetValue(null, savedMatch);
                 try { Directory.Delete(root, true); } catch { }
             }
         }

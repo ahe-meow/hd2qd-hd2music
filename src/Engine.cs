@@ -267,6 +267,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _smtcOnlineKey = "";
 	private string _smtcOnlineState = "";
 	private List<LyricLine> _smtcOnlineRows;
+
+	private string _smtcOnlineProvider = "";
+
+	private string _lyricSource = "";
 	private int _smtcOnlineSerial;
 
 	// next moment the loop may build/ask the SMTC reader; a machine whose WinRT contracts are
@@ -6606,6 +6610,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			ResetShuffleLocked();
 			_index = -1;
 			_lyricsRows.Clear();
+			_lyricSource = "";
 		}
 		WithScheduledPlayEpoch(epoch, delegate
 		{
@@ -7656,6 +7661,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_resumeAttempts = 0;
 					_seeking = false;
 					_lyricsRows.Clear();
+					_lyricSource = "";
 					_lyricsSong = "";
 				}
 				else
@@ -8050,6 +8056,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_notice = "正在加载音源…";
 				_blocked = null;
 				_lyricsRows.Clear();
+				_lyricSource = "";
 				_lyricsSong = "";
 				_seeking = false;
 				_resumePosition = null;
@@ -8585,14 +8592,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			Func<bool> stillCurrent = () => Volatile.Read(ref _lyricRequestSerial) == serial
 				&& (playEpoch == int.MinValue || PlayEpochCurrent(playEpoch));
 			List<LyricLine> collection;
+			string lyricSource = "";
 			if (!string.IsNullOrEmpty(localPath))
 			{
 				string lrc = Path.ChangeExtension(localPath, ".lrc");
-				collection = File.Exists(lrc) ? Lyrics.Build("", File.ReadAllText(lrc, Encoding.UTF8), "") : new List<LyricLine>();
+				if (File.Exists(lrc))
+				{
+					collection = Lyrics.Build("", File.ReadAllText(lrc, Encoding.UTF8), "");
+					lyricSource = "local";
+				}
+				else
+				{
+					collection = new List<LyricLine>();
+				}
 			}
 			else
 			{
 				collection = Api.LyricsFor(song, stillCurrent);
+				lyricSource = collection.Count > 0 ? (NeteaseClient.LastLyricsSource ?? "") : "";
 			}
 			if (!stillCurrent())
 			{
@@ -8610,7 +8627,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				if (_index >= 0 && _index < _queueTracks.Count && _queueTracks[_index].Id == song)
 				{
 					_lyricsRows.Clear();
+					_lyricSource = "";
 					_lyricsRows.AddRange(collection);
+					_lyricSource = lyricSource;
 					_lyricsSong = song;
 					_lyricsRevisionTick++;
 					// snapshot under the lock: Publish and the lyric renderer read the live list
@@ -9196,6 +9215,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_blocked = null;
 				_blockedIndex = -1;
 				_lyricsRows.Clear();
+				_lyricSource = "";
 				_lyricsSong = "";
 				_seeking = false;
 				_resumePosition = null;
@@ -9398,6 +9418,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_smtcOnlineKey = "";
 		_smtcOnlineState = "";
 		_smtcOnlineRows = null;
+		_smtcOnlineProvider = "";
 		_smtcOnlineSerial++;
 	}
 
@@ -9422,12 +9443,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string title = "", artist = "", album = "";
 		int duration = 0;
 		List<LyricLine> rows = null;
+		string provider = "";
 		lock (_lock)
 		{
 			if (!enabled || snapshot.HasPlayerLyric)
 			{
 				_smtcOnlineKey = "";
 				_smtcOnlineRows = null;
+				_smtcOnlineProvider = "";
 				_smtcOnlineState = snapshot.HasPlayerLyric ? "player" : "off";
 				_smtcOnlineSerial++;
 			}
@@ -9435,6 +9458,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				_smtcOnlineKey = key;
 				_smtcOnlineRows = null;
+				_smtcOnlineProvider = "";
 				_smtcOnlineState = "querying";
 				serial = ++_smtcOnlineSerial;
 				title = snapshot.Title;
@@ -9446,6 +9470,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			else
 			{
 				rows = _smtcOnlineRows;
+				provider = _smtcOnlineProvider;
 			}
 		}
 		if (start)
@@ -9463,12 +9488,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				};
 				List<LyricLine> found = OnlineLyricFallback.ResolveGated(title, artist, album, duration,
 					SmtcLyricTransport ?? OnlineLyricFallback.HttpGet, current);
+				string foundProvider = found != null && found.Count > 0 ? (OnlineLyricFallback.LastProvider ?? "") : "";
 				lock (_lock)
 				{
 					if (_smtcOnlineSerial == serial
 						&& string.Equals(_smtcOnlineKey, key, StringComparison.Ordinal))
 					{
 						_smtcOnlineRows = found ?? new List<LyricLine>();
+						_smtcOnlineProvider = foundProvider;
 						_smtcOnlineState = _smtcOnlineRows.Count > 0 ? "hit" : "miss";
 					}
 				}
@@ -9477,6 +9504,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (rows != null && rows.Count > 0)
 		{
 			ApplySmtcOnlineLyrics(snapshot, rows);
+			snapshot.OnlineLyricRows = rows;
+			snapshot.OnlineLyricSource = provider;
 		}
 		return snapshot;
 	}
@@ -9729,6 +9758,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			_lyricsEnabled = enabled;
 			_lyricsRows.Clear();
+			_lyricSource = "";
 			_lyricsSong = "";
 		}
 		WriteSetting("ncm_lyrics_pick.txt", enabled ? "1" : "0");
@@ -10232,7 +10262,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			|| line.StartsWith("lyric_context_at=", StringComparison.Ordinal)
 			|| line.StartsWith("world_cue=", StringComparison.Ordinal)
 			|| line.StartsWith("world_timed=", StringComparison.Ordinal)
-			|| line.StartsWith("world_expiry=", StringComparison.Ordinal));
+			|| line.StartsWith("world_expiry=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_cue=", StringComparison.Ordinal)
+			|| line.StartsWith("smtc_cue=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_fast=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_next_fast=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_next_until=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_source=", StringComparison.Ordinal)
+			|| line.StartsWith("smtc_album=", StringComparison.Ordinal));
 	}
 
 	private void Publish()
@@ -10282,6 +10319,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string islandNextId = "";
 		string islandCoverKey = "";
 		string islandNextKey = "";
+		string lyricSource = "";
 		string previewRevision = "";
 		string state;
 		string account;
@@ -10409,6 +10447,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				islandNextId = IslandNextIdLocked();
 				islandCoverKey = _islandCoverKey;
 				islandNextKey = _islandNextKey;
+				lyricSource = _lyricSource;
 				podcastChannel = _podcastChannel;
 				podcastFilter = _podcastFilter;
 				podcastFilterSerial = _podcastFilterSerial;
@@ -10536,6 +10575,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			text = "";
 			index = -1;
 		}
+		List<string> lyricCueRows = new List<string>();
+		string lyricFast = "";
+		string lyricNextFast = "";
+		string lyricNextUntil = "";
+		if (lyricsEnabled && string.IsNullOrEmpty(blocked) && index >= 0 && index < list7.Count)
+		{
+			int[] fastFlags = LyricFastFlags(list7, num2);
+			lyricFast = fastFlags[index] == 0 ? "" : fastFlags[index].ToString(CultureInfo.InvariantCulture);
+			if (index + 1 < list7.Count)
+			{
+				lyricNextFast = fastFlags[index + 1] == 0 ? ""
+					: fastFlags[index + 1].ToString(CultureInfo.InvariantCulture);
+				lyricNextUntil = LyricLineUntil(list7, index + 1, num2).ToString("0.000", CultureInfo.InvariantCulture);
+			}
+			lyricCueRows = LyricCueRows(list7, index, num2, "lyric_cue");
+		}
 		List<string> list8 = new List<string>
 		{
 			"time=" + Epoch().ToString(CultureInfo.InvariantCulture),
@@ -10585,6 +10640,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					.ToString("0.000", CultureInfo.InvariantCulture)
 				: ""),
 			"lyric_total=" + list7.Count.ToString(CultureInfo.InvariantCulture),
+			"lyric_fast=" + lyricFast,
+			"lyric_next_fast=" + lyricNextFast,
+			"lyric_next_until=" + lyricNextUntil,
+			"lyric_source=" + Util.Clean(lyricSource),
 			"diagnostic_recovery=" + Util.Clean(recovery),
 			"diagnostic_audio=" + Util.Clean(_playbackError),
 			"cover_key=" + text2,
@@ -10596,6 +10655,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			"island_cover_key=" + islandCoverKey,
 			"island_next_key=" + islandNextKey
 		};
+		list8.AddRange(lyricCueRows);
 		list8.AddRange(localStateRows);
 		list8.Add("resume_title=" + Util.Clean(_resumeTitle));
 		list8.Add("resume_pos=" + Math.Max(0.0, _resumePos).ToString("0.000", CultureInfo.InvariantCulture));
@@ -11022,6 +11082,123 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private static long Epoch()
 	{
 		return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+	}
+
+	/// <summary>The end of a lyric row: the next row's start when it advances, else the track
+	/// duration, else one second after the row (mirrors the published lyric_until).</summary>
+	internal static double LyricLineUntil(List<LyricLine> rows, int index, double duration)
+	{
+		if (rows == null || index < 0 || index >= rows.Count)
+		{
+			return -1.0;
+		}
+		double at = rows[index] == null ? 0.0 : rows[index].At;
+		if (index + 1 < rows.Count && rows[index + 1] != null && rows[index + 1].At > at)
+		{
+			return rows[index + 1].At;
+		}
+		if (duration > at)
+		{
+			return duration;
+		}
+		return at + 1.0;
+	}
+
+	/// <summary>1.5.7 rapid-line flag per row: 0 normal, 1 short (until - at &lt;= 0.56 s),
+	/// 2 follows a fast row within 0.56 s (module3 prepare_lyric_timing rule).</summary>
+	internal static int[] LyricFastFlags(List<LyricLine> rows, double duration)
+	{
+		int[] flags = new int[rows == null ? 0 : rows.Count];
+		for (int i = 0; i < flags.Length; i++)
+		{
+			if (rows[i] == null)
+			{
+				continue;
+			}
+			double at = rows[i].At;
+			double until = LyricLineUntil(rows, i, duration);
+			if (until >= at && until - at <= 0.560001)
+			{
+				flags[i] = 1;
+			}
+			else if (i > 0 && rows[i - 1] != null && flags[i - 1] == 1
+				&& at >= rows[i - 1].At && at - rows[i - 1].At <= 0.560001)
+			{
+				flags[i] = 2;
+			}
+		}
+		return flags;
+	}
+
+	/// <summary>Sanitize one TAB-separated cue column (no controls, bounded UTF-8 bytes).</summary>
+	static string CueField(string text, int maxBytes)
+	{
+		if (string.IsNullOrEmpty(text))
+		{
+			return "";
+		}
+		var builder = new StringBuilder(text.Length);
+		foreach (char c in text)
+		{
+			builder.Append((c < ' ' || c == '\u007f') ? ' ' : c);
+		}
+		string value = builder.ToString();
+		if (Encoding.UTF8.GetByteCount(value) <= maxBytes)
+		{
+			return value;
+		}
+		int bytes = 0;
+		int i = 0;
+		while (i < value.Length)
+		{
+			int length = char.IsSurrogatePair(value, i) ? 2 : 1;
+			int add = Encoding.UTF8.GetByteCount(value.Substring(i, length));
+			if (bytes + add > maxBytes)
+			{
+				break;
+			}
+			bytes += add;
+			i += length;
+		}
+		return value.Substring(0, i);
+	}
+
+	/// <summary>Upcoming lyric rows after <paramref name="index"/> as 1.5.7 cue rows
+	/// (<c>field=i\tt\tstop\tmotion\ttext\ttr\tmarks</c>): consecutive indexes, non-decreasing
+	/// times, at most 48 rows and 16 KiB of packet bytes.</summary>
+	internal static List<string> LyricCueRows(List<LyricLine> rows, int index, double duration, string field)
+	{
+		var result = new List<string>();
+		if (rows == null || index < 0 || index >= rows.Count || string.IsNullOrEmpty(field))
+		{
+			return result;
+		}
+		int[] flags = LyricFastFlags(rows, duration);
+		int bytes = 0;
+		for (int i = index + 1; i < rows.Count && result.Count < 48; i++)
+		{
+			LyricLine line = rows[i];
+			if (line == null)
+			{
+				break;
+			}
+			string text = CueField(line.Text, 640);
+			string translation = CueField(line.Translation, 640);
+			string marks = Marks(line, 0.0);
+			string payload = i.ToString(CultureInfo.InvariantCulture) + "\t"
+				+ line.At.ToString("0.000", CultureInfo.InvariantCulture) + "\t"
+				+ LyricLineUntil(rows, i, duration).ToString("0.000", CultureInfo.InvariantCulture) + "\t"
+				+ (flags[i] == 0 ? "0" : flags[i].ToString(CultureInfo.InvariantCulture)) + "\t"
+				+ text + "\t" + translation + "\t" + marks;
+			int cost = Encoding.UTF8.GetByteCount(payload) + field.Length + 2;
+			if (bytes + cost > 16 * 1024)
+			{
+				break;
+			}
+			bytes += cost;
+			result.Add(field + "=" + payload);
+		}
+		return result;
 	}
 
 	private static string Marks(LyricLine line, double position)
