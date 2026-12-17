@@ -1967,8 +1967,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	string LocalIndexFile => ModPath("ncm_local_index.json");
 	string LocalFavoriteFile => ModPath("ncm_local_favorites.json");
 	string LocalDefaultFolder => Path.Combine(Root, "本地音乐");
-	static readonly HashSet<string> LocalExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-		{ ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac" };
+	// The 1.5.7 helper's supported audio formats: the plugin lets Media Foundation / ffmpeg try
+	// every one of them (missing decoders fall through to the existing unplayable announcement).
+	static readonly string[] LocalFileExtensions = new string[]
+	{
+		".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".oga", ".aif", ".aiff",
+		".aifc", ".caf", ".mp1", ".mp2", ".m4b", ".mp4", ".webm", ".mka", ".ape", ".wv",
+		".wma", ".wave", ".adts"
+	};
+	static readonly HashSet<string> LocalExtensions = new HashSet<string>(LocalFileExtensions, StringComparer.OrdinalIgnoreCase);
+	static string LocalFileFilter()
+	{
+		var builder = new StringBuilder();
+		foreach (string extension in LocalFileExtensions)
+		{
+			if (builder.Length > 0)
+			{
+				builder.Append(';');
+			}
+			builder.Append('*').Append(extension);
+		}
+		return builder.ToString();
+	}
 	const int LocalMaxTracks = 5000;
 	const int LocalMaxFolders = 16;
 	// The PC workbench scrolls the full local list instead of paging it; the cap still
@@ -1992,6 +2012,70 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	/// <summary>WPF has no folder dialog; the file dialog with name/path validation off lets the
 	/// player choose a directory without pulling System.Windows.Forms into the single DLL.</summary>
+	/// <summary>Multi-select audio files: each picked file becomes its own local root entry
+	/// (ScanLocal already indexes a file entry through AddFound), kept in the same 16-entry cap
+	/// as folders. Returns true when at least one new file was added.</summary>
+	public bool PickLocalFiles()
+	{
+		if (_lockedOut)
+		{
+			return false;
+		}
+		var dialog = new Microsoft.Win32.OpenFileDialog
+		{
+			Title = I18n.Text("选择本地音乐文件"),
+			Filter = I18n.Text("音频文件") + "|" + LocalFileFilter() + "|" + I18n.Text("所有文件") + "|*.*",
+			Multiselect = true,
+			CheckFileExists = true,
+			CheckPathExists = true
+		};
+		if (dialog.ShowDialog() != true || dialog.FileNames == null || dialog.FileNames.Length == 0)
+		{
+			return false;
+		}
+		return AddLocalFiles(dialog.FileNames) > 0;
+	}
+
+	int AddLocalFiles(IEnumerable<string> files)
+	{
+		if (files == null)
+		{
+			return 0;
+		}
+		int added = 0;
+		bool truncated = false;
+		lock (_localGate)
+		{
+			foreach (string file in files)
+			{
+				if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
+				{
+					continue;
+				}
+				if (_localFolders.Any(x => string.Equals(x, file, StringComparison.OrdinalIgnoreCase)))
+				{
+					continue;
+				}
+				if (_localFolders.Count >= LocalMaxFolders)
+				{
+					truncated = true;
+					break;
+				}
+				_localFolders.Add(file);
+				added++;
+			}
+			if (truncated)
+			{
+				_localNotice = I18n.Text("本地曲库最多添加 16 个文件夹或文件");
+			}
+		}
+		if (added > 0)
+		{
+			SaveLocalFolders();
+		}
+		return added;
+	}
+
 	public bool PickLocalDirectory()
 	{
 		if (_lockedOut)

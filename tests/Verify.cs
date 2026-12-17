@@ -880,6 +880,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check157IslandData(asm);
             Check157LyricTimeline(asm);
             Check157LyricOffsets(asm);
+            Check157LocalLibrary(asm);
             CheckF7BrowserRevisionSync(asm);
             CheckCoverLoadingState(asm);
             CheckFmResetsLoopOrder(asm);
@@ -968,6 +969,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.7 island data", () => Check157IslandData(asm));
             gate("1.5.7 lyric timeline", () => Check157LyricTimeline(asm));
             gate("1.5.7 lyric offsets", () => Check157LyricOffsets(asm));
+            gate("1.5.7 local library", () => Check157LocalLibrary(asm));
             gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
             gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
@@ -9399,6 +9401,112 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("1.5.7 lyric offsets: three-source file preserved and active-source offset published");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.7 local library: extension list matches the helper's (23 formats), new
+        /// formats index through AddFound, multi-selected files enter _localFolders through
+        /// AddLocalFiles/PickLocalFiles with the 16-entry cap and a notice, and the local header
+        /// offers the bilingual 选择文件 entry.</summary>
+        static void Check157LocalLibrary(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type localTrackType = engineType.GetNestedType("LocalTrack", BindingFlags.NonPublic);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            FieldInfo extField = engineType.GetField("LocalExtensions", sf);
+            MethodInfo addFound = engineType.GetMethod("AddFound", sf);
+            MethodInfo addFiles = engineType.GetMethod("AddLocalFiles", f);
+            MethodInfo pickFiles = engineType.GetMethod("PickLocalFiles", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo foldersField = engineType.GetField("_localFolders", f);
+            FieldInfo noticeField = engineType.GetField("_localNotice", f);
+            if (extField == null || addFound == null || addFiles == null || pickFiles == null
+                || foldersField == null || noticeField == null || localTrackType == null)
+            {
+                Fail("1.5.7 local library: Engine seams (LocalExtensions/AddFound/AddLocalFiles/PickLocalFiles) are missing");
+                return;
+            }
+            string[] upstream =
+            {
+                ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".oga", ".aif", ".aiff",
+                ".aifc", ".caf", ".mp1", ".mp2", ".m4b", ".mp4", ".webm", ".mka", ".ape", ".wv",
+                ".wma", ".wave", ".adts"
+            };
+            var extensions = new HashSet<string>(
+                ((System.Collections.IEnumerable)extField.GetValue(null)).Cast<string>(), StringComparer.OrdinalIgnoreCase);
+            if (extensions.Count != upstream.Length || upstream.Any(x => !extensions.Contains(x)))
+            {
+                Fail("1.5.7 local library: LocalExtensions must match the helper's 23 formats, got "
+                    + string.Join(" ", extensions.OrderBy(x => x)));
+                return;
+            }
+            string ui = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            if (!ui.Contains("UiComponents.ActionButton(\"选择文件\"") || !ui.Contains("PickLocalFiles()"))
+            {
+                Fail("1.5.7 local library: the local card header must offer a 选择文件 button wired to PickLocalFiles()");
+                return;
+            }
+            foreach (string key in new[] { "选择文件", "选择本地音乐文件", "音频文件", "所有文件", "本地曲库最多添加 16 个文件夹或文件" })
+            {
+                if (!WordsHas(key))
+                {
+                    Fail("1.5.7 local library: bilingual key is missing: " + key);
+                    return;
+                }
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-local157-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                // AddFound indexes new extensions and rejects non-audio files.
+                var found = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(localTrackType));
+                foreach (string name in new[] { "a.ape", "b.wv", "c.wma", "d.m4b", "e.adts", "f.txt" })
+                {
+                    string path = Path.Combine(root, name);
+                    File.WriteAllBytes(path, Encoding.ASCII.GetBytes("0123456789abcdef" + name));
+                    addFound.Invoke(null, new object[] { path, found });
+                }
+                if (found.Count != 5)
+                {
+                    Fail("1.5.7 local library: AddFound must accept ape/wv/wma/m4b/adts and ignore txt, got " + found.Count);
+                    return;
+                }
+                // Multi-selected files enter _localFolders and persist; missing/duplicate skipped.
+                string fileA = Path.Combine(root, "a.ape");
+                string fileB = Path.Combine(root, "b.wv");
+                int added = (int)addFiles.Invoke(engine, new object[] { new[] { fileA, fileB, fileB, Path.Combine(root, "gone.mp3") } });
+                var folders = (System.Collections.IList)foldersField.GetValue(engine);
+                string saved = File.Exists(Path.Combine(root, "ncm_local_folders.json"))
+                    ? File.ReadAllText(Path.Combine(root, "ncm_local_folders.json")) : "";
+                if (added != 2 || folders.Count != 2 || !saved.Contains("a.ape") || !saved.Contains("b.wv"))
+                {
+                    Fail("1.5.7 local library: AddLocalFiles must add and persist the picked files once each (added=" + added
+                        + ", folders=" + folders.Count + ")\n" + saved);
+                    return;
+                }
+                // Cap: at 16 entries another file is rejected and the notice explains why.
+                folders.Clear();
+                for (int i = 0; i < 16; i++)
+                {
+                    folders.Add(Path.Combine(root, "slot-" + i));
+                }
+                noticeField.SetValue(engine, "");
+                added = (int)addFiles.Invoke(engine, new object[] { new[] { fileA } });
+                string notice = noticeField.GetValue(engine) as string ?? "";
+                if (added != 0 || folders.Count != 16 || notice.Length == 0 || !notice.Contains("16"))
+                {
+                    Fail("1.5.7 local library: the 16-entry cap must reject extra files and publish a notice (added=" + added
+                        + ", notice='" + notice + "')");
+                    return;
+                }
+                Pass("1.5.7 local library: upstream formats, file multiselect storage, cap notice and UI entry are pinned");
             }
             finally
             {

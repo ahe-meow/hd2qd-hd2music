@@ -27,7 +27,7 @@
      `lyric_next_until`、`lyric_source`；SMTC 侧另有 `smtc_cue=` 行与 `smtc_album`。
    - **校准文件（P2）**：`ncm_lyric_offsets.txt` 新增 `local=` 行，mod 自己会写三行；
      插件当前只读写 `netease=` 与 `smtc=`，**会丢掉 mod 写的 `local=`**，且 `lyric_offset=` 只发 netease 值。
-   - **本地曲库（P2）**：上游扩展名从 8 种扩到 25 种；支持文件级多选添加。
+   - **本地曲库（P2）**：上游扩展名从 8 种扩到 23 种；支持文件级多选添加。
 3. 已对齐、无需改协议：
    - 每日推荐开始播放后队列刷新：`StartStation("daily")` 清队列并 `_queueRevision++`（`Engine.cs:6812` 起）。
    - 在线续播补封面：`Engine.cs:3125-3160` 已对缺 `CoverUrl` 的在线历史行批量补全；
@@ -215,7 +215,7 @@ mod 1.5.7（module3:310-345，module4:5309-5322）：
 | 6 | `lyric_source` | 只写 `source=`（`Engine.cs:10344`）；回退来源未记录 | **P1 必改** |
 | 7 | `smtc_album` / `smtc_cue=` | `SmtcStateLines.Build`（`SmtcFollow.cs:536-590`）未写；SMTC 联网回退 `ApplySmtcOnlineLyrics`（`Engine.cs:9353`）无来源 | **P1 必改** |
 | 8 | 校准文件 `local=` 与三来源 | `Engine.cs:8231-8302` 只认 netease，写文件丢 `local=`；发布 `lyric_offset=` 不区分来源 | **P2 缺口** |
-| 9 | 本地扩展名对齐上游 | `LocalExtensions`（`Engine.cs:1818-1819`）仅 8 种；上游 25 种（见 §6.5） | **P2 缺口** |
+| 9 | 本地扩展名对齐上游 | `LocalExtensions`（`Engine.cs:1818-1819`）仅 8 种；上游 23 种（见 §6.5） | **P2 缺口** |
 | 10 | 本地曲库文件级多选添加 | `PickLocalDirectory`（`Engine.cs:1843`）单选且只能选目录；数据模型已支持文件条目（`AddLocalFolder`/`ScanLocal`/`remove_folder` 均有 `File.Exists` 分支） | **P2 缺口** |
 | 11 | 1.5.7 F7 歌词同步三来源面板 | mod 侧 UI；插件只需文件三行与正确 `lyric_offset` | 随 #8 闭合 |
 | 12 | 灵动岛绘制/伸缩/逐字/3D 快速句/F7 资源管理 | 纯 mod 侧 | 不适用（无协议变化） |
@@ -339,7 +339,7 @@ mod 1.5.7（module3:310-345，module4:5309-5322）：
 插件 `Engine.cs:1818-1819,1843-1873,2004-2030,2088-2150,2778-2815,2879`；`PlayerView.cs:2560-2570`。
 
 设计建议：
-1. **扩展名**：把 `LocalExtensions` 对齐到上游 25 种，但需先确认解码可用性：
+1. **扩展名**：把 `LocalExtensions` 对齐到上游 23 种，但需先确认解码可用性：
    - `PcmSource`（`src/PcmSource.cs:251-331`）本地文件先走 Media Foundation，失败再走 `ffmpeg.exe`；
    - MF 原生覆盖 mp3/flac/wav/ogg(部分)/aac/m4a/wma 等；ape/wv/opus 等依赖 ffmpeg 存在；
    - 元数据 `LocalMetadata.Read` 只识别部分格式（ID3/FLAC 等），新增格式读不到标签时回退文件名/目录名（现有 `AddFound` 逻辑已兜底）；
@@ -425,7 +425,7 @@ mod 1.5.7（module3:310-345，module4:5309-5322）：
 
 1. 版本号用 2.9.0 还是 2.8.6？（本文默认 2.9.0：含可见 UI 变更与协议新增。）
 2. 本地曲库文件多选会新增一个可见入口（“选择文件”分裂按钮），是否本轮做？只做扩展名对齐可不改 `docs/window.png`。
-3. 扩展名是否直接对齐上游 25 种（ape/wv 等依赖 ffmpeg）？还是只加入 Media Foundation 可解码的格式？
+3. 扩展名是否直接对齐上游 23 种（ape/wv 等依赖 ffmpeg）？还是只加入 Media Foundation 可解码的格式？
 4. 酷狗分支（`feat/kugou-risk-port`）的续播补封面是否在本轮同步修？该分支不在当前 worktree。
 
 ## 10. 来源清单

@@ -2567,6 +2567,8 @@ namespace Hd2Qd.HD2Music
             localActions.Children.Add(UiComponents.SplitActionButton("选择目录",
                 delegate { _engine.PickLocalDirectory(); }, "粘贴目录",
                 delegate { LocalCmd("local_music paste_folder"); }));
+            localActions.Children.Add(UiComponents.ActionButton("选择文件",
+                delegate { _engine.PickLocalFiles(); }));
             localActions.Children.Add(UiComponents.ActionButton("扫描", delegate { LocalCmd("local_music scan"); }));
             localActions.Children.Add(UiComponents.ActionButton("打开目录", delegate { LocalCmd("local_music open"); }));
             localActions.Children.Add(UiComponents.ActionButton("移除当前",
