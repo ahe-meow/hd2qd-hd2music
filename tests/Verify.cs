@@ -1905,6 +1905,50 @@ namespace Hd2Qd.HD2Music.Verify
                 object tkClient2 = ct.GetConstructors()[0].Invoke(new object[] { dev, true, tmp, tokenOkSender });
                 ct.GetMethod("LoginByToken", BindingFlags.Public | BindingFlags.Instance).Invoke(tkClient2, new object[] { "UIDT", "TOKT" });
                 if (!(bool)tkClient2.GetType().GetField("LastLoginAdopted").GetValue(tkClient2)) { Fail("LoginByToken must report adopted when data carries token/userid"); return; }
+                var recFm = new List<object>();
+                Delegate fmSender = MakeKugouSender(asm, rq =>
+                {
+                    recFm.Add(rq);
+                    Type rtFm = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object rFm = Activator.CreateInstance(rtFm);
+                    rtFm.GetField("HttpStatus").SetValue(rFm, 200);
+                    rtFm.GetField("Ok").SetValue(rFm, true);
+                    rtFm.GetField("RawText").SetValue(rFm, "{\"status\":1,\"data\":{\"song_list\":[]}}");
+                    rtFm.GetField("Body").SetValue(rFm, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "song_list", new List<object>() } } } });
+                    return rFm;
+                });
+                object fmClient = ct.GetConstructors()[0].Invoke(new object[] { dev, true, tmp, fmSender });
+                ct.GetMethod("PersonalFm", BindingFlags.Public | BindingFlags.Instance).Invoke(fmClient, new object[] { "login", "normal", "", 0L, 0L, 0L });
+                string fmUrl = (string)recFm[0].GetType().GetField("Url").GetValue(recFm[0]);
+                string fmBody = (string)recFm[0].GetType().GetField("Body").GetValue(recFm[0]);
+                var fmHeaders = (Dictionary<string, string>)recFm[0].GetType().GetField("Headers").GetValue(recFm[0]);
+                if (!fmUrl.StartsWith("https://gateway.kugou.com/v2/personal_recommend?") || fmHeaders["x-router"] != "persnfm.service.kugou.com"
+                    || !fmBody.Contains("\"action\":\"login\"") || !fmBody.Contains("\"mode\":\"normal\"") || !fmBody.Contains("\"fakem\":\"ca981cfc583a4c37f28d2d49000013c16a0a\"")
+                    || !fmBody.Contains("\"remain_songcnt\":0") || !fmBody.Contains("\"m_type\":1") || !fmBody.Contains("\"key\":")
+                    || fmBody.Contains("\"hash\":")) { Fail("kugou personal_recommend login request wrong: " + fmUrl + " " + fmBody); return; }
+                recFm.Clear();
+                ct.GetMethod("PersonalFm", BindingFlags.Public | BindingFlags.Instance).Invoke(fmClient, new object[] { "play", "normal", "HASH1", 123L, 45L, 999L });
+                string fmBody2 = (string)recFm[0].GetType().GetField("Body").GetValue(recFm[0]);
+                if (!fmBody2.Contains("\"action\":\"play\"") || !fmBody2.Contains("\"hash\":\"HASH1\"") || !fmBody2.Contains("\"songid\":123")
+                    || !fmBody2.Contains("\"playtime\":45") || !fmBody2.Contains("\"cur_mark\":999")) { Fail("kugou personal_recommend play request wrong: " + fmBody2); return; }
+                Type engineTfm = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+                MethodInfo parseFm = engineTfm.GetMethod("ParseKugouFmTracks", BindingFlags.NonPublic | BindingFlags.Static);
+                if (parseFm == null) { Fail("Engine.ParseKugouFmTracks is missing"); return; }
+                var fmFixture = new Dictionary<string, object>
+                {
+                    { "status", 1 },
+                    { "data", new Dictionary<string, object> { { "song_list", new List<object> { new Dictionary<string, object> {
+                        { "hash", "EC8AA733AD7E9FA8FB4419BF382EB151" }, { "songname", "在蓝调时刻miss you (释怀版)" }, { "author_name", "S7RDER" },
+                        { "sizable_cover", "http://imge.kugou.com/stdmusic/{size}/20230501/x.jpg" }, { "time_length", 225 } } } } } }
+                };
+                var fmTracks = (System.Collections.IList)parseFm.Invoke(null, new object[] { fmFixture });
+                if (fmTracks == null || fmTracks.Count != 1) { Fail("ParseKugouFmTracks count: " + (fmTracks == null ? "null" : fmTracks.Count.ToString())); return; }
+                object fm0 = fmTracks[0]; var fmT = fm0.GetType();
+                if ((string)fmT.GetField("Id").GetValue(fm0) != "ec8aa733ad7e9fa8fb4419bf382eb151" || (string)fmT.GetField("Title").GetValue(fm0) != "在蓝调时刻miss you (释怀版)"
+                    || (string)fmT.GetField("Artist").GetValue(fm0) != "S7RDER" || (string)fmT.GetField("Source").GetValue(fm0) != "kugou"
+                    || (string)fmT.GetField("CoverUrl").GetValue(fm0) != "http://imge.kugou.com/stdmusic/480/20230501/x.jpg"
+                    || Math.Abs((double)fmT.GetField("Duration").GetValue(fm0) - 225.0) > 0.01)
+                { Fail("ParseKugouFmTracks mapping mismatch: " + fmT.GetField("Title").GetValue(fm0) + " / " + fmT.GetField("CoverUrl").GetValue(fm0) + " / " + fmT.GetField("Duration").GetValue(fm0)); return; }
                 var recAudio = new List<object>();
                 Delegate audioSender = MakeKugouSender(asm, rq =>
                 {
@@ -2219,6 +2263,39 @@ namespace Hd2Qd.HD2Music.Verify
                 if (noticeAfterFresh.Length != 0) { Fail("successful verification must clear the retry notice: " + noticeAfterFresh); return; }
             }
             finally { sideDtField.SetValue(null, null); }
+            if (!engine.Contains("KugouFmTracks(") || !engine.Contains("PersonalFm(") || !engine.Contains("ParseKugouFmTracks(") || !engine.Contains("_fmKugou") || engine.Contains("酷狗私人 FM 暂不支持"))
+            { Fail("Kugou private FM wiring is missing or still reports unsupported"); return; }
+            // NetEase-only entries disable in the nav rail when NetEase is not logged in
+            object uiEng = engineOf(asm);
+            object uiSnap = engineType.GetMethod("Snapshot").Invoke(uiEng, null);
+            if (uiSnap.GetType().GetField("NeteaseLoggedIn") == null) { Fail("UiState.NeteaseLoggedIn is missing"); return; }
+            if ((bool)uiSnap.GetType().GetField("NeteaseLoggedIn").GetValue(uiSnap)) { Fail("NeteaseLoggedIn must be false without a NetEase session"); return; }
+            Type sessionT = asm.GetType("Hd2Qd.HD2Music.Session", true);
+            object ses = Activator.CreateInstance(sessionT, new object[] { Path.Combine(Path.GetTempPath(), "hd2qd-parity-session.json"), "MUSIC_U=abc" });
+            object nc = Activator.CreateInstance(asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true), new object[] { ses });
+            var apiField = engineType.GetField("Api");
+            try
+            {
+                apiField.SetValue(uiEng, nc);
+                object snap2 = engineType.GetMethod("Snapshot").Invoke(uiEng, null);
+                if (!(bool)snap2.GetType().GetField("NeteaseLoggedIn").GetValue(snap2)) { Fail("NeteaseLoggedIn must reflect a MUSIC_U session"); return; }
+            }
+            finally { apiField.SetValue(uiEng, null); }
+            Type navType = asm.GetType("Hd2Qd.HD2Music.NavRail", true);
+            var navClicks = new List<string>();
+            object nav = Activator.CreateInstance(navType, new object[] { new List<string> { "console", "radio", "together" }, "console", (Action<string>)(p => navClicks.Add(p)) });
+            navType.GetMethod("SetEnabled").Invoke(nav, new object[] { "radio", false });
+            var navItems = (System.Collections.IList)navType.GetField("_items", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(nav);
+            object radioItem = null;
+            foreach (object it in navItems) { if ((string)it.GetType().GetField("Page").GetValue(it) == "radio") { radioItem = it; break; } }
+            if (radioItem == null || (bool)radioItem.GetType().GetField("Enabled").GetValue(radioItem)) { Fail("NavRail.SetEnabled must disable the item"); return; }
+            var radioLabel = (TextBlock)radioItem.GetType().GetField("Label").GetValue(radioItem);
+            if (Math.Abs(radioLabel.Opacity - 0.4) > 0.001) { Fail("disabled nav item must render at low opacity: " + radioLabel.Opacity); return; }
+            navType.GetMethod("Select").Invoke(nav, new object[] { "radio" });
+            var radioRule = (Border)radioItem.GetType().GetField("Rule").GetValue(radioItem);
+            if (radioRule.Background != Brushes.Transparent) { Fail("a disabled nav item must not highlight as selected"); return; }
+            if (!viewSource.Contains("NeteaseLoggedIn") || !viewSource.Contains("NavRail.SetEnabled(\"radio\"") || !viewSource.Contains("NavRail.SetEnabled(\"together\""))
+            { Fail("PlayerView must disable radio/together nav entries when NetEase is not logged in"); return; }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 

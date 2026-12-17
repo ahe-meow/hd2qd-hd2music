@@ -899,6 +899,60 @@ public sealed class KugouClient
 		return Send(request, "/kmr/v2/audio").Body;
 	}
 
+	/// <summary>module/personal_fm.js: /v2/personal_recommend; mode normal is 发现(红心 Radio).</summary>
+	public Dictionary<string, object> PersonalFm(string action = "play", string mode = "normal", string hash = "", long songId = 0, long playTimeSec = 0, long curMark = 0)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		string dateTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+		var data = new Dictionary<string, object>
+		{
+			{ "appid", AppId },
+			{ "clienttime", dateTime },
+			{ "mid", Device.Mid },
+			{ "action", string.IsNullOrEmpty(action) ? "play" : action },
+			{ "recommend_source_locked", 0 },
+			{ "song_pool_id", 0 },
+			{ "callerid", 0 },
+			{ "m_type", 1 },
+			{ "platform", "ios" },
+			{ "area_code", 1 },
+			{ "remain_songcnt", 0 },
+			{ "clientver", ClientVer },
+			{ "is_overplay", 0 },
+			{ "mode", string.IsNullOrEmpty(mode) ? "normal" : mode },
+			{ "fakem", "ca981cfc583a4c37f28d2d49000013c16a0a" },
+			{ "key", KugouCrypto.SignParamsKey(dateTime, AppId, ClientVer, Lite) }
+		};
+		if (!string.IsNullOrEmpty(slot.UserId))
+		{
+			data["userid"] = slot.UserId;
+			data["kguid"] = slot.UserId;
+		}
+		if (!string.IsNullOrEmpty(slot.Token))
+		{
+			data["token"] = slot.Token;
+		}
+		if (!string.IsNullOrEmpty(hash))
+		{
+			data["hash"] = hash;
+		}
+		if (songId > 0L)
+		{
+			data["songid"] = songId;
+		}
+		if (playTimeSec > 0L)
+		{
+			data["playtime"] = playTimeSec;
+		}
+		if (curMark > 0L)
+		{
+			data["cur_mark"] = curMark;
+		}
+		KugouRequest request = BuildRequest(GatewayHttps, "/v2/personal_recommend", "POST", null, data, "android",
+			"persnfm.service.kugou.com", null, false, false, false, out _);
+		return Send(request, "/v2/personal_recommend").Body;
+	}
+
 	/// <summary>QR login step 1: the login key; the QR content is
 	/// https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=&lt;key&gt;.</summary>
 	public Dictionary<string, object> QrKey()

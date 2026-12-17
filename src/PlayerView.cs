@@ -4118,6 +4118,7 @@ namespace Hd2Qd.HD2Music
         void RefreshCore(UiState state = null)
         {
             state = state ?? _engine.Snapshot();
+            RefreshNavAvailability(state);
             // set before the lib/search refreshes: one bad row must not leave the transport
             // showing yesterday's action
             UpdatePlayButton();
@@ -5254,6 +5255,13 @@ namespace Hd2Qd.HD2Music
                 _cover.Source = null;
                 _dockCover.Source = null;
             }
+        }
+
+        void RefreshNavAvailability(UiState state)
+        {
+            bool netease = state.NeteaseLoggedIn;
+            NavRail.SetEnabled("radio", netease);
+            NavRail.SetEnabled("together", netease);
         }
 
         void RefreshRiskWindow(UiState state)

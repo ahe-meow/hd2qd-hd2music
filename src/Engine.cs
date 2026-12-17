@@ -505,6 +505,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	// personal FM is a station, not a fixed playlist: /api/v1/radio/get returns one track at a
 	// time and the queue has to be refilled as it runs out. This guards against double fetches.
 	private volatile bool _fmRefilling;
+	private bool _fmKugou;
 
 	// radio/get answers 405 when a client hammers it. One fetch per interval, no exceptions.
 	private DateTime _fmLastFetch = DateTime.MinValue;
@@ -5670,6 +5671,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				SearchSerial = _searchSerial,
 				SearchKeyword = _searchKeyword,
 				SearchSource = _searchSource,
+				NeteaseLoggedIn = Api != null && Api.Session != null && Api.Session.LoggedIn,
 				KugouQrMatrix = _kgMatrix,
 				KugouQrResult = _kgQrResult,
 				KugouQrNotice = _kgQrNotice,
@@ -7345,6 +7347,52 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return result;
 	}
 
+	internal static List<Track> ParseKugouFmTracks(Dictionary<string, object> body)
+	{
+		var tracks = new List<Track>();
+		Dictionary<string, object> data = Util.Obj(body != null && body.ContainsKey("data") ? body["data"] : null);
+		foreach (object item in Util.List(data != null && data.ContainsKey("song_list") ? data["song_list"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			if (row == null)
+			{
+				continue;
+			}
+			string hash = Util.Str(row, "hash", "").ToLowerInvariant();
+			if (hash.Length == 0)
+			{
+				continue;
+			}
+			string cover = Util.Str(row, "sizable_cover", Util.Str(row, "cover", ""));
+			if (cover.Length > 0)
+			{
+				cover = cover.Replace("{size}", "480");
+			}
+			double duration = Util.Double(row, "time_length", 0.0);
+			if (duration <= 0.0)
+			{
+				duration = Util.Double(row, "timelen", 0.0) / 1000.0;
+			}
+			tracks.Add(new Track
+			{
+				Id = hash,
+				Title = Util.Clean(Util.Str(row, "songname", Util.Str(row, "ori_audio_name", ""))),
+				Artist = Util.Clean(Util.Str(row, "author_name", "")),
+				Album = Util.Clean(Util.Str(row, "album_name", "")),
+				Duration = duration,
+				CoverUrl = cover,
+				Source = "kugou"
+			});
+		}
+		return tracks;
+	}
+
+	List<Track> KugouFmTracks(bool first, string lastHash = "", long playTimeSec = 0)
+	{
+		Dictionary<string, object> body = Kugou.PersonalFm(first ? "login" : "play", "normal", lastHash ?? "", 0L, Math.Max(0L, playTimeSec), 0L);
+		return ParseKugouFmTracks(body);
+	}
+
 	List<Playlist> KugouUserPlaylists()
 	{
 		try
@@ -7780,6 +7828,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			_notice = ((kind == "daily") ? "正在获取每日推荐…" : "正在获取私人 FM…");
+			if (kind == "fm")
+			{
+				_fmKugou = false;
+			}
 		}
 		Dictionary<string, string> cookies = Api.Session.Cookies;
 		int epoch = BeginPlayIntent();
@@ -7859,17 +7911,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			return;
 		}
-		if (kind != "daily")
-		{
-			lock (_lock)
-			{
-				_notice = "酷狗私人 FM 暂不支持";
-			}
-			return;
-		}
+		bool fm = kind == "fm";
 		lock (_lock)
 		{
-			_notice = "正在获取每日推荐…";
+			_notice = fm ? "正在获取私人 FM…" : "正在获取每日推荐…";
 		}
 		int epoch = BeginPlayIntent();
 		WithScheduledPlayEpoch(epoch, delegate
@@ -7882,7 +7927,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				try
 				{
-					List<Track> list = KugouEverydayTracks();
+					List<Track> list = fm ? KugouFmTracks(true) : KugouEverydayTracks();
 					if (!PlayEpochCurrent(epoch))
 					{
 						return;
@@ -7911,13 +7956,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						_priorityNext = null;
 						ResetShuffleLocked();
 						_index = -1;
-						_currentListId = "daily";
-						_currentList = "每日推荐";
+						_fmKugou = fm;
+						_currentListId = fm ? "fm" : "daily";
+						_currentList = fm ? "私人 FM" : "每日推荐";
 						_trackFirst = 1;
 						_state = "idle";
 						_notice = "";
 					}
-					ResetStationOrder("daily");
+					ResetStationOrder(kind);
 					StartPlay(0);
 				}
 				catch (Exception ex)
@@ -9672,12 +9718,47 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_notice = "正在获取私人 FM…";
 			}
 			List<Track> fresh = null;
+			bool kugouFm = false;
+			string lastHash = "";
+			double playPos = 0.0;
+			lock (_lock)
+			{
+				kugouFm = _fmKugou;
+				if (_queueTracks.Count > 0)
+				{
+					Track lastTrack = _queueTracks[_queueTracks.Count - 1];
+					lastHash = lastTrack.Id ?? "";
+					if (IsKugouTrack(lastTrack))
+					{
+						kugouFm = true;
+					}
+				}
+				playPos = Player != null ? Math.Max(0.0, Player.Status.Pos) : 0.0;
+			}
 			try
 			{
-				fresh = Api.PersonalizedTracks("fm", Api.Session.Cookies);
+				fresh = kugouFm
+					? KugouFmTracks(false, lastHash, (long)Math.Round(playPos))
+					: Api.PersonalizedTracks("fm", Api.Session.Cookies);
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => PlayEpochCurrent(epoch), () =>
+				{
+					_fmLastFetch = DateTime.MinValue;
+					RefillFm(keepResumeAttempts);
+				}))
+				{
+					lock (_lock)
+					{
+						if (PlayEpochCurrent(epoch))
+						{
+							_state = "idle";
+						}
+					}
+					Util.Log("fm refill risk pending");
+					return;
+				}
 				Util.Log("fm refill error: " + ex.Message);
 				lock (_lock)
 				{

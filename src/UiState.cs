@@ -82,6 +82,8 @@ public sealed class UiState
 	/// <summary>"netease" or "kugou": which online source the SEARCH page queries.</summary>
 	public string SearchSource = "netease";
 
+	public bool NeteaseLoggedIn;
+
 	public string KugouQrMatrix = "";
 
 	public string KugouQrResult = "";
