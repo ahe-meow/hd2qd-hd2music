@@ -8016,6 +8016,57 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
+	public void KugouTokenLogin(string userId, string token)
+	{
+		string user = (userId ?? "").Trim();
+		string tok = (token ?? "").Trim();
+		if (user.Length == 0 || tok.Length == 0)
+		{
+			lock (_lock)
+			{
+				_kgLoginNotice = "请输入 userid 和 token";
+			}
+			return;
+		}
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_kgAuthGeneration;
+			_kgLoginNotice = "正在登录…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.LoginByToken(user, tok);
+				if (Util.Long(body, "status", 0L) == 1L)
+				{
+					KugouLoginOutcome(generation, body);
+				}
+				else
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗登录失败：请检查 userid 和 token";
+						}
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = KugouLoginErrorMessage(ex);
+					}
+				}
+			}
+		});
+	}
+
 	/// <summary>34175 is the upstream code for a phone bound to several accounts; show the
 	/// multi-account hint instead of the raw error code.</summary>
 	static string KugouLoginErrorMessage(Exception ex)

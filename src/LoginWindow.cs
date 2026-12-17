@@ -45,8 +45,12 @@ namespace Hd2Qd.HD2Music
         TextBox _kgUser;
         TextBox _kgPassword;
         TextBlock _kgPasswordStatus;
+        TextBox _kgTokenUser;
+        TextBox _kgToken;
+        TextBlock _kgTokenStatus;
         Grid _kgSmsPanel;
         Grid _kgPasswordPanel;
+        Grid _kgTokenPanel;
         Grid _neteaseContent;
         string _kgMatrix = "";
         string _platform = "netease";
@@ -169,15 +173,18 @@ namespace Hd2Qd.HD2Music
             kgTabs.Children.Add(KugouTab("kugou-qr", "扫码"));
             kgTabs.Children.Add(KugouTab("kugou-sms", "短信"));
             kgTabs.Children.Add(KugouTab("kugou-password", "账号密码"));
+            kgTabs.Children.Add(KugouTab("kugou-token", "令牌"));
             _kgPanel.Children.Add(kgTabs);
             Grid kgPanels = new Grid { Margin = new Thickness(0.0, 6.0, 0.0, 0.0) };
             Grid kgQr = BuildKugouQrPanel();
             _kgQrHost = kgQr;
             _kgSmsPanel = BuildKugouSmsPanel();
             _kgPasswordPanel = BuildKugouPasswordPanel();
+            _kgTokenPanel = BuildKugouTokenPanel();
             kgPanels.Children.Add(kgQr);
             kgPanels.Children.Add(_kgSmsPanel);
             kgPanels.Children.Add(_kgPasswordPanel);
+            kgPanels.Children.Add(_kgTokenPanel);
             Grid.SetRow(kgPanels, 1);
             _kgPanel.Children.Add(kgPanels);
             content.Children.Add(_kgPanel);
@@ -645,6 +652,57 @@ namespace Hd2Qd.HD2Music
             return panel;
         }
 
+        Grid BuildKugouTokenPanel()
+        {
+            Grid panel = new Grid();
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            panel.Children.Add(new TextBlock
+            {
+                Text = "粘贴酷狗账号的 userid 和 token",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
+            });
+            _kgTokenUser = new TextBox
+            {
+                Style = Theme.S("Input"),
+                Height = 38.0,
+                Tag = "userid"
+            };
+            Grid.SetRow(_kgTokenUser, 1);
+            panel.Children.Add(_kgTokenUser);
+            _kgToken = new TextBox
+            {
+                Style = Theme.S("Input"),
+                Height = 38.0,
+                Tag = "token",
+                Margin = new Thickness(0.0, 10.0, 0.0, 0.0)
+            };
+            Grid.SetRow(_kgToken, 2);
+            panel.Children.Add(_kgToken);
+            Button submit = SmallButton("登录", delegate { _engine.KugouTokenLogin(_kgTokenUser.Text, _kgToken.Text); });
+            submit.HorizontalAlignment = HorizontalAlignment.Left;
+            submit.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
+            Grid.SetRow(submit, 3);
+            panel.Children.Add(submit);
+            _kgTokenStatus = new TextBlock
+            {
+                Text = "",
+                FontSize = 11.0,
+                Foreground = Theme.Yellow,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0.0, 10.0, 0.0, 0.0)
+            };
+            Grid.SetRow(_kgTokenStatus, 4);
+            panel.Children.Add(_kgTokenStatus);
+            return panel;
+        }
+
         Grid BuildCookiePanel()
         {
             Grid panel = new Grid();
@@ -829,6 +887,7 @@ namespace Hd2Qd.HD2Music
             if (_kgQrHost != null) _kgQrHost.Visibility = page == "kugou-qr" ? Visibility.Visible : Visibility.Collapsed;
             if (_kgSmsPanel != null) _kgSmsPanel.Visibility = page == "kugou-sms" ? Visibility.Visible : Visibility.Collapsed;
             if (_kgPasswordPanel != null) _kgPasswordPanel.Visibility = page == "kugou-password" ? Visibility.Visible : Visibility.Collapsed;
+            if (_kgTokenPanel != null) _kgTokenPanel.Visibility = page == "kugou-token" ? Visibility.Visible : Visibility.Collapsed;
             foreach (TabRef tab in _tabs)
             {
                 if (!tab.Page.StartsWith("kugou-", StringComparison.Ordinal)) continue;
@@ -847,6 +906,10 @@ namespace Hd2Qd.HD2Music
             if (page == "kugou-password" && _kgUser != null)
             {
                 _kgUser.Focus();
+            }
+            if (page == "kugou-token" && _kgTokenUser != null)
+            {
+                _kgTokenUser.Focus();
             }
         }
 
@@ -923,6 +986,7 @@ namespace Hd2Qd.HD2Music
             }
             if (_kgSmsStatus != null) _kgSmsStatus.Text = I18n.Text(state.KugouLoginNotice ?? "");
             if (_kgPasswordStatus != null) _kgPasswordStatus.Text = I18n.Text(state.KugouLoginNotice ?? "");
+            if (_kgTokenStatus != null) _kgTokenStatus.Text = I18n.Text(state.KugouLoginNotice ?? "");
             if (state.KugouQrResult == "success" && !_closing)
             {
                 _closing = true;

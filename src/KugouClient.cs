@@ -974,6 +974,10 @@ public sealed class KugouClient
 	const string LiteT2Iv = "17a20ae7adae7020";
 	const string LiteT1Key = "5e4ef500e9597fe004bd09a46d8add98";
 	const string LiteT1Iv = "04bd09a46d8add98";
+	const string TokenKeyStd = "90b8382a1bb4ccdcf063102053fd75b8";
+	const string TokenIvStd = "f063102053fd75b8";
+	const string TokenKeyLite = "c24f74ca2820225badc01946dba4fdf7";
+	const string TokenIvLite = "adc01946dba4fdf7";
 
 	/// <summary>Store the decrypted secu_params token/userid/t1 into the active slot.</summary>
 	bool AdoptLoginData(Dictionary<string, object> data, string aesKey, KugouCredentialSlot slot)
@@ -1029,6 +1033,46 @@ public sealed class KugouClient
 		}
 		Device.Save(DevicePath);
 		return true;
+	}
+
+	public Dictionary<string, object> LoginByToken(string userId, string token)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		long dateNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+		string effectiveToken = string.IsNullOrEmpty(token) ? (slot.Token ?? "") : token;
+		string effectiveUser = string.IsNullOrEmpty(userId) ? (string.IsNullOrEmpty(slot.UserId) ? "0" : slot.UserId) : userId;
+		string p3 = KugouCrypto.CryptoAesEncryptHexWithIv(
+			Util.Serialize(new Dictionary<string, object> { { "clienttime", dateNow / 1000L }, { "token", effectiveToken } }),
+			Lite ? TokenKeyLite : TokenKeyStd, Lite ? TokenIvLite : TokenIvStd);
+		KeyValuePair<string, string> encryptParams = KugouCrypto.CryptoAesEncryptWithKey(new Dictionary<string, object>());
+		string pk = KugouCrypto.CryptoRsaEncrypt(new Dictionary<string, object> { { "clienttime_ms", dateNow }, { "key", encryptParams.Value } }, Lite);
+		string t2 = KugouCrypto.CryptoAesEncryptHexWithIv(Device.Uuid + "|0f607264fc6318a92b9e13c65db7cd3c|" + Device.Mac + "|" + Device.Dev + "|" + dateNow, LiteT2Key, LiteT2Iv);
+		string t1 = KugouCrypto.CryptoAesEncryptHexWithIv((string.IsNullOrEmpty(slot.T1) ? "" : slot.T1) + "|" + dateNow, LiteT1Key, LiteT1Iv);
+		var data = new Dictionary<string, object>
+		{
+			{ "dfid", string.IsNullOrEmpty(slot.Dfid) ? "-" : slot.Dfid },
+			{ "p3", p3 },
+			{ "plat", 1 },
+			{ "t1", Lite ? (object)t1 : 0 },
+			{ "t2", Lite ? (object)t2 : 0 },
+			{ "t3", "MCwwLDAsMCwwLDAsMCwwLDA=" },
+			{ "pk", pk },
+			{ "params", encryptParams.Key },
+			{ "userid", effectiveUser },
+			{ "clienttime_ms", dateNow }
+		};
+		if (Lite)
+		{
+			data["dev"] = Device.Dev;
+		}
+		KugouRequest request = BuildRequest("http://login.user.kugou.com", "/v5/login_by_token", "POST", null, data, "android", null, null, false, false, false, out _);
+		Dictionary<string, object> body = Send(request, "/v5/login_by_token").Body;
+		Dictionary<string, object> result = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		if (Util.Long(body, "status", 0L) == 1L && result != null)
+		{
+			AdoptLoginData(result, encryptParams.Value, slot);
+		}
+		return body;
 	}
 
 	public Dictionary<string, object> LoginByPassword(string username, string password, string aesKey = null)

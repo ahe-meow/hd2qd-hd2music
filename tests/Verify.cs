@@ -1865,6 +1865,26 @@ namespace Hd2Qd.HD2Music.Verify
                 if (!lcUrl.StartsWith("https://loginserviceretry.kugou.com/v7/login_by_verifycode") || !lcBody.Contains("\"mobile\":\"13*****0\"") || !lcBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"") || !lcBody.Contains("\"key\":") || !lcBody.Contains("\"pk\":") || lcHeaders["support-calm"] != "1") { Fail("kugou login_by_verifycode request wrong: " + lcUrl + " " + lcBody); return; }
                 object slotLc = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
                 if ((string)slotLc.GetType().GetField("Token").GetValue(slotLc) != "TK2" || (string)slotLc.GetType().GetField("UserId").GetValue(slotLc) != "UID2" || !File.ReadAllText(tmp).Contains("TK2")) { Fail("kugou login_by_verifycode did not decrypt/store token"); return; }
+                var tokenReq = new List<object>();
+                Delegate tokenSender = MakeKugouSender(asm, rq =>
+                {
+                    tokenReq.Add(rq);
+                    Type rt9 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r9 = Activator.CreateInstance(rt9);
+                    rt9.GetField("HttpStatus").SetValue(r9, 200);
+                    rt9.GetField("Ok").SetValue(r9, true);
+                    rt9.GetField("RawText").SetValue(r9, "{\"status\":1,\"data\":{}}");
+                    rt9.GetField("Body").SetValue(r9, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object>() } });
+                    return r9;
+                });
+                object tkClient = ct.GetConstructors()[0].Invoke(new object[] { dev, true, tmp, tokenSender });
+                ct.GetMethod("LoginByToken", BindingFlags.Public | BindingFlags.Instance).Invoke(tkClient, new object[] { "UIDT", "TOKT" });
+                string tkUrl = (string)tokenReq[0].GetType().GetField("Url").GetValue(tokenReq[0]);
+                string tkBody = (string)tokenReq[0].GetType().GetField("Body").GetValue(tokenReq[0]);
+                if (!tkUrl.StartsWith("http://login.user.kugou.com/v5/login_by_token?") || !tkBody.Contains("\"p3\":")
+                    || !tkBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"") || !tkBody.Contains("\"pk\":")
+                    || !tkBody.Contains("\"params\":") || !tkBody.Contains("\"userid\":\"UIDT\"") || !tkBody.Contains("\"dev\":"))
+                { Fail("kugou login_by_token request wrong: " + tkUrl + " " + tkBody); return; }
                 var recAudio = new List<object>();
                 Delegate audioSender = MakeKugouSender(asm, rq =>
                 {
@@ -2047,6 +2067,11 @@ namespace Hd2Qd.HD2Music.Verify
             if (!neteaseText.Contains("PasswordLogin(") || !neteaseText.Contains("/api/login")
                 || !engine.Contains("NeteasePasswordLogin(") || !loginText.Contains("Tab(\"password\""))
             { Fail("NetEase password login wiring is missing"); return; }
+            string kgClientText = File.ReadAllText(SourceOf("src", "KugouClient.cs"));
+            if (!kgClientText.Contains("LoginByToken(") || !kgClientText.Contains("login_by_token") || !kgClientText.Contains("AdoptLoginData(result, encryptParams.Value, slot)")
+                || !engine.Contains("KugouTokenLogin(")
+                || !loginText.Contains("KugouTab(\"kugou-token\"") || !loginText.Contains("_engine.KugouTokenLogin("))
+            { Fail("Kugou token login wiring is missing"); return; }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 
