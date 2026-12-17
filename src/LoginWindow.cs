@@ -30,6 +30,10 @@ namespace Hd2Qd.HD2Music
         Grid _qrPanel;
         Grid _cookiePanel;
         Grid _smsPanel;
+        Grid _kgPanel;
+        Image _kgQr;
+        TextBlock _kgStatus;
+        string _kgMatrix = "";
         string _tab = "qr";
         string _matrix = "";
         bool _closing;
@@ -108,6 +112,7 @@ namespace Hd2Qd.HD2Music
             tabs.Children.Add(Tab("qr", "扫码"));
             tabs.Children.Add(Tab("cookie", "COOKIE"));
             tabs.Children.Add(Tab("sms", "短信"));
+            tabs.Children.Add(Tab("kugou", "酷狗"));
             Grid.SetRow(tabs, 1);
             root.Children.Add(tabs);
 
@@ -115,9 +120,11 @@ namespace Hd2Qd.HD2Music
             _qrPanel = BuildQrPanel();
             _cookiePanel = BuildCookiePanel();
             _smsPanel = BuildSmsPanel();
+            _kgPanel = BuildKugouQrPanel();
             content.Children.Add(_qrPanel);
             content.Children.Add(_cookiePanel);
             content.Children.Add(_smsPanel);
+            content.Children.Add(_kgPanel);
             Grid.SetRow(content, 2);
             root.Children.Add(content);
 
@@ -167,6 +174,7 @@ namespace Hd2Qd.HD2Music
                 _timer.Stop();
                 _closeTimer.Stop();
                 _engine.CancelLogin();
+                _engine.CancelKugouLogin();
             };
             PreviewKeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -271,6 +279,69 @@ namespace Hd2Qd.HD2Music
                 Margin = new Thickness(0.0, 14.0, 0.0, 0.0)
             });
             Button refresh = SmallButton("刷新二维码", delegate { _engine.BeginQrLogin(); });
+            refresh.HorizontalAlignment = HorizontalAlignment.Left;
+            refresh.Margin = new Thickness(0.0, 16.0, 0.0, 0.0);
+            side.Children.Add(refresh);
+            Grid.SetColumn(side, 2);
+            panel.Children.Add(side);
+            return panel;
+        }
+
+        Grid BuildKugouQrPanel()
+        {
+            Grid panel = new Grid();
+            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(222.0) });
+            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22.0) });
+            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+
+            Grid qrHost = new Grid { Background = Theme.Ground700, ClipToBounds = true };
+            qrHost.Children.Add(new TextBlock
+            {
+                Text = "QR",
+                FontFamily = Theme.Font("Mono"),
+                FontSize = 32.0,
+                Foreground = Theme.Grid,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            _kgQr = new Image { Stretch = Stretch.Uniform, Margin = new Thickness(10.0) };
+            qrHost.Children.Add(_kgQr);
+            panel.Children.Add(new Border
+            {
+                Width = 222.0,
+                Height = 222.0,
+                BorderBrush = Theme.Grid,
+                BorderThickness = new Thickness(1.0),
+                Child = qrHost
+            });
+
+            StackPanel side = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
+            side.Children.Add(new TextBlock
+            {
+                Text = "用酷狗音乐 App 扫码",
+                FontSize = 14.0,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Ink
+            });
+            _kgStatus = new TextBlock
+            {
+                Text = "正在获取二维码…",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0.0, 8.0, 0.0, 0.0)
+            };
+            side.Children.Add(_kgStatus);
+            side.Children.Add(new TextBlock
+            {
+                Text = "扫码后在手机上确认；登录凭证写入本机的 kg_device.json。",
+                FontSize = 10.5,
+                Foreground = Theme.Muted,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 16.0,
+                Margin = new Thickness(0.0, 14.0, 0.0, 0.0)
+            });
+            Button refresh = SmallButton("刷新二维码", delegate { _engine.BeginKugouQrLogin(); });
             refresh.HorizontalAlignment = HorizontalAlignment.Left;
             refresh.Margin = new Thickness(0.0, 16.0, 0.0, 0.0);
             side.Children.Add(refresh);
@@ -441,6 +512,7 @@ namespace Hd2Qd.HD2Music
             _qrPanel.Visibility = page == "qr" ? Visibility.Visible : Visibility.Collapsed;
             _cookiePanel.Visibility = page == "cookie" ? Visibility.Visible : Visibility.Collapsed;
             _smsPanel.Visibility = page == "sms" ? Visibility.Visible : Visibility.Collapsed;
+            _kgPanel.Visibility = page == "kugou" ? Visibility.Visible : Visibility.Collapsed;
             foreach (TabRef tab in _tabs)
             {
                 bool active = tab.Page == page;
@@ -450,6 +522,10 @@ namespace Hd2Qd.HD2Music
             if (page == "qr" && string.IsNullOrEmpty(_matrix) && !_closing)
             {
                 _engine.BeginQrLogin();
+            }
+            if (page == "kugou" && string.IsNullOrEmpty(_kgMatrix) && !_closing)
+            {
+                _engine.BeginKugouQrLogin();
             }
             if (page == "cookie")
             {
@@ -484,6 +560,14 @@ namespace Hd2Qd.HD2Music
             {
                 _matrix = state.QrMatrix;
                 _qr.Source = QrBitmap(_matrix);
+            }
+            _kgStatus.Text = I18n.Text(state.KugouQrResult == "success"
+                ? "酷狗登录成功"
+                : (string.IsNullOrEmpty(state.KugouQrNotice) ? "正在获取酷狗二维码…" : state.KugouQrNotice));
+            if (state.KugouQrMatrix != _kgMatrix)
+            {
+                _kgMatrix = state.KugouQrMatrix;
+                _kgQr.Source = QrBitmap(_kgMatrix);
             }
             if (state.QrResult == "success" && !_closing)
             {

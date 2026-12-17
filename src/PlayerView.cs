@@ -222,6 +222,7 @@ namespace Hd2Qd.HD2Music
         TextBlock _searchEmpty;
         TextBlock _searchHint;
         Button[] _searchSourceButtons;
+        Button[] _librarySourceButtons;
         string _searchSignature = "";
         bool _searchPageRequested;
 
@@ -2371,6 +2372,18 @@ namespace Hd2Qd.HD2Music
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
             title.Children.Add(libraryHint);
+            StackPanel librarySources = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12.0, 0.0, 0.0, 0.0) };
+            _librarySourceButtons = new[]
+            {
+                UiComponents.ActionButton("网易云", delegate { _engine.SetSearchSource("netease"); }),
+                UiComponents.ActionButton("酷狗", delegate { _engine.SetSearchSource("kugou"); })
+            };
+            foreach (Button sourceButton in _librarySourceButtons)
+            {
+                sourceButton.ToolTip = "切换搜索源（网易云 / 酷狗）";
+                librarySources.Children.Add(sourceButton);
+            }
+            title.Children.Add(librarySources);
             header.Children.Add(title);
 
             StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal };
@@ -4357,6 +4370,15 @@ namespace Hd2Qd.HD2Music
             _localMusicButton.Style = Theme.S(local ? "Primary" : "Ghost");
             _recommendedButton.Style = Theme.S(_libraryView == "recommended" ? "Primary" : "Ghost");
             _myPlaylistsButton.Style = Theme.S(_libraryView == "mine" ? "Primary" : "Ghost");
+            if (_librarySourceButtons != null)
+            {
+                string[] sources = { "netease", "kugou" };
+                for (int i = 0; i < _librarySourceButtons.Length; i++)
+                {
+                    _librarySourceButtons[i].Style = Theme.S(string.Equals(sources[i], state.SearchSource,
+                        StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
+                }
+            }
             if (local)
             {
                 _libraryCount.Text = state.LocalTotal.ToString();

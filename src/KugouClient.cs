@@ -728,4 +728,127 @@ public sealed class KugouClient
 			return new List<LyricLine>();
 		}
 	}
+
+	// --- playlists / recommendations / login (module/top_playlist.js, playlist_*.js, user_playlist.js, everyday_recommend.js, login_qr_*.js) ---
+
+	public Dictionary<string, object> TopPlaylists(int page = 1, int pageSize = 30)
+	{
+		string clientTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		object userId = UserIdNumber(slot);
+		var data = new Dictionary<string, object>
+		{
+			{ "appid", AppId },
+			{ "mid", Device.Mid },
+			{ "clientver", ClientVer },
+			{ "platform", "android" },
+			{ "clienttime", clientTime },
+			{ "userid", userId },
+			{ "module_id", 1 },
+			{ "page", page < 1 ? 1 : page },
+			{ "pagesize", pageSize < 1 ? 30 : pageSize },
+			{ "key", KugouCrypto.SignParamsKey(clientTime, AppId, ClientVer, Lite) },
+			{ "special_recommend", new Dictionary<string, object>
+				{
+					{ "withtag", 1 }, { "withsong", 1 }, { "sort", 1 }, { "ugc", 1 },
+					{ "is_selected", 0 }, { "withrecommend", 1 }, { "area_code", 1 }, { "categoryid", 0 }
+				}
+			},
+			{ "req_multi", 1 },
+			{ "retrun_min", 5 },
+			{ "return_special_falg", 1 }
+		};
+		KugouRequest request = BuildRequest(GatewayHttps, "/v2/special_recommend", "POST", null, data, "android", "specialrec.service.kugou.com", null, false, false, false, out _);
+		return Send(request, "/v2/special_recommend").Body;
+	}
+
+	public Dictionary<string, object> PlaylistTracks(string id, int page = 1, int pageSize = 300)
+	{
+		int size = pageSize < 1 ? 300 : pageSize;
+		var query = new Dictionary<string, object>
+		{
+			{ "area_code", 1 },
+			{ "begin_idx", (Math.Max(1, page) - 1) * size },
+			{ "plat", 1 },
+			{ "type", 1 },
+			{ "mode", 1 },
+			{ "personal_switch", 1 },
+			{ "extend_fields", "abtags,hot_cmt,popularization" },
+			{ "pagesize", size },
+			{ "global_collection_id", id ?? "" }
+		};
+		KugouRequest request = BuildRequest(GatewayHttps, "/pubsongs/v2/get_other_list_file_nofilt", "GET", query, null, "android", null, null, false, false, false, out _);
+		return Send(request, "/pubsongs/v2/get_other_list_file_nofilt").Body;
+	}
+
+	public Dictionary<string, object> UserPlaylists(int page = 1, int pageSize = 50)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		object userId = UserIdNumber(slot);
+		var data = new Dictionary<string, object>
+		{
+			{ "userid", userId },
+			{ "token", slot.Token ?? "" },
+			{ "total_ver", 979 },
+			{ "type", 2 },
+			{ "page", page < 1 ? 1 : page },
+			{ "pagesize", pageSize < 1 ? 50 : pageSize }
+		};
+		var query = new Dictionary<string, object> { { "plat", 1 }, { "userid", userId }, { "token", slot.Token ?? "" } };
+		KugouRequest request = BuildRequest(GatewayHttps, "/v7/get_all_list", "POST", query, data, "android", "cloudlist.service.kugou.com", null, false, false, false, out _);
+		return Send(request, "/v7/get_all_list").Body;
+	}
+
+	public Dictionary<string, object> EverydayRecommend()
+	{
+		var query = new Dictionary<string, object> { { "platform", "ios" } };
+		KugouRequest request = BuildRequest(GatewayHttps, "/everyday_song_recommend", "POST", query, null, "android", "everydayrec.service.kugou.com", null, false, false, false, out _);
+		return Send(request, "/everyday_song_recommend").Body;
+	}
+
+	/// <summary>QR login step 1: the login key; the QR content is
+	/// https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=&lt;key&gt;.</summary>
+	public Dictionary<string, object> QrKey()
+	{
+		var query = new Dictionary<string, object>
+		{
+			{ "appid", 1001 },
+			{ "type", 1 },
+			{ "plat", 4 },
+			{ "qrcode_txt", "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=" + AppId + "&" },
+			{ "srcappid", KugouCrypto.SrcAppId }
+		};
+		KugouRequest request = BuildRequest("https://login-user.kugou.com", "/v2/qrcode", "GET", query, null, "web", null, null, false, false, false, out _);
+		return Send(request, "/v2/qrcode").Body;
+	}
+
+	/// <summary>QR login poll: data.status 0 expired, 1 waiting, 2 scanned, 4 authorised
+	/// (data.token + data.userid are stored into the active platform slot).</summary>
+	public Dictionary<string, object> QrCheck(string key)
+	{
+		var query = new Dictionary<string, object>
+		{
+			{ "plat", 4 },
+			{ "appid", AppId },
+			{ "srcappid", KugouCrypto.SrcAppId },
+			{ "qrcode", key ?? "" },
+			{ "dev", Device.Dev }
+		};
+		KugouRequest request = BuildRequest("https://login-user.kugou.com", "/v2/get_userinfo_qrcode", "GET", query, null, "web", null, null, false, false, false, out _);
+		Dictionary<string, object> body = Send(request, "/v2/get_userinfo_qrcode").Body;
+		Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		if (data != null && Util.Long(data, "status", -1L) == 4L)
+		{
+			string token = Util.Str(data, "token", "");
+			string userId = Util.Str(data, "userid", "");
+			if (!string.IsNullOrEmpty(token) && !string.IsNullOrEmpty(userId))
+			{
+				KugouCredentialSlot slot = Device.Slot(Lite);
+				slot.Token = token;
+				slot.UserId = userId;
+				Device.Save(DevicePath);
+			}
+		}
+		return body;
+	}
 }

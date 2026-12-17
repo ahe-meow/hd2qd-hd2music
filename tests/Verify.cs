@@ -1766,6 +1766,49 @@ namespace Hd2Qd.HD2Music.Verify
                 step = 0;
                 var lyr = (System.Collections.IList)ct.GetMethod("LyricsFor", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 240, "歌名", 0L });
                 if (lyr == null || lyr.Count != 2 || rec.Count != 2) { Fail("kugou LyricsFor chain wrong: " + (lyr == null ? "null" : lyr.Count.ToString()) + " calls=" + rec.Count); return; }
+                rec.Clear();
+                ct.GetMethod("TopPlaylists", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { 1, 8 });
+                string tpUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string tpBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                string tpRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!tpUrl.Contains("/v2/special_recommend?") || tpRouter != "specialrec.service.kugou.com" || !tpBody.Contains("\"special_recommend\":") || !tpBody.Contains("\"req_multi\":1") || !tpBody.Contains("\"key\":")) { Fail("kugou top_playlist request wrong: " + tpUrl + " " + tpBody); return; }
+                rec.Clear();
+                ct.GetMethod("PlaylistTracks", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "gid1", 1, 300 });
+                string ptUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!ptUrl.Contains("/pubsongs/v2/get_other_list_file_nofilt?") || !ptUrl.Contains("global_collection_id=gid1") || !ptUrl.Contains("pagesize=300") || !ptUrl.Contains("begin_idx=0")) { Fail("kugou playlist_track_all request wrong: " + ptUrl); return; }
+                rec.Clear();
+                ct.GetMethod("UserPlaylists", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { 1, 50 });
+                string upUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string upBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                string upRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!upUrl.Contains("/v7/get_all_list?") || upRouter != "cloudlist.service.kugou.com" || !upBody.Contains("\"total_ver\":979") || !upBody.Contains("\"type\":2")) { Fail("kugou user_playlist request wrong: " + upUrl + " " + upBody); return; }
+                rec.Clear();
+                ct.GetMethod("EverydayRecommend", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, null);
+                string evUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string evRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!evUrl.Contains("/everyday_song_recommend?") || !evUrl.Contains("platform=ios") || evRouter != "everydayrec.service.kugou.com") { Fail("kugou everyday_recommend request wrong: " + evUrl); return; }
+                rec.Clear();
+                ct.GetMethod("QrKey", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, null);
+                string qkUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!qkUrl.StartsWith("https://login-user.kugou.com/v2/qrcode?") || !qkUrl.Contains("qrcode_txt=") || !qkUrl.Contains("signature=")) { Fail("kugou qr key request wrong: " + qkUrl); return; }
+                rec.Clear();
+                ct.GetMethod("QrCheck", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "qk1" });
+                string qcUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!qcUrl.StartsWith("https://login-user.kugou.com/v2/get_userinfo_qrcode?") || !qcUrl.Contains("qrcode=qk1") || !qcUrl.Contains("dev=") || !qcUrl.Contains("signature=")) { Fail("kugou qr check request wrong: " + qcUrl); return; }
+                Delegate qrOkSender = MakeKugouSender(asm, rq =>
+                {
+                    Type rt6 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r6 = Activator.CreateInstance(rt6);
+                    rt6.GetField("HttpStatus").SetValue(r6, 200);
+                    rt6.GetField("Ok").SetValue(r6, true);
+                    rt6.GetField("RawText").SetValue(r6, "{\"status\":1,\"data\":{\"status\":4,\"token\":\"TK9\",\"userid\":\"UID9\"}}");
+                    rt6.GetField("Body").SetValue(r6, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "status", 4 }, { "token", "TK9" }, { "userid", "UID9" } } } });
+                    return r6;
+                });
+                object qc = ct.GetConstructors()[0].Invoke(new object[] { dev, false, tmp, qrOkSender });
+                ct.GetMethod("QrCheck", BindingFlags.Public | BindingFlags.Instance).Invoke(qc, new object[] { "qk2" });
+                object slotAfter = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if ((string)slotAfter.GetType().GetField("Token").GetValue(slotAfter) != "TK9" || (string)slotAfter.GetType().GetField("UserId").GetValue(slotAfter) != "UID9" || !File.ReadAllText(tmp).Contains("TK9")) { Fail("kugou qr check status 4 did not store token/userid"); return; }
                 Pass("kugou KRC decode/parse and search/url/lyric request shapes pass");
             }
             finally { try { File.Delete(tmp); } catch { } }
@@ -1788,13 +1831,21 @@ namespace Hd2Qd.HD2Music.Verify
             string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
             string view = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
             string cover = File.ReadAllText(SourceOf("src", "CoverService.cs"));
+            string login = File.ReadAllText(SourceOf("src", "LoginWindow.cs"));
             if (!engine.Contains("KugouSearchPage(keyword, 0)") || !engine.Contains("KugouSearchPage(keyword, offset)")
                 || !engine.Contains("IsKugouTrack(track) ? KugouStream(track)")
                 || !engine.Contains("Kugou.LyricsFor(song")
+                || !engine.Contains("KugouTopPlaylistsPage(offset, exclude)")
+                || !engine.Contains("KugouPlaylistTracks(playlist.Id)")
+                || !engine.Contains("KugouEverydayTracks()")
+                || !engine.Contains("RefreshKugouAccount(")
+                || !engine.Contains("PollKugouLogin()")
+                || !engine.Contains("BeginKugouQrLogin()")
                 || !engine.Contains("SetSearchSource")
                 || !engine.Contains("ncm_search_source_pick.txt")
                 || !engine.Contains("酷狗曲目需要插件接管播放，请先退出网易云在线助手")
                 || !view.Contains("_engine.SetSearchSource(\"kugou\")")
+                || !login.Contains("_engine.BeginKugouQrLogin()")
                 || !cover.Contains("IsKugouHost"))
             { Fail("kugou wiring: Engine/PlayerView/CoverService dispatch seams missing"); return; }
             Type uiState = asm.GetType("Hd2Qd.HD2Music.UiState", true);
