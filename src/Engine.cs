@@ -544,6 +544,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private long _kgGeneration;
 	private string _kgLoginNotice = "";
 	private string _kgSmsPhone = "";
+	private string _kgSmsCode = "";
+	private readonly List<KugouAccountChoice> _kgAccounts = new List<KugouAccountChoice>();
 	private long _kgAuthGeneration;
 
 	private string _searchState = "";
@@ -5644,6 +5646,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				KugouQrResult = _kgQrResult,
 				KugouQrNotice = _kgQrNotice,
 				KugouLoginNotice = _kgLoginNotice,
+				KugouAccounts = new List<KugouAccountChoice>(_kgAccounts),
 				SearchState = _searchState,
 				SearchMore = _searchMore,
 				SearchOffset = _searchOffset,
@@ -7903,14 +7906,58 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	internal static string ParseKugouPhone(string input)
+	{
+		string text = (input ?? "").Trim();
+		if (text.StartsWith("+86", StringComparison.Ordinal))
+		{
+			text = text.Substring(3).TrimStart();
+		}
+		else if (text.StartsWith("+", StringComparison.Ordinal))
+		{
+			return "";
+		}
+		return Regex.IsMatch(text, "^\\d{5,20}$") ? text : "";
+	}
+
+	internal static List<KugouAccountChoice> ParseKugouAccounts(Exception ex)
+	{
+		var result = new List<KugouAccountChoice>();
+		KugouApiException api = ex as KugouApiException;
+		Dictionary<string, object> body = api == null || api.Response == null ? null : api.Response.Body;
+		Dictionary<string, object> data = body == null ? null : Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		if (data == null)
+		{
+			return result;
+		}
+		foreach (object entry in Util.List(data.ContainsKey("info_list") ? data["info_list"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(entry);
+			if (row == null)
+			{
+				continue;
+			}
+			string userId = Util.Str(row, "userid", "");
+			if (userId.Length == 0)
+			{
+				continue;
+			}
+			string nickname = Util.Clean(Util.Str(row, "nickname", Util.Str(row, "user_name", "")));
+			string grade = Util.Str(row, "p_grade", Util.Str(row, "grade", ""));
+			result.Add(new KugouAccountChoice { UserId = userId, Nickname = nickname, Grade = grade });
+		}
+		return result;
+	}
+
 	public void KugouSendSms(string phone)
 	{
-		string digits = (phone ?? "").Trim();
-		if (!Regex.IsMatch(digits, "^\\d{5,20}$"))
+		string raw = (phone ?? "").Trim();
+		string digits = ParseKugouPhone(raw);
+		if (digits.Length == 0)
 		{
 			lock (_lock)
 			{
-				_kgLoginNotice = "请输入手机号";
+				_kgLoginNotice = raw.StartsWith("+", StringComparison.Ordinal) ? "酷狗短信登录仅支持中国大陆手机号（+86）" : "请输入手机号";
 			}
 			return;
 		}
@@ -7919,6 +7966,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			generation = ++_kgAuthGeneration;
 			_kgSmsPhone = digits;
+			_kgSmsCode = "";
+			_kgAccounts.Clear();
 			_kgLoginNotice = "正在发送验证码…";
 		}
 		Post(delegate
@@ -7965,6 +8014,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_kgLoginNotice = "请输入正确的短信验证码";
 				return;
 			}
+			_kgSmsCode = (code ?? "").Trim();
 			_kgLoginNotice = "正在登录…";
 		}
 		string value = (code ?? "").Trim();
@@ -7973,6 +8023,56 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			try
 			{
 				Dictionary<string, object> body = Kugou.LoginByVerifyCode(phone, value);
+				KugouLoginOutcome(generation, body);
+			}
+			catch (Exception ex)
+			{
+				List<KugouAccountChoice> choices = ParseKugouAccounts(ex);
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						if (choices.Count > 0)
+						{
+							_kgAccounts.Clear();
+							_kgAccounts.AddRange(choices);
+							_kgLoginNotice = "该手机号关联多个账号，请选择要登录的账号";
+						}
+						else
+						{
+							_kgLoginNotice = KugouLoginErrorMessage(ex);
+						}
+					}
+				}
+			}
+		});
+	}
+
+	public void KugouChooseAccount(string userId)
+	{
+		string phone;
+		string code;
+		long generation;
+		lock (_lock)
+		{
+			phone = _kgSmsPhone;
+			code = _kgSmsCode;
+			generation = ++_kgAuthGeneration;
+			_kgLoginNotice = "正在登录…";
+		}
+		if (string.IsNullOrEmpty(phone) || string.IsNullOrEmpty(code) || string.IsNullOrEmpty(userId))
+		{
+			lock (_lock)
+			{
+				_kgLoginNotice = "请先发送短信验证码";
+			}
+			return;
+		}
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.LoginByVerifyCode(phone, code, userId);
 				KugouLoginOutcome(generation, body);
 			}
 			catch (Exception ex)
@@ -8108,6 +8208,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_kgLoginNotice = "酷狗登录成功";
 				_kgQrResult = "success";
 				_kgQrNotice = "酷狗登录成功";
+				_kgAccounts.Clear();
+				_kgSmsCode = "";
 			}
 			else
 			{
@@ -8183,8 +8285,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					RefreshAccount();
 				}
 			}
-			catch
+			catch (Exception ex)
 			{
+				lock (_lock)
+				{
+					if (generation == _kgGeneration)
+					{
+						_kgQrNotice = "暂时无法查询酷狗扫码状态：" + ex.Message;
+					}
+				}
 			}
 		});
 	}

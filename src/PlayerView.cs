@@ -4154,7 +4154,7 @@ namespace Hd2Qd.HD2Music
             string account = string.IsNullOrEmpty(state.Account) ? I18n.Text("未登录") : state.Account;
             _accountButton.Content = account;
             _accountButton.ToolTip = string.IsNullOrEmpty(state.Account)
-                ? I18n.Text("登录网易云")
+                ? I18n.Text(string.Equals(state.SearchSource, "kugou", StringComparison.Ordinal) ? "登录酷狗" : "登录网易云")
                 : I18n.Text("账号：") + state.Account + I18n.Text("（点击切换）");
 
             _title.Text = string.IsNullOrEmpty(state.Title) ? I18n.Text("未选歌曲") : state.Title;

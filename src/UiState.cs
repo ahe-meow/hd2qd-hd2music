@@ -12,6 +12,13 @@ public sealed class LocalTrackView
 	public double Duration;
 }
 
+public sealed class KugouAccountChoice
+{
+	public string UserId = "";
+	public string Nickname = "";
+	public string Grade = "";
+}
+
 public sealed class UiState
 {
 	public string Account = "";
@@ -82,6 +89,8 @@ public sealed class UiState
 	public string KugouQrNotice = "";
 
 	public string KugouLoginNotice = "";
+
+	public List<KugouAccountChoice> KugouAccounts = new List<KugouAccountChoice>();
 
 	public string SearchState = "";
 

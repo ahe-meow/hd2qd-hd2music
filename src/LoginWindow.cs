@@ -42,6 +42,8 @@ namespace Hd2Qd.HD2Music
         TextBox _kgSmsPhone;
         TextBox _kgSmsCode;
         TextBlock _kgSmsStatus;
+        StackPanel _kgAccountHost;
+        string _kgAccountsSignature = "";
         TextBox _kgUser;
         TextBox _kgPassword;
         TextBlock _kgPasswordStatus;
@@ -547,6 +549,10 @@ namespace Hd2Qd.HD2Music
             };
             Grid.SetRow(_kgSmsStatus, 3);
             panel.Children.Add(_kgSmsStatus);
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _kgAccountHost = new StackPanel { Margin = new Thickness(0.0, 10.0, 0.0, 0.0) };
+            Grid.SetRow(_kgAccountHost, 4);
+            panel.Children.Add(_kgAccountHost);
             return panel;
         }
 
@@ -987,6 +993,23 @@ namespace Hd2Qd.HD2Music
             if (_kgSmsStatus != null) _kgSmsStatus.Text = I18n.Text(state.KugouLoginNotice ?? "");
             if (_kgPasswordStatus != null) _kgPasswordStatus.Text = I18n.Text(state.KugouLoginNotice ?? "");
             if (_kgTokenStatus != null) _kgTokenStatus.Text = I18n.Text(state.KugouLoginNotice ?? "");
+            string acctSig = "";
+            foreach (KugouAccountChoice choice in state.KugouAccounts)
+            {
+                acctSig += choice.UserId + ":" + choice.Nickname + ":" + choice.Grade + "|";
+            }
+            if (acctSig != _kgAccountsSignature)
+            {
+                _kgAccountsSignature = acctSig;
+                _kgAccountHost.Children.Clear();
+                foreach (KugouAccountChoice choice in state.KugouAccounts)
+                {
+                    string uid = choice.UserId;
+                    Button pick = SmallButton(choice.Nickname + "  Lv " + choice.Grade + "  ·  UID " + uid, delegate { _engine.KugouChooseAccount(uid); });
+                    pick.Tag = "raw";
+                    _kgAccountHost.Children.Add(pick);
+                }
+            }
             if (state.KugouQrResult == "success" && !_closing)
             {
                 _closing = true;

@@ -2072,6 +2072,32 @@ namespace Hd2Qd.HD2Music.Verify
                 || !engine.Contains("KugouTokenLogin(")
                 || !loginText.Contains("KugouTab(\"kugou-token\"") || !loginText.Contains("_engine.KugouTokenLogin("))
             { Fail("Kugou token login wiring is missing"); return; }
+            MethodInfo parsePhone = engineType.GetMethod("ParseKugouPhone", BindingFlags.NonPublic | BindingFlags.Static);
+            if (parsePhone == null) { Fail("Engine.ParseKugouPhone is missing"); return; }
+            if ((string)parsePhone.Invoke(null, new object[] { "+86 13800000000" }) != "13800000000"
+                || (string)parsePhone.Invoke(null, new object[] { "13800000000" }) != "13800000000"
+                || (string)parsePhone.Invoke(null, new object[] { "+1 4155550123" }) != ""
+                || (string)parsePhone.Invoke(null, new object[] { "abc" }) != "")
+            { Fail("Engine.ParseKugouPhone must accept +86 prefix and reject other countries"); return; }
+            MethodInfo parseAccounts = engineType.GetMethod("ParseKugouAccounts", BindingFlags.NonPublic | BindingFlags.Static);
+            Type kgExT = asm.GetType("Hd2Qd.HD2Music.KugouApiException", true);
+            Type kgRespT = asm.GetType("Hd2Qd.HD2Music.KugouResponse", true);
+            if (parseAccounts == null) { Fail("Engine.ParseKugouAccounts is missing"); return; }
+            object kgResp = Activator.CreateInstance(kgRespT);
+            kgRespT.GetField("Body").SetValue(kgResp, new Dictionary<string, object> { { "data", new Dictionary<string, object> { { "info_list", new List<object> { new Dictionary<string, object> { { "userid", "1001" }, { "nickname", "熊" }, { "p_grade", "9" } } } } } } });
+            object kgEx = Activator.CreateInstance(kgExT, new object[] { "x", (int?)34175, "", kgResp });
+            var acct = (System.Collections.IList)parseAccounts.Invoke(null, new object[] { kgEx });
+            if (acct == null || acct.Count != 1
+                || (string)acct[0].GetType().GetField("UserId").GetValue(acct[0]) != "1001"
+                || (string)acct[0].GetType().GetField("Nickname").GetValue(acct[0]) != "熊"
+                || (string)acct[0].GetType().GetField("Grade").GetValue(acct[0]) != "9")
+            { Fail("Engine.ParseKugouAccounts must read info_list choices"); return; }
+            if (((System.Collections.IList)parseAccounts.Invoke(null, new object[] { new InvalidOperationException("x") })).Count != 0)
+            { Fail("ParseKugouAccounts must return empty for non-Kugou exceptions"); return; }
+            if (!engine.Contains("KugouChooseAccount(") || !engine.Contains("暂时无法查询酷狗扫码状态：")
+                || !loginText.Contains("_kgAccountHost") || !loginText.Contains("KugouChooseAccount(")
+                || !viewSource.Contains("\"登录酷狗\""))
+            { Fail("kugou login UX wiring (accounts, tooltip, QR poll notice) is missing"); return; }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 
