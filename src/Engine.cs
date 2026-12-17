@@ -21,6 +21,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		public string Title = "";
 		public string Artist = "";
 		public string Path = "";
+		public string Source = "";
 	}
 
 	private sealed class LocalTrack
@@ -524,6 +525,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private int _searchSerial;
 
 	private string _searchKeyword = "";
+
+	// "netease" or "kugou": which online source the SEARCH page queries.
+	private string _searchSource = "netease";
+
+	private KugouClient _kugou;
 
 	private string _searchState = "";
 
@@ -2956,7 +2962,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					loaded.Add(new RecentEntry
 					{
 						Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
-						Artist = Util.Str(item, "artist"), Path = Util.Str(item, "path")
+						Artist = Util.Str(item, "artist"), Path = Util.Str(item, "path"),
+						Source = Util.Str(item, "source") ?? ""
 					});
 				}
 			}
@@ -2996,12 +3003,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						{ "id", t.Id }, { "title", t.Title }, { "artist", t.Artist },
 						{ "album", t.Album }, { "duration", t.Duration }, { "path", t.LocalPath },
-						{ "cover", t.CoverUrl }
+						{ "cover", t.CoverUrl }, { "source", t.Source }
 					}).ToArray() }
 				};
 				recent = _recent.Take(RecentLimit).Select(x => new Dictionary<string, object>
 				{
-					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path }
+					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path },
+					{ "source", x.Source }
 				}).ToArray();
 			}
 			_historyCheckpoint = checkpoint;
@@ -3035,7 +3043,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			_recent.Insert(0, new RecentEntry
 			{
-				Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath
+				Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath,
+				Source = track.Source ?? ""
 			});
 			while (_recent.Count > RecentLimit)
 			{
@@ -3052,11 +3061,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		WriteHistory();
 	}
 
-	/// <summary>A recent row is either a local track (24 hex characters) or a NetEase numeric
-	/// id. The old 24-hex-only guard silently ignored every online row in the recent list.</summary>
+	/// <summary>A recent row is either a local track (24 hex characters), a Kugou hash (32 hex
+	/// characters) or a NetEase numeric id. The old 24-hex-only guard silently ignored every
+	/// online row in the recent list.</summary>
 	internal static bool PlayableHistoryId(string id)
 	{
-		return RoomHex.Hex(id, 24, 24, null) || RoomHex.Hex(id, 1, 18, "[1-9][0-9]{0,17}");
+		return RoomHex.Hex(id, 24, 24, null) || RoomHex.Hex(id, 32, 32, null) || RoomHex.Hex(id, 1, 18, "[1-9][0-9]{0,17}");
 	}
 
 	static Track TrackFromCheckpoint(Dictionary<string, object> item)
@@ -3067,7 +3077,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
 			Artist = Util.Str(item, "artist"), Album = Util.Str(item, "album"),
 			Duration = Util.Double(item, "duration"), LocalPath = path,
-			CoverUrl = Util.Str(item, "cover") ?? ""
+			CoverUrl = Util.Str(item, "cover") ?? "",
+			Source = Util.Str(item, "source") ?? ""
 		};
 	}
 
@@ -3136,7 +3147,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				try
 				{
 					string[] ids = tracks.Where(t => string.IsNullOrEmpty(t.CoverUrl)
-						&& string.IsNullOrEmpty(t.LocalPath) && PlayableHistoryId(t.Id))
+						&& string.IsNullOrEmpty(t.LocalPath) && !IsKugouTrack(t) && PlayableHistoryId(t.Id))
 						.Select(t => t.Id).Distinct().ToArray();
 					if (ids.Length > 0)
 					{
@@ -3260,6 +3271,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					Id = row.Id, Title = row.Title, Artist = row.Artist, Album = row.Album,
 					Duration = row.Duration, LocalPath = row.Path, CoverStamp = row.CoverStamp ?? ""
 				};
+		}
+		else if (string.Equals(item.Source, "kugou", StringComparison.Ordinal))
+		{
+			track = new Track { Id = item.Id, Title = item.Title, Artist = item.Artist, Source = "kugou" };
 		}
 		else
 		{
@@ -5325,6 +5340,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			_quality = "standard";
 		}
+		_searchSource = ReadSetting("ncm_search_source_pick.txt", "netease") == "kugou" ? "kugou" : "netease";
 		if (!_lockedOut)
 		{
 			WriteSetting("ncm_quality.txt", _quality);
@@ -5544,6 +5560,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				QueueMatchCount = _queueMatchCount,
 				SearchSerial = _searchSerial,
 				SearchKeyword = _searchKeyword,
+				SearchSource = _searchSource,
 				SearchState = _searchState,
 				SearchMore = _searchMore,
 				SearchOffset = _searchOffset,
@@ -6524,6 +6541,123 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
+	KugouClient Kugou
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _kugou ?? (_kugou = new KugouClient(null, true, Path.Combine(Root, "kg_device.json")));
+			}
+		}
+	}
+
+	internal static bool IsKugouTrack(Track track)
+	{
+		return track != null && string.Equals(track.Source, "kugou", StringComparison.Ordinal);
+	}
+
+	/// <summary>Kugou stream URL for the anonymous free-listen path: album_audio_id=0 and
+	/// free_part=1 (a real album_audio_id triggers the 35104 paywall). Only *.kugou.com CDN
+	/// hosts are accepted, mirroring the NetEase host guard in NeteaseClient.Stream.</summary>
+	string KugouStream(Track track)
+	{
+		try
+		{
+			Dictionary<string, object> body = Kugou.SongUrl(track.Id, 0, 0, "128", true);
+			List<object> urls = Util.List(body.ContainsKey("url") ? body["url"] : null);
+			string url = urls.Count > 0 ? Convert.ToString(urls[0], CultureInfo.InvariantCulture) ?? "" : "";
+			if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
+			{
+				return null;
+			}
+			if (uri.Scheme != "http" && uri.Scheme != "https")
+			{
+				return null;
+			}
+			if (!string.IsNullOrEmpty(uri.UserInfo))
+			{
+				return null;
+			}
+			string host = uri.Host;
+			if (host != "kugou.com" && !host.EndsWith(".kugou.com", StringComparison.OrdinalIgnoreCase))
+			{
+				return null;
+			}
+			return url;
+		}
+		catch
+		{
+			return null;
+		}
+	}
+
+	const int KugouSearchPageSize = 25;
+
+	BrowsePage<Track> KugouSearchPage(string keyword, int offset)
+	{
+		int pageNumber = Math.Max(0, offset) / KugouSearchPageSize + 1;
+		Dictionary<string, object> body = Kugou.SearchSongs(keyword, pageNumber, KugouSearchPageSize);
+		Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		List<object> rows = Util.List(data != null && data.ContainsKey("lists") ? data["lists"] : null);
+		var page = new BrowsePage<Track>();
+		foreach (object item in rows)
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			if (row == null)
+			{
+				continue;
+			}
+			string hash = Util.Str(row, "FileHash", "").ToLowerInvariant();
+			string title = Util.Clean(Util.Str(row, "SongName", Util.Str(row, "OriSongName", "")));
+			if (hash.Length == 0 || title.Length == 0)
+			{
+				continue;
+			}
+			string cover = Util.Str(row, "Image", "");
+			if (!string.IsNullOrEmpty(cover))
+			{
+				cover = cover.Replace("{size}", "480");
+			}
+			page.Rows.Add(new Track
+			{
+				Id = hash,
+				Title = title,
+				Artist = Util.Clean(Util.Str(row, "SingerName", "")),
+				Album = Util.Clean(Util.Str(row, "AlbumName", "")),
+				Duration = Util.Double(row, "Duration", 0.0),
+				CoverUrl = cover,
+				Source = "kugou"
+			});
+		}
+		page.Offset = Math.Max(0, offset) + rows.Count;
+		long total = Util.Long(data, "total", 0L);
+		page.More = page.Rows.Count > 0 && (total > 0 ? page.Offset < total : rows.Count >= KugouSearchPageSize);
+		return page;
+	}
+
+	public void SetSearchSource(string source)
+	{
+		string next = string.Equals(source, "kugou", StringComparison.OrdinalIgnoreCase) ? "kugou" : "netease";
+		bool changed;
+		string keyword;
+		lock (_lock)
+		{
+			changed = !string.Equals(_searchSource, next, StringComparison.Ordinal);
+			_searchSource = next;
+			keyword = _searchKeyword;
+		}
+		if (!changed)
+		{
+			return;
+		}
+		WriteSetting("ncm_search_source_pick.txt", next);
+		if (!string.IsNullOrEmpty(keyword))
+		{
+			Search(keyword);
+		}
+	}
+
 	public void Search(string keyword)
 	{
 		keyword = Util.Clean(keyword).Trim();
@@ -6532,10 +6666,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			keyword = keyword.Substring(0, 60);
 		}
 		int serial;
+		string source;
 		lock (_lock)
 		{
 			_searchSerial++;
 			serial = _searchSerial;
+			source = _searchSource;
 			_searchKeyword = keyword;
 			_searchResults.Clear();
 			_searchState = ((keyword.Length == 0) ? "empty" : "loading");
@@ -6551,10 +6687,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				BrowsePage<Track> page = Api.SearchTracksPage(keyword, cookies, 0);
+				BrowsePage<Track> page = source == "kugou" ? KugouSearchPage(keyword, 0) : Api.SearchTracksPage(keyword, cookies, 0);
 				lock (_lock)
 				{
-					if (_searchSerial == serial && _searchKeyword == keyword)
+					if (_searchSerial == serial && _searchKeyword == keyword && _searchSource == source)
 					{
 						_searchResults.Clear();
 						_searchResults.AddRange(page.Rows);
@@ -6573,7 +6709,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (_searchSerial == serial && _searchKeyword == keyword)
+					if (_searchSerial == serial && _searchKeyword == keyword && _searchSource == source)
 					{
 						_searchState = "error";
 						_searchMore = "error";
@@ -6589,11 +6725,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string keyword;
 		int offset;
 		int currentSerial;
+		string source;
 		lock (_lock)
 		{
 			currentSerial = _searchSerial;
 			keyword = _searchKeyword;
 			offset = _searchOffset;
+			source = _searchSource;
 			if (string.IsNullOrEmpty(keyword) || !string.IsNullOrEmpty(serial)
 				&& !string.Equals(serial, currentSerial.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
 			{
@@ -6610,10 +6748,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			try
 			{
-				BrowsePage<Track> page = Api.SearchTracksPage(keyword, cookies, offset);
+				BrowsePage<Track> page = source == "kugou" ? KugouSearchPage(keyword, offset) : Api.SearchTracksPage(keyword, cookies, offset);
 				lock (_lock)
 				{
-					if (_searchKeyword == keyword && _searchSerial == currentSerial)
+					if (_searchKeyword == keyword && _searchSerial == currentSerial && _searchSource == source)
 					{
 						_searchResults.AddRange(page.Rows);
 						_searchOffset = page.Offset;
@@ -6629,7 +6767,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				lock (_lock)
 				{
-					if (_searchKeyword == keyword && _searchSerial == currentSerial)
+					if (_searchKeyword == keyword && _searchSerial == currentSerial && _searchSource == source)
 					{
 						_searchMore = "error";
 						_notice = "加载更多失败：" + ex.Message;
@@ -7528,16 +7666,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			if (mixMarker != null)
 			{
-				string song;
+				Track lyricTrack = null;
 				lock (_lock)
 				{
-					song = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index].Id : null);
+					lyricTrack = ((_index >= 0 && _index < _queueTracks.Count) ? _queueTracks[_index] : null);
 				}
-				if (!string.IsNullOrEmpty(song))
+				if (lyricTrack != null && !string.IsNullOrEmpty(lyricTrack.Id))
 				{
 					Post(delegate
 					{
-						LoadLyrics(song);
+						LoadLyrics(lyricTrack);
 					});
 				}
 			}
@@ -7621,14 +7759,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		double duration2;
 		string currentListId;
 		int seekSerial;
+		Track nextTrack;
 		lock (_lock)
 		{
 			if (_index < 0 || num >= _queueTracks.Count)
 			{
 				return;
 			}
-			songId = _queueTracks[num].Id;
-			duration2 = _queueTracks[num].Duration;
+			nextTrack = _queueTracks[num];
+			songId = nextTrack.Id;
+			duration2 = nextTrack.Duration;
 			currentListId = _currentListId;
 			seekSerial = _seekSerial;
 		}
@@ -7651,7 +7791,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_mixGame = token;
 				string quality = _quality;
 				Dictionary<string, string> cookies = Api.Session.Cookies;
-				_mixTask = Task.Run(() => Api.PreferredStream(songId, quality, cookies));
+				_mixTask = Task.Run(() => IsKugouTrack(nextTrack) ? KugouStream(nextTrack) : Api.PreferredStream(songId, quality, cookies));
 			}
 		}
 	}
@@ -7678,6 +7818,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
+				if (index >= 0 && index < _queueTracks.Count && IsKugouTrack(_queueTracks[index]))
+				{
+					_notice = "酷狗曲目需要插件接管播放，请先退出网易云在线助手";
+					return;
+				}
 				_notice = LockedOutNotice();
 			}
 			DelegateTrack(index);
@@ -7716,6 +7861,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			lock (_lock)
 			{
+				if (index >= 0 && index < _queueTracks.Count && IsKugouTrack(_queueTracks[index]))
+				{
+					_notice = "酷狗曲目需要插件接管播放，请先退出网易云在线助手";
+					return;
+				}
 				_notice = LockedOutNotice();
 			}
 			DelegateTrack(index);
@@ -7938,7 +8088,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		try
 		{
 			text = string.IsNullOrEmpty(track.LocalPath)
-				? Api.PreferredStream(track.Id, _playbackQuality ?? _quality)
+				? (IsKugouTrack(track) ? KugouStream(track) : Api.PreferredStream(track.Id, _playbackQuality ?? _quality))
 				: track.LocalPath;
 		}
 		catch (Exception ex)
@@ -8036,7 +8186,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			return;
 		}
-		LoadLyrics(track.Id, track.LocalPath, epoch);
+		LoadLyrics(track, epoch);
 		if (!PlayEpochCurrent(epoch))
 		{
 			return;
@@ -8428,12 +8578,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		});
 	}
 
-	private void LoadLyrics(string song, string localPath = "", int playEpoch = int.MinValue)
+	private void LoadLyrics(Track track, int playEpoch = int.MinValue)
 	{
-		if (!_lyricsEnabled)
+		if (!_lyricsEnabled || track == null)
 		{
 			return;
 		}
+		string song = track.Id;
+		string localPath = track.LocalPath ?? "";
 		try
 		{
 			// A newer load or a Stop bumps the serial; every network step down the stack checks
@@ -8452,6 +8604,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				string lrc = Path.ChangeExtension(localPath, ".lrc");
 				collection = File.Exists(lrc) ? Lyrics.Build("", File.ReadAllText(lrc, Encoding.UTF8), "") : new List<LyricLine>();
+			}
+			else if (IsKugouTrack(track))
+			{
+				collection = Kugou.LyricsFor(song, (int)Math.Round(track.Duration), (track.Title + " " + track.Artist).Trim());
+				if (collection.Count == 0 && UiState.OnlineLyricMatch && stillCurrent())
+				{
+					collection = OnlineLyricFallback.ResolveGated(track.Title, track.Artist, track.Album,
+						(int)Math.Round(track.Duration), OnlineLyricFallback.HttpGet, stillCurrent);
+				}
 			}
 			else
 			{
@@ -9593,10 +9754,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		WriteSetting("ncm_lyrics_enabled.txt", enabled ? "1" : "0");
 		if (enabled && _index >= 0 && _index < _queueTracks.Count && (_state == "playing" || _state == "paused"))
 		{
-			string song = _queueTracks[_index].Id;
+			Track lyricTrack = _queueTracks[_index];
 			Post(delegate
 			{
-				LoadLyrics(song);
+				LoadLyrics(lyricTrack);
 			});
 		}
 	}
@@ -9738,6 +9899,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		if (_lockedOut)
 		{
+			bool kugou;
+			lock (_lock)
+			{
+				kugou = index >= 0 && index < _searchResults.Count && IsKugouTrack(_searchResults[index]);
+			}
+			if (kugou)
+			{
+				Notice(I18n.Text("酷狗曲目需要插件接管播放，请先退出网易云在线助手"));
+				return;
+			}
 			DelegateSearchPlay(index);
 			return;
 		}

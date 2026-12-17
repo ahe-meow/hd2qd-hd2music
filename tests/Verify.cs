@@ -195,6 +195,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("kugou media check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckKugouWiring(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou wiring check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckHttpJsonExtractCode(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
@@ -989,6 +995,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("kugou device", () => CheckKugouDevice(asm));
             gate("kugou client", () => CheckKugouClient(asm));
             gate("kugou media", () => CheckKugouMedia(asm));
+            gate("kugou wiring", () => CheckKugouWiring(asm));
             gate("datahub", () => CheckDataHub(asm));
             gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
             gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
@@ -1606,7 +1613,7 @@ namespace Hd2Qd.HD2Music.Verify
                 rec.Clear();
                 ct.GetMethod("SongUrlAuth", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 42L, "AUTH1", 123L, "320" });
                 string suaUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
-                if (!suaUrl.Contains("/tracker/v5/url?") || !suaUrl.Contains("need_ogg=1") || !suaUrl.Contains("module_id=51") || !suaUrl.Contains("clientver=11561") || !suaUrl.Contains("ssa_flag=is_fromtrack") || !suaUrl.Contains("quality=320") || !suaUrl.Contains("auth=AUTH1") || !suaUrl.Contains("open_time=123") || !suaUrl.Contains("key=") || suaUrl.Contains("signature=")) { Fail("kugou song_url_auth request wrong: " + suaUrl); return; }
+                if (!suaUrl.Contains("/tracker/v5/url?") || !suaUrl.Contains("need_ogg=1") || !suaUrl.Contains("module_id=51") || !suaUrl.Contains("clientver=11561") || !suaUrl.Contains("ssa_flag=is_fromtrack") || !suaUrl.Contains("quality=320") || !suaUrl.Contains("auth=AUTH1") || !suaUrl.Contains("open_time=123") || !suaUrl.Contains("key=") || !suaUrl.Contains("signature=")) { Fail("kugou song_url_auth request wrong: " + suaUrl); return; }
                 rec.Clear();
                 ct.GetMethod("SongUrlNew", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 42L, false, "", 0, "TOK1" });
                 string sunUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
@@ -1746,11 +1753,11 @@ namespace Hd2Qd.HD2Music.Verify
                 ct.GetMethod("SongUrl", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "HASH1", 0L, 0L, "128", true });
                 string uUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
                 var uHeaders = (Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]);
-                if (!uUrl.Contains("/v5/url?") || !uUrl.Contains("IsFreePart=1") || !uUrl.Contains("quality=128") || !uUrl.Contains("key=") || uUrl.Contains("signature=") || uHeaders["x-router"] != "trackercdn.kugou.com") { Fail("kugou song_url request wrong: " + uUrl); return; }
+                if (!uUrl.Contains("/v5/url?") || !uUrl.Contains("IsFreePart=1") || !uUrl.Contains("quality=128") || !uUrl.Contains("key=") || !uUrl.Contains("signature=") || uHeaders["x-router"] != "trackercdn.kugou.com") { Fail("kugou song_url request wrong: " + uUrl); return; }
                 rec.Clear();
                 ct.GetMethod("SearchLyric", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 240, "歌名", 0L });
                 string slUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
-                if (!slUrl.StartsWith("https://lyrics.kugou.com/v1/search?") || !slUrl.Contains("lrctxt=1") || !slUrl.Contains("man=no") || slUrl.Contains("dfid=") || slUrl.Contains("signature=")) { Fail("kugou search_lyric request wrong: " + slUrl); return; }
+                if (!slUrl.StartsWith("https://lyrics.kugou.com/v1/search?") || !slUrl.Contains("lrctxt=1") || !slUrl.Contains("man=no") || slUrl.Contains("dfid=") || !slUrl.Contains("signature=")) { Fail("kugou search_lyric request wrong: " + slUrl); return; }
                 rec.Clear();
                 ct.GetMethod("LyricDownload", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "cid", "cak", "krc", null });
                 string ldUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
@@ -1762,6 +1769,38 @@ namespace Hd2Qd.HD2Music.Verify
                 Pass("kugou KRC decode/parse and search/url/lyric request shapes pass");
             }
             finally { try { File.Delete(tmp); } catch { } }
+        }
+
+        static void CheckKugouWiring(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo historyId = engineType.GetMethod("PlayableHistoryId", BindingFlags.NonPublic | BindingFlags.Static);
+            if (historyId == null) { Fail("kugou wiring: PlayableHistoryId missing"); return; }
+            if (!(bool)historyId.Invoke(null, new object[] { "0123456789abcdef0123456789abcdef" })
+                || (bool)historyId.Invoke(null, new object[] { "zzzz" })
+                || !(bool)historyId.Invoke(null, new object[] { "123456789" })
+                || !(bool)historyId.Invoke(null, new object[] { "0123456789abcdef01234567" }))
+            { Fail("kugou wiring: PlayableHistoryId must accept 32-hex hashes plus the existing 24-hex and numeric ids"); return; }
+            MethodInfo checkpoint = engineType.GetMethod("TrackFromCheckpoint", BindingFlags.NonPublic | BindingFlags.Static);
+            var row = new Dictionary<string, object> { { "id", "0123456789abcdef0123456789abcdef" }, { "title", "t" }, { "artist", "a" }, { "album", "al" }, { "duration", 200.0 }, { "path", "" }, { "cover", "" }, { "source", "kugou" } };
+            object track = checkpoint?.Invoke(null, new object[] { row });
+            if (track == null || (string)track.GetType().GetField("Source").GetValue(track) != "kugou") { Fail("kugou wiring: TrackFromCheckpoint must keep source"); return; }
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string view = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            string cover = File.ReadAllText(SourceOf("src", "CoverService.cs"));
+            if (!engine.Contains("KugouSearchPage(keyword, 0)") || !engine.Contains("KugouSearchPage(keyword, offset)")
+                || !engine.Contains("IsKugouTrack(track) ? KugouStream(track)")
+                || !engine.Contains("Kugou.LyricsFor(song")
+                || !engine.Contains("SetSearchSource")
+                || !engine.Contains("ncm_search_source_pick.txt")
+                || !engine.Contains("酷狗曲目需要插件接管播放，请先退出网易云在线助手")
+                || !view.Contains("_engine.SetSearchSource(\"kugou\")")
+                || !cover.Contains("IsKugouHost"))
+            { Fail("kugou wiring: Engine/PlayerView/CoverService dispatch seams missing"); return; }
+            Type uiState = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            if (uiState.GetField("SearchSource") == null || asm.GetType("Hd2Qd.HD2Music.Track", true).GetField("Source") == null)
+            { Fail("kugou wiring: UiState.SearchSource or Track.Source missing"); return; }
+            Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 
         /// <summary>An HTTP error body carries the real NetEase code even when the transport
@@ -29490,7 +29529,7 @@ namespace Hd2Qd.HD2Music.Verify
             int announceAt = startBody.IndexOf("AnnounceUnplayable(index, epoch);", StringComparison.Ordinal);
             int announceCheck = announceAt < 0 ? -1 : startBody.LastIndexOf("if (!PlayEpochCurrent(epoch))", announceAt, StringComparison.Ordinal);
             int announceEmpty = announceCheck < 0 ? -1 : startBody.LastIndexOf("if (string.IsNullOrEmpty(text))", announceCheck, StringComparison.Ordinal);
-            if (!startBody.Contains("LoadLyrics(track.Id, track.LocalPath, epoch);")
+            if (!startBody.Contains("LoadLyrics(track, epoch);")
                 || startGate < 0 || playerStart < startGate || startStale < playerStart
                 || startIf < startStale || streamWrite < startIf
                 || announceEmpty < 0 || announceCheck < announceEmpty || announceAt < announceCheck
@@ -30393,7 +30432,7 @@ namespace Hd2Qd.HD2Music.Verify
         static void CheckLyricPreview(Assembly asm)
         {
             string engineSource = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string load = MethodBody(engineSource, "private void LoadLyrics(string song, string localPath = \"\", int playEpoch = int.MinValue)");
+            string load = MethodBody(engineSource, "private void LoadLyrics(Track track, int playEpoch = int.MinValue)");
             string publishBody = MethodBody(engineSource, "private void Publish()");
             if (load == null || publishBody == null
                 || !load.Contains("_lyricsRevisionTick++")
@@ -30502,8 +30541,9 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             ParameterInfo[] loadArgs = loadLyrics.GetParameters();
-            if (loadArgs.Length != 3 || loadArgs[2].ParameterType != typeof(int)
-                || !loadArgs[2].IsOptional || (int)loadArgs[2].DefaultValue != int.MinValue)
+            if (loadArgs.Length != 2 || loadArgs[0].ParameterType != asm.GetType("Hd2Qd.HD2Music.Track")
+                || loadArgs[1].ParameterType != typeof(int)
+                || !loadArgs[1].IsOptional || (int)loadArgs[1].DefaultValue != int.MinValue)
             {
                 Fail("lyric preview: LoadLyrics must keep the optional int playEpoch = int.MinValue parameter");
                 return;
@@ -30530,8 +30570,9 @@ namespace Hd2Qd.HD2Music.Verify
                 engineType.GetField("_index", f).SetValue(engine, 0);
                 string lrc = Path.Combine(root, "song.lrc");
                 File.WriteAllText(lrc, "[00:00.00]第一句\n[00:12.345]second line\n", Encoding.UTF8);
+                Func<string, object> localTrack = path => { object t = Activator.CreateInstance(trackType); trackType.GetField("Id").SetValue(t, "song-1"); trackType.GetField("LocalPath").SetValue(t, path); return t; };
 
-                loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                loadLyrics.Invoke(engine, new object[] { localTrack(lrc), int.MinValue });
                 string previewFile = Path.Combine(root, "ncm_lyric_preview.txt");
                 if (!File.Exists(previewFile))
                 {
@@ -30553,7 +30594,7 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 int liveEpoch = (int)playEpochField.GetValue(engine);
-                loadLyrics.Invoke(engine, new object[] { "song-1", lrc, liveEpoch - 1 });
+                loadLyrics.Invoke(engine, new object[] { localTrack(lrc), liveEpoch - 1 });
                 if ((int)tickField.GetValue(engine) != 1
                     || !string.Equals(revisionField.GetValue(engine) as string, revision, StringComparison.Ordinal)
                     || !string.Equals(File.ReadAllText(previewFile), preview, StringComparison.Ordinal))
@@ -30599,7 +30640,7 @@ namespace Hd2Qd.HD2Music.Verify
                         Fail("lyric preview: PreviewIncludesTranslation must be true for mod version 1.5.4");
                         return;
                     }
-                    loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                    loadLyrics.Invoke(engine, new object[] { localTrack(lrc), int.MinValue });
                     string rev4 = revisionField.GetValue(engine) as string ?? "";
                     preview = File.ReadAllText(previewFile);
                     if (rev4 != "song-1|2|2" || !preview.Contains("0.000\t第一句\t\n")
@@ -30621,7 +30662,7 @@ namespace Hd2Qd.HD2Music.Verify
                         Fail("lyric preview: PreviewIncludesTranslation must be false for mod version 1.5.3");
                         return;
                     }
-                    loadLyrics.Invoke(engine, new object[] { "song-1", lrc, int.MinValue });
+                    loadLyrics.Invoke(engine, new object[] { localTrack(lrc), int.MinValue });
                     string rev3 = revisionField.GetValue(engine) as string ?? "";
                     preview = File.ReadAllText(previewFile);
                     if (rev3 != "song-1|2|3" || !preview.Contains("0.000\t第一句\n")
@@ -31255,7 +31296,7 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
-            string load = MethodBody(engine, "private void LoadLyrics(string song, string localPath = \"\", int playEpoch = int.MinValue)");
+            string load = MethodBody(engine, "private void LoadLyrics(Track track, int playEpoch = int.MinValue)");
             if (load == null)
             {
                 Fail("audit guards: LoadLyrics signature changed");

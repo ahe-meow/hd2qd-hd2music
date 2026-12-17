@@ -72,6 +72,9 @@ public sealed class UiState
 
 	public string SearchKeyword = "";
 
+	/// <summary>"netease" or "kugou": which online source the SEARCH page queries.</summary>
+	public string SearchSource = "netease";
+
 	public string SearchState = "";
 
 	public string SearchMore = "";

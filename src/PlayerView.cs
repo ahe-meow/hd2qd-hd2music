@@ -221,6 +221,7 @@ namespace Hd2Qd.HD2Music
         ListBox _results;
         TextBlock _searchEmpty;
         TextBlock _searchHint;
+        Button[] _searchSourceButtons;
         string _searchSignature = "";
         bool _searchPageRequested;
 
@@ -2755,6 +2756,7 @@ namespace Hd2Qd.HD2Music
             Grid bar = new Grid();
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             _search = new TextBox
             {
                 Style = Theme.S("Input"),
@@ -2772,9 +2774,23 @@ namespace Hd2Qd.HD2Music
                 }
             };
             bar.Children.Add(_search);
+            // 搜索源切换：两个同高按钮，高亮取自 Snapshot.SearchSource，与本地音乐的模式按钮同一套样式。
+            StackPanel sourcePanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0.0, 0.0, 10.0, 0.0) };
+            _searchSourceButtons = new[]
+            {
+                UiComponents.ActionButton("网易云", delegate { _engine.SetSearchSource("netease"); }, "Ghost", 40.0),
+                UiComponents.ActionButton("酷狗", delegate { _engine.SetSearchSource("kugou"); }, "Ghost", 40.0)
+            };
+            foreach (Button sourceButton in _searchSourceButtons)
+            {
+                sourceButton.ToolTip = "切换搜索源（网易云 / 酷狗）";
+                sourcePanel.Children.Add(sourceButton);
+            }
+            Grid.SetColumn(sourcePanel, 1);
+            bar.Children.Add(sourcePanel);
             // 搜索与「粘贴并搜索」共用一个悬停分裂按钮，回车仍走同一处搜索入口。
             FrameworkElement go = UiComponents.SplitActionButton("SEARCH", delegate { _engine.Search(_search.Text); }, "粘贴并搜索", delegate { _engine.SearchClipboard(); }, 40.0);
-            Grid.SetColumn(go, 1);
+            Grid.SetColumn(go, 2);
             bar.Children.Add(go);
             page.Children.Add(bar);
 
@@ -4741,13 +4757,22 @@ namespace Hd2Qd.HD2Music
                 : I18n.Text("关键词：") + state.SearchKeyword + "   ·   " + state.SearchResults.Count
                     + I18n.Text(" 首   ·   单击结果开始播放，⇢ 插到当前歌曲之后");
             string signature = state.SearchSerial + ":" + state.SearchOffset
-                + ":" + state.SearchResults.Count + ":" + state.SearchState;
+                + ":" + state.SearchResults.Count + ":" + state.SearchState + ":" + state.SearchSource;
             if (signature == _searchSignature)
             {
                 return;
             }
             _searchSignature = signature;
             _searchPageRequested = false;
+            if (_searchSourceButtons != null)
+            {
+                string[] sources = { "netease", "kugou" };
+                for (int i = 0; i < _searchSourceButtons.Length; i++)
+                {
+                    _searchSourceButtons[i].Style = Theme.S(string.Equals(sources[i], state.SearchSource,
+                        StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
+                }
+            }
             _results.Items.Clear();
             for (int i = 0; i < state.SearchResults.Count; i++)
             {
