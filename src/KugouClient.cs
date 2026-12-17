@@ -851,4 +851,143 @@ public sealed class KugouClient
 		}
 		return body;
 	}
+
+	// --- SMS / password sign-in (module/login_cellphone.js, module/login.js) ---
+
+	const string LiteT2Key = "fd14b35e3f81af3817a20ae7adae7020";
+	const string LiteT2Iv = "17a20ae7adae7020";
+	const string LiteT1Key = "5e4ef500e9597fe004bd09a46d8add98";
+	const string LiteT1Iv = "04bd09a46d8add98";
+
+	/// <summary>Store the decrypted secu_params token/userid/t1 into the active slot.</summary>
+	bool AdoptLoginData(Dictionary<string, object> data, string aesKey, KugouCredentialSlot slot)
+	{
+		if (data == null)
+		{
+			return false;
+		}
+		string secu = Util.Str(data, "secu_params", "");
+		if (!string.IsNullOrEmpty(secu))
+		{
+			string plain = "";
+			try { plain = KugouCrypto.CryptoAesDecryptHex(secu, aesKey); } catch { plain = ""; }
+			if (plain.TrimStart().StartsWith("{", StringComparison.Ordinal))
+			{
+				try
+				{
+					Dictionary<string, object> inner = Util.Obj(Util.Parse(plain));
+					if (inner != null)
+					{
+						foreach (KeyValuePair<string, object> item in inner)
+						{
+							data[item.Key] = item.Value;
+						}
+					}
+				}
+				catch
+				{
+				}
+			}
+			else if (!string.IsNullOrEmpty(plain))
+			{
+				data["token"] = plain;
+			}
+		}
+		string token = Util.Str(data, "token", "");
+		string userId = Util.Str(data, "userid", "");
+		if (string.IsNullOrEmpty(token) || string.IsNullOrEmpty(userId))
+		{
+			return false;
+		}
+		slot.Token = token;
+		slot.UserId = userId;
+		string t1 = Util.Str(data, "t1", "");
+		if (!string.IsNullOrEmpty(t1))
+		{
+			slot.T1 = t1;
+		}
+		Device.Save(DevicePath);
+		return true;
+	}
+
+	public Dictionary<string, object> LoginByPassword(string username, string password, string aesKey = null)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		long dateNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+		KeyValuePair<string, string> encrypt = KugouCrypto.CryptoAesEncryptWithKey(
+			new Dictionary<string, object> { { "pwd", password ?? "" }, { "code", "" }, { "clienttime_ms", dateNow } }, aesKey);
+		var data = new Dictionary<string, object>
+		{
+			{ "plat", 1 },
+			{ "support_multi", 1 },
+			{ "clienttime_ms", dateNow },
+			{ "t1", "562a6f12a6e803453647d16a08f5f0c2ff7eee692cba2ab74cc4c8ab47fc467561a7c6b586ce7dc46a63613b246737c03a1dc8f8d162d8ce1d2c71893d19f1d4b797685a4c6d3d81341cbde65e488c4829a9b4d42ef2df470eb102979fa5adcdd9b4eecfea8b909ff7599abeb49867640f10c3c70fc444effca9d15db44a9a6c907731e2bb0f22cd9b3536380169995693e5f0e2424e3378097d3813186e3fe96bbe7023808a0981b4e2b6135a76faac" },
+			{ "t2", "31c4daf4cf480169ccea1cb7d4a209295865a9d2b788510301694db229b87807469ea0d41b4d4b9173c2151da7294aeebfc9738df154bbdf11a4e117bb5dff6a3af8ce5ce333e681c1f29a44038f27567d58992eb81283e080778ac77db1400fdf49b7cf7e26be2e5af4da7830cc3be4" },
+			{ "t3", "MCwwLDAsMCwwLDAsMCwwLDA=" },
+			{ "dev", Device.Dev },
+			{ "username", username ?? "" },
+			{ "params", encrypt.Key },
+			{ "pk", KugouCrypto.CryptoRsaEncrypt(new Dictionary<string, object> { { "clienttime_ms", dateNow }, { "key", encrypt.Value } }, Lite).ToUpperInvariant() }
+		};
+		KugouRequest request = BuildRequest(GatewayHttps, "/v9/login_by_pwd", "POST", null, data, "android", "login.user.kugou.com", null, false, false, false, out _);
+		Dictionary<string, object> body = Send(request, "/v9/login_by_pwd").Body;
+		Dictionary<string, object> result = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		if (Util.Long(body, "status", 0L) == 1L && result != null)
+		{
+			AdoptLoginData(result, encrypt.Value, slot);
+		}
+		return body;
+	}
+
+	public Dictionary<string, object> LoginByVerifyCode(string mobile, string code, string userId = null, string aesKey = null)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		long dateNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+		KeyValuePair<string, string> encrypt = KugouCrypto.CryptoAesEncryptWithKey(
+			new Dictionary<string, object> { { "mobile", mobile ?? "" }, { "code", code ?? "" } }, aesKey);
+		string masked = mobile ?? "";
+		if (masked.Length >= 11)
+		{
+			masked = masked.Substring(0, 2) + "*****" + masked.Substring(10, 1);
+		}
+		string dfid = string.IsNullOrEmpty(slot.Dfid) ? KugouCrypto.RandomString(24) : slot.Dfid;
+		var data = new Dictionary<string, object>
+		{
+			{ "plat", 1 },
+			{ "support_multi", 1 },
+			{ "clienttime_ms", dateNow },
+			{ "mobile", masked },
+			{ "key", KugouCrypto.SignParamsKey(dateNow, AppId, ClientVer, Lite) },
+			{ "pk", KugouCrypto.CryptoRsaEncrypt(new Dictionary<string, object> { { "clienttime_ms", dateNow }, { "key", encrypt.Value } }, Lite).ToUpperInvariant() },
+			{ "params", encrypt.Key }
+		};
+		if (!string.IsNullOrEmpty(userId))
+		{
+			data["userid"] = userId;
+		}
+		if (Lite)
+		{
+			data["t2"] = KugouCrypto.CryptoAesEncryptHexWithIv(
+				Device.Uuid + "|0f607264fc6318a92b9e13c65db7cd3c|" + Device.Mac + "|" + Device.Dev + "|" + dateNow, LiteT2Key, LiteT2Iv);
+			data["t1"] = KugouCrypto.CryptoAesEncryptHexWithIv("|" + dateNow, LiteT1Key, LiteT1Iv);
+			data["dfid"] = dfid;
+			data["dev"] = Device.Dev;
+			data["gitversion"] = "5f0b7c4";
+		}
+		else
+		{
+			data["t1"] = 0;
+			data["t2"] = 0;
+			data["t3"] = "MCwwLDAsMCwwLDAsMCwwLDA=";
+		}
+		KugouRequest request = BuildRequest("https://loginserviceretry.kugou.com", "/v7/login_by_verifycode", "POST", null, data, "android", null,
+			new Dictionary<string, string> { { "support-calm", "1" }, { "User-Agent", "Android16-1070-11440-130-0-LOGIN-wifi" } }, false, false, false, out _);
+		Dictionary<string, object> body = Send(request, "/v7/login_by_verifycode").Body;
+		Dictionary<string, object> result = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+		if (Util.Long(body, "status", 0L) == 1L && result != null)
+		{
+			AdoptLoginData(result, encrypt.Value, slot);
+		}
+		return body;
+	}
 }

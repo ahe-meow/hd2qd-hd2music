@@ -1809,6 +1809,40 @@ namespace Hd2Qd.HD2Music.Verify
                 ct.GetMethod("QrCheck", BindingFlags.Public | BindingFlags.Instance).Invoke(qc, new object[] { "qk2" });
                 object slotAfter = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
                 if ((string)slotAfter.GetType().GetField("Token").GetValue(slotAfter) != "TK9" || (string)slotAfter.GetType().GetField("UserId").GetValue(slotAfter) != "UID9" || !File.ReadAllText(tmp).Contains("TK9")) { Fail("kugou qr check status 4 did not store token/userid"); return; }
+                // password / sms login: request shape and secu_params decrypt into the slot
+                var loginReq = new List<object>();
+                int loginStep = 0;
+                Delegate loginSender = MakeKugouSender(asm, rq =>
+                {
+                    loginReq.Add(rq);
+                    loginStep++;
+                    Type rt7 = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object r7 = Activator.CreateInstance(rt7);
+                    rt7.GetField("HttpStatus").SetValue(r7, 200);
+                    rt7.GetField("Ok").SetValue(r7, true);
+                    string inner = "{\"token\":\"TK" + loginStep + "\",\"userid\":\"UID" + loginStep + "\",\"t1\":\"T1V\"}";
+                    string secu = (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("CryptoAesEncryptHex", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { inner, "loginTestKey1234" });
+                    string bodyText = "{\"status\":1,\"data\":{\"secu_params\":\"" + secu + "\"}}";
+                    rt7.GetField("RawText").SetValue(r7, bodyText);
+                    rt7.GetField("Body").SetValue(r7, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "secu_params", secu } } } });
+                    return r7;
+                });
+                object lc = ct.GetConstructors()[0].Invoke(new object[] { dev, false, tmp, loginSender });
+                ct.GetMethod("LoginByPassword", BindingFlags.Public | BindingFlags.Instance).Invoke(lc, new object[] { "user@example.com", "secret", "loginTestKey1234" });
+                string lpUrl = (string)loginReq[0].GetType().GetField("Url").GetValue(loginReq[0]);
+                string lpBody = (string)loginReq[0].GetType().GetField("Body").GetValue(loginReq[0]);
+                var lpHeaders = (Dictionary<string, string>)loginReq[0].GetType().GetField("Headers").GetValue(loginReq[0]);
+                if (!lpUrl.Contains("/v9/login_by_pwd?") || lpHeaders["x-router"] != "login.user.kugou.com" || !lpBody.Contains("\"username\":\"user@example.com\"") || !lpBody.Contains("\"pk\":") || !lpBody.Contains("\"params\":") || !lpBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"")) { Fail("kugou login_by_pwd request wrong: " + lpUrl + " " + lpBody); return; }
+                object slotLp = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if ((string)slotLp.GetType().GetField("Token").GetValue(slotLp) != "TK1" || (string)slotLp.GetType().GetField("UserId").GetValue(slotLp) != "UID1") { Fail("kugou login_by_pwd did not decrypt secu_params into slot"); return; }
+                loginReq.Clear();
+                ct.GetMethod("LoginByVerifyCode", BindingFlags.Public | BindingFlags.Instance).Invoke(lc, new object[] { "13800000000", "123456", null, "loginTestKey1234" });
+                string lcUrl = (string)loginReq[0].GetType().GetField("Url").GetValue(loginReq[0]);
+                string lcBody = (string)loginReq[0].GetType().GetField("Body").GetValue(loginReq[0]);
+                var lcHeaders = (Dictionary<string, string>)loginReq[0].GetType().GetField("Headers").GetValue(loginReq[0]);
+                if (!lcUrl.StartsWith("https://loginserviceretry.kugou.com/v7/login_by_verifycode") || !lcBody.Contains("\"mobile\":\"13*****0\"") || !lcBody.Contains("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\"") || !lcBody.Contains("\"key\":") || !lcBody.Contains("\"pk\":") || lcHeaders["support-calm"] != "1") { Fail("kugou login_by_verifycode request wrong: " + lcUrl + " " + lcBody); return; }
+                object slotLc = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
+                if ((string)slotLc.GetType().GetField("Token").GetValue(slotLc) != "TK2" || (string)slotLc.GetType().GetField("UserId").GetValue(slotLc) != "UID2" || !File.ReadAllText(tmp).Contains("TK2")) { Fail("kugou login_by_verifycode did not decrypt/store token"); return; }
                 Pass("kugou KRC decode/parse and search/url/lyric request shapes pass");
             }
             finally { try { File.Delete(tmp); } catch { } }

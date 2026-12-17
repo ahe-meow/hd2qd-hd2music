@@ -221,8 +221,7 @@ namespace Hd2Qd.HD2Music
         ListBox _results;
         TextBlock _searchEmpty;
         TextBlock _searchHint;
-        Button[] _searchSourceButtons;
-        Button[] _librarySourceButtons;
+        Button[] _sourceButtons;
         string _searchSignature = "";
         bool _searchPageRequested;
 
@@ -2372,18 +2371,6 @@ namespace Hd2Qd.HD2Music
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
             title.Children.Add(libraryHint);
-            StackPanel librarySources = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12.0, 0.0, 0.0, 0.0) };
-            _librarySourceButtons = new[]
-            {
-                UiComponents.ActionButton("网易云", delegate { _engine.SetSearchSource("netease"); }),
-                UiComponents.ActionButton("酷狗", delegate { _engine.SetSearchSource("kugou"); })
-            };
-            foreach (Button sourceButton in _librarySourceButtons)
-            {
-                sourceButton.ToolTip = "切换搜索源（网易云 / 酷狗）";
-                librarySources.Children.Add(sourceButton);
-            }
-            title.Children.Add(librarySources);
             header.Children.Add(title);
 
             StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal };
@@ -2769,7 +2756,6 @@ namespace Hd2Qd.HD2Music
             Grid bar = new Grid();
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             _search = new TextBox
             {
                 Style = Theme.S("Input"),
@@ -2787,23 +2773,9 @@ namespace Hd2Qd.HD2Music
                 }
             };
             bar.Children.Add(_search);
-            // 搜索源切换：两个同高按钮，高亮取自 Snapshot.SearchSource，与本地音乐的模式按钮同一套样式。
-            StackPanel sourcePanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0.0, 0.0, 10.0, 0.0) };
-            _searchSourceButtons = new[]
-            {
-                UiComponents.ActionButton("网易云", delegate { _engine.SetSearchSource("netease"); }, "Ghost", 40.0),
-                UiComponents.ActionButton("酷狗", delegate { _engine.SetSearchSource("kugou"); }, "Ghost", 40.0)
-            };
-            foreach (Button sourceButton in _searchSourceButtons)
-            {
-                sourceButton.ToolTip = "切换搜索源（网易云 / 酷狗）";
-                sourcePanel.Children.Add(sourceButton);
-            }
-            Grid.SetColumn(sourcePanel, 1);
-            bar.Children.Add(sourcePanel);
             // 搜索与「粘贴并搜索」共用一个悬停分裂按钮，回车仍走同一处搜索入口。
             FrameworkElement go = UiComponents.SplitActionButton("SEARCH", delegate { _engine.Search(_search.Text); }, "粘贴并搜索", delegate { _engine.SearchClipboard(); }, 40.0);
-            Grid.SetColumn(go, 2);
+            Grid.SetColumn(go, 1);
             bar.Children.Add(go);
             page.Children.Add(bar);
 
@@ -3381,6 +3353,17 @@ namespace Hd2Qd.HD2Music
             });
 
             UiState initial = _engine.Snapshot();
+            StackPanel sourceRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _sourceButtons = new[]
+            {
+                UiComponents.ActionButton("网易云", delegate { _engine.SetSearchSource("netease"); }),
+                UiComponents.ActionButton("酷狗", delegate { _engine.SetSearchSource("kugou"); })
+            };
+            foreach (Button sourceButton in _sourceButtons)
+            {
+                sourceRow.Children.Add(sourceButton);
+            }
+            body.Children.Add(SettingRow("在线音源", sourceRow));
             body.Children.Add(BuildSystemSection(initial));
             body.Children.Add(SheetSection("LYRICS"));
             _automixTick = new CheckBox { Content = "无缝顺播", Style = Theme.S("Tick"), Foreground = Theme.Ink, IsChecked = initial.Automix };
@@ -4197,6 +4180,15 @@ namespace Hd2Qd.HD2Music
             _ffmpeg.Text = string.IsNullOrEmpty(_engine.FfmpegPath)
                 ? I18n.Text("未设置") : _engine.FfmpegPath;
             _ffmpeg.Foreground = mf ? Theme.Muted : (ffmpegFile ? Theme.Muted : Theme.Yellow);
+            if (_sourceButtons != null)
+            {
+                string[] sources = { "netease", "kugou" };
+                for (int i = 0; i < _sourceButtons.Length; i++)
+                {
+                    _sourceButtons[i].Style = Theme.S(string.Equals(sources[i], state.SearchSource,
+                        StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
+                }
+            }
             _sheetAccount.Text = string.IsNullOrEmpty(state.Account) ? I18n.Text("未登录") : state.Account;
             _sheetLock.Text = _engine.IsLockedOut ? I18n.Text("网易云在线助手已在运行：点击播放会转交助手；本插件不写状态文件。") : "";
 
@@ -4370,15 +4362,6 @@ namespace Hd2Qd.HD2Music
             _localMusicButton.Style = Theme.S(local ? "Primary" : "Ghost");
             _recommendedButton.Style = Theme.S(_libraryView == "recommended" ? "Primary" : "Ghost");
             _myPlaylistsButton.Style = Theme.S(_libraryView == "mine" ? "Primary" : "Ghost");
-            if (_librarySourceButtons != null)
-            {
-                string[] sources = { "netease", "kugou" };
-                for (int i = 0; i < _librarySourceButtons.Length; i++)
-                {
-                    _librarySourceButtons[i].Style = Theme.S(string.Equals(sources[i], state.SearchSource,
-                        StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
-                }
-            }
             if (local)
             {
                 _libraryCount.Text = state.LocalTotal.ToString();
@@ -4786,15 +4769,6 @@ namespace Hd2Qd.HD2Music
             }
             _searchSignature = signature;
             _searchPageRequested = false;
-            if (_searchSourceButtons != null)
-            {
-                string[] sources = { "netease", "kugou" };
-                for (int i = 0; i < _searchSourceButtons.Length; i++)
-                {
-                    _searchSourceButtons[i].Style = Theme.S(string.Equals(sources[i], state.SearchSource,
-                        StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
-                }
-            }
             _results.Items.Clear();
             for (int i = 0; i < state.SearchResults.Count; i++)
             {

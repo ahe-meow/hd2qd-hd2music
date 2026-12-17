@@ -539,6 +539,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private double _kgQrExpires;
 	private double _kgNextScan;
 	private long _kgGeneration;
+	private string _kgLoginNotice = "";
+	private string _kgSmsPhone = "";
+	private long _kgAuthGeneration;
 
 	private string _searchState = "";
 
@@ -5574,6 +5577,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				KugouQrMatrix = _kgMatrix,
 				KugouQrResult = _kgQrResult,
 				KugouQrNotice = _kgQrNotice,
+				KugouLoginNotice = _kgLoginNotice,
 				SearchState = _searchState,
 				SearchMore = _searchMore,
 				SearchOffset = _searchOffset,
@@ -7413,10 +7417,167 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		lock (_lock)
 		{
 			_kgGeneration++;
+			_kgAuthGeneration++;
 			_kgKey = "";
 			_kgMatrix = "";
 			_kgQrResult = "";
 			_kgQrNotice = "";
+			_kgLoginNotice = "";
+			_kgSmsPhone = "";
+		}
+	}
+
+	public void KugouSendSms(string phone)
+	{
+		string digits = (phone ?? "").Trim();
+		if (!Regex.IsMatch(digits, "^\\d{5,20}$"))
+		{
+			lock (_lock)
+			{
+				_kgLoginNotice = "请输入手机号";
+			}
+			return;
+		}
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_kgAuthGeneration;
+			_kgSmsPhone = digits;
+			_kgLoginNotice = "正在发送验证码…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				Kugou.CaptchaSent(digits);
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = "验证码已发送，请输入手机收到的验证码";
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = "验证码发送失败：" + ex.Message;
+					}
+				}
+			}
+		});
+	}
+
+	public void KugouLoginBySms(string code)
+	{
+		string phone;
+		long generation;
+		lock (_lock)
+		{
+			phone = _kgSmsPhone;
+			generation = _kgAuthGeneration;
+			if (string.IsNullOrEmpty(phone))
+			{
+				_kgLoginNotice = "请先发送短信验证码";
+				return;
+			}
+			if (!Regex.IsMatch((code ?? "").Trim(), "^\\d{4,8}$"))
+			{
+				_kgLoginNotice = "请输入正确的短信验证码";
+				return;
+			}
+			_kgLoginNotice = "正在登录…";
+		}
+		string value = (code ?? "").Trim();
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.LoginByVerifyCode(phone, value);
+				KugouLoginOutcome(generation, body);
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = "酷狗登录失败：" + ex.Message;
+					}
+				}
+			}
+		});
+	}
+
+	public void KugouLoginByPassword(string username, string password)
+	{
+		long generation;
+		lock (_lock)
+		{
+			generation = ++_kgAuthGeneration;
+			_kgLoginNotice = "正在登录…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				Dictionary<string, object> body = Kugou.LoginByPassword(username, password);
+				KugouLoginOutcome(generation, body);
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (generation == _kgAuthGeneration)
+					{
+						_kgLoginNotice = "酷狗登录失败：" + ex.Message;
+					}
+				}
+			}
+		});
+	}
+
+	void KugouLoginOutcome(long generation, Dictionary<string, object> body)
+	{
+		KugouCredentialSlot slot = Kugou.Device.Slot(Kugou.Lite);
+		bool ok = !string.IsNullOrEmpty(slot.Token) && !string.IsNullOrEmpty(slot.UserId);
+		string message = "";
+		if (!ok)
+		{
+			Dictionary<string, object> data = body != null && body.ContainsKey("data") ? Util.Obj(body["data"]) : null;
+			if (data != null && data.ContainsKey("info_list"))
+			{
+				message = "该手机号关联多个账号，请改用账号密码登录";
+			}
+			else
+			{
+				string error = body == null ? "" : Util.Str(body, "error", Util.Str(body, "error_msg", Util.Str(body, "msg", "")));
+				message = "酷狗登录失败：" + (string.IsNullOrEmpty(error) ? "请检查账号、验证码或密码" : error);
+			}
+		}
+		lock (_lock)
+		{
+			if (generation != _kgAuthGeneration)
+			{
+				return;
+			}
+			if (ok)
+			{
+				_kgLoginNotice = "酷狗登录成功";
+				_kgQrResult = "success";
+				_kgQrNotice = "酷狗登录成功";
+			}
+			else
+			{
+				_kgLoginNotice = message;
+			}
+		}
+		if (ok)
+		{
+			RefreshAccount();
 		}
 	}
 

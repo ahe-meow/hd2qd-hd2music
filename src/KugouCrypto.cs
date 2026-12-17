@@ -237,6 +237,13 @@ internal static class KugouCrypto
 		return new KeyValuePair<string, string>(CryptoAesEncryptHex(data, effective), effective);
 	}
 
+	/// <summary>cryptoAesEncrypt with an explicit key/iv pair (login_cellphone.js lite t1/t2).</summary>
+	public static string CryptoAesEncryptHexWithIv(string data, string key, string iv)
+	{
+		byte[] cipher = AesCbc(true, Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(iv), Encoding.UTF8.GetBytes(data ?? ""));
+		return Lower(cipher);
+	}
+
 	public static string CryptoAesDecryptHex(string hex, string key)
 	{
 		string derived = Md5Hex(key);

@@ -19,6 +19,7 @@ namespace Hd2Qd.HD2Music
         readonly DispatcherTimer _timer;
         readonly DispatcherTimer _closeTimer;
         readonly List<TabRef> _tabs = new List<TabRef>();
+        readonly List<TabRef> _platformTabs = new List<TabRef>();
 
         Image _qr;
         TextBlock _status;
@@ -31,9 +32,20 @@ namespace Hd2Qd.HD2Music
         Grid _cookiePanel;
         Grid _smsPanel;
         Grid _kgPanel;
+        Grid _kgQrHost;
         Image _kgQr;
         TextBlock _kgStatus;
+        TextBox _kgSmsPhone;
+        TextBox _kgSmsCode;
+        TextBlock _kgSmsStatus;
+        TextBox _kgUser;
+        TextBox _kgPassword;
+        TextBlock _kgPasswordStatus;
+        Grid _kgSmsPanel;
+        Grid _kgPasswordPanel;
+        Grid _neteaseContent;
         string _kgMatrix = "";
+        string _platform = "netease";
         string _tab = "qr";
         string _matrix = "";
         bool _closing;
@@ -89,7 +101,7 @@ namespace Hd2Qd.HD2Music
             header.Children.Add(label);
             header.Children.Add(new TextBlock
             {
-                Text = "网易云账号",
+                Text = "音乐账号",
                 FontSize = 22.0,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
@@ -97,13 +109,27 @@ namespace Hd2Qd.HD2Music
             });
             header.Children.Add(new TextBlock
             {
-                Text = "登录状态只保存在本机。扫码、Cookie、短信验证码任选一种。",
+                Text = "登录状态只保存在本机。选择平台后扫码、短信或密码登录。",
                 FontSize = 11.0,
                 Foreground = Theme.Muted,
                 TextWrapping = TextWrapping.Wrap
             });
             root.Children.Add(header);
 
+            StackPanel platforms = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            platforms.Children.Add(PlatformTab("netease", "网易云"));
+            platforms.Children.Add(PlatformTab("kugou", "酷狗"));
+            Grid.SetRow(platforms, 1);
+            root.Children.Add(platforms);
+
+            Grid content = new Grid { Margin = new Thickness(0.0, 10.0, 0.0, 0.0), Height = 300.0 };
+            _neteaseContent = new Grid();
+            _neteaseContent.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36.0) });
+            _neteaseContent.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
             StackPanel tabs = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -112,18 +138,41 @@ namespace Hd2Qd.HD2Music
             tabs.Children.Add(Tab("qr", "扫码"));
             tabs.Children.Add(Tab("cookie", "COOKIE"));
             tabs.Children.Add(Tab("sms", "短信"));
-            tabs.Children.Add(Tab("kugou", "酷狗"));
-            Grid.SetRow(tabs, 1);
-            root.Children.Add(tabs);
+            _neteaseContent.Children.Add(tabs);
 
-            Grid content = new Grid { Margin = new Thickness(0.0, 14.0, 0.0, 0.0), Height = 300.0 };
+            Grid neteasePanels = new Grid { Margin = new Thickness(0.0, 6.0, 0.0, 0.0) };
             _qrPanel = BuildQrPanel();
             _cookiePanel = BuildCookiePanel();
             _smsPanel = BuildSmsPanel();
-            _kgPanel = BuildKugouQrPanel();
-            content.Children.Add(_qrPanel);
-            content.Children.Add(_cookiePanel);
-            content.Children.Add(_smsPanel);
+            neteasePanels.Children.Add(_qrPanel);
+            neteasePanels.Children.Add(_cookiePanel);
+            neteasePanels.Children.Add(_smsPanel);
+            Grid.SetRow(neteasePanels, 1);
+            _neteaseContent.Children.Add(neteasePanels);
+            content.Children.Add(_neteaseContent);
+
+            _kgPanel = new Grid();
+            _kgPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36.0) });
+            _kgPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
+            StackPanel kgTabs = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            kgTabs.Children.Add(KugouTab("kugou-qr", "扫码"));
+            kgTabs.Children.Add(KugouTab("kugou-sms", "短信"));
+            kgTabs.Children.Add(KugouTab("kugou-password", "账号密码"));
+            _kgPanel.Children.Add(kgTabs);
+            Grid kgPanels = new Grid { Margin = new Thickness(0.0, 6.0, 0.0, 0.0) };
+            Grid kgQr = BuildKugouQrPanel();
+            _kgQrHost = kgQr;
+            _kgSmsPanel = BuildKugouSmsPanel();
+            _kgPasswordPanel = BuildKugouPasswordPanel();
+            kgPanels.Children.Add(kgQr);
+            kgPanels.Children.Add(_kgSmsPanel);
+            kgPanels.Children.Add(_kgPasswordPanel);
+            Grid.SetRow(kgPanels, 1);
+            _kgPanel.Children.Add(kgPanels);
             content.Children.Add(_kgPanel);
             Grid.SetRow(content, 2);
             root.Children.Add(content);
@@ -165,7 +214,7 @@ namespace Hd2Qd.HD2Music
 
             Loaded += delegate
             {
-                ShowTab("qr");
+                ShowPlatform(string.Equals(_engine.Snapshot().SearchSource, "kugou", StringComparison.Ordinal) ? "kugou" : "netease");
                 _timer.Start();
                 Update();
             };
@@ -206,6 +255,85 @@ namespace Hd2Qd.HD2Music
                 Child = text
             };
             UiComponents.MakeClickable(host, delegate { ShowTab(page); });
+            host.MouseEnter += delegate
+            {
+                if (_tab != page)
+                {
+                    text.Foreground = Theme.Ink;
+                }
+            };
+            host.MouseLeave += delegate
+            {
+                if (_tab != page)
+                {
+                    text.Foreground = Theme.Muted;
+                }
+            };
+            _tabs.Add(new TabRef { Page = page, Host = host, Label = text });
+            return host;
+        }
+
+        FrameworkElement PlatformTab(string page, string label)
+        {
+            TextBlock text = new TextBlock
+            {
+                Text = label,
+                FontSize = 14.0,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            Border host = new Border
+            {
+                Height = 42.0,
+                Padding = new Thickness(18.0, 0.0, 18.0, 0.0),
+                BorderThickness = new Thickness(0.0),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(0.0, 0.0, 4.0, 0.0),
+                Child = text
+            };
+            UiComponents.MakeClickable(host, delegate { ShowPlatform(page); });
+            host.MouseEnter += delegate
+            {
+                if (_platform != page)
+                {
+                    text.Foreground = Theme.Ink;
+                }
+            };
+            host.MouseLeave += delegate
+            {
+                if (_platform != page)
+                {
+                    text.Foreground = Theme.Muted;
+                }
+            };
+            _platformTabs.Add(new TabRef { Page = page, Host = host, Label = text });
+            return host;
+        }
+
+        FrameworkElement KugouTab(string page, string label)
+        {
+            TextBlock text = new TextBlock
+            {
+                Text = label,
+                FontSize = 12.0,
+                Foreground = Theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            Border host = new Border
+            {
+                Height = 42.0,
+                Padding = new Thickness(18.0, 0.0, 18.0, 0.0),
+                BorderThickness = new Thickness(0.0),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(0.0, 0.0, 4.0, 0.0),
+                Child = text
+            };
+            UiComponents.MakeClickable(host, delegate { ShowKugouTab(page); });
             host.MouseEnter += delegate
             {
                 if (_tab != page)
@@ -347,6 +475,115 @@ namespace Hd2Qd.HD2Music
             side.Children.Add(refresh);
             Grid.SetColumn(side, 2);
             panel.Children.Add(side);
+            return panel;
+        }
+
+        Grid BuildKugouSmsPanel()
+        {
+            Grid panel = new Grid();
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            panel.Children.Add(new TextBlock
+            {
+                Text = "手机号可写 13800000000。",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
+            });
+            _kgSmsPhone = new TextBox
+            {
+                Style = Theme.S("Input"),
+                Height = 38.0,
+                Tag = "手机号"
+            };
+            Grid.SetRow(_kgSmsPhone, 1);
+            panel.Children.Add(_kgSmsPhone);
+
+            Grid codeRow = new Grid { Margin = new Thickness(0.0, 10.0, 0.0, 0.0) };
+            codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180.0) });
+            codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _kgSmsCode = new TextBox
+            {
+                Style = Theme.S("Input"),
+                Height = 38.0,
+                Tag = "验证码",
+                Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
+            };
+            codeRow.Children.Add(_kgSmsCode);
+            Button send = SmallButton("发送验证码", delegate { _engine.KugouSendSms(_kgSmsPhone.Text); });
+            Grid.SetColumn(send, 1);
+            codeRow.Children.Add(send);
+            Button submit = SmallButton("登录", delegate { _engine.KugouLoginBySms(_kgSmsCode.Text); });
+            Grid.SetColumn(submit, 2);
+            codeRow.Children.Add(submit);
+            Grid.SetRow(codeRow, 2);
+            panel.Children.Add(codeRow);
+
+            _kgSmsStatus = new TextBlock
+            {
+                Text = "",
+                FontSize = 11.0,
+                Foreground = Theme.Yellow,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0.0, 10.0, 0.0, 0.0)
+            };
+            Grid.SetRow(_kgSmsStatus, 3);
+            panel.Children.Add(_kgSmsStatus);
+            return panel;
+        }
+
+        Grid BuildKugouPasswordPanel()
+        {
+            Grid panel = new Grid();
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            panel.Children.Add(new TextBlock
+            {
+                Text = "使用酷狗账号密码登录。",
+                FontSize = 11.0,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
+            });
+            _kgUser = new TextBox
+            {
+                Style = Theme.S("Input"),
+                Height = 38.0,
+                Tag = "手机号 / 邮箱 / 用户名"
+            };
+            Grid.SetRow(_kgUser, 1);
+            panel.Children.Add(_kgUser);
+            _kgPassword = new TextBox
+            {
+                Style = Theme.S("Input"),
+                Height = 38.0,
+                Tag = "密码",
+                Margin = new Thickness(0.0, 10.0, 0.0, 0.0)
+            };
+            Grid.SetRow(_kgPassword, 2);
+            panel.Children.Add(_kgPassword);
+            Button submit = SmallButton("登录", delegate { _engine.KugouLoginByPassword(_kgUser.Text, _kgPassword.Text); });
+            submit.HorizontalAlignment = HorizontalAlignment.Left;
+            submit.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
+            Grid.SetRow(submit, 3);
+            panel.Children.Add(submit);
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _kgPasswordStatus = new TextBlock
+            {
+                Text = "",
+                FontSize = 11.0,
+                Foreground = Theme.Yellow,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0.0, 10.0, 0.0, 0.0)
+            };
+            Grid.SetRow(_kgPasswordStatus, 4);
+            panel.Children.Add(_kgPasswordStatus);
             return panel;
         }
 
@@ -506,15 +743,64 @@ namespace Hd2Qd.HD2Music
             return button;
         }
 
+        void ShowPlatform(string platform)
+        {
+            _platform = platform == "kugou" ? "kugou" : "netease";
+            _neteaseContent.Visibility = _platform == "netease" ? Visibility.Visible : Visibility.Collapsed;
+            _kgPanel.Visibility = _platform == "kugou" ? Visibility.Visible : Visibility.Collapsed;
+            foreach (TabRef tab in _platformTabs)
+            {
+                bool active = tab.Page == _platform;
+                tab.Label.Foreground = active ? Theme.Yellow : Theme.Muted;
+                tab.Label.TextDecorations = active ? TextDecorations.Underline : null;
+            }
+            _openWebsiteButton.Visibility = _platform == "netease" ? Visibility.Visible : Visibility.Collapsed;
+            if (_platform == "kugou")
+            {
+                ShowKugouTab(string.IsNullOrEmpty(_tab) || !_tab.StartsWith("kugou-", StringComparison.Ordinal) ? "kugou-qr" : _tab);
+            }
+            else
+            {
+                ShowTab(string.IsNullOrEmpty(_tab) || _tab.StartsWith("kugou-", StringComparison.Ordinal) ? "qr" : _tab);
+            }
+        }
+
+        void ShowKugouTab(string page)
+        {
+            _tab = page;
+            if (_kgQrHost != null) _kgQrHost.Visibility = page == "kugou-qr" ? Visibility.Visible : Visibility.Collapsed;
+            if (_kgSmsPanel != null) _kgSmsPanel.Visibility = page == "kugou-sms" ? Visibility.Visible : Visibility.Collapsed;
+            if (_kgPasswordPanel != null) _kgPasswordPanel.Visibility = page == "kugou-password" ? Visibility.Visible : Visibility.Collapsed;
+            foreach (TabRef tab in _tabs)
+            {
+                if (!tab.Page.StartsWith("kugou-", StringComparison.Ordinal)) continue;
+                bool active = tab.Page == page;
+                tab.Label.Foreground = active ? Theme.Yellow : Theme.Muted;
+                tab.Label.TextDecorations = active ? TextDecorations.Underline : null;
+            }
+            if (page == "kugou-qr" && string.IsNullOrEmpty(_kgMatrix) && !_closing)
+            {
+                _engine.BeginKugouQrLogin();
+            }
+            if (page == "kugou-sms" && _kgSmsPhone != null)
+            {
+                _kgSmsPhone.Focus();
+            }
+            if (page == "kugou-password" && _kgUser != null)
+            {
+                _kgUser.Focus();
+            }
+        }
+
         void ShowTab(string page)
         {
             _tab = page;
             _qrPanel.Visibility = page == "qr" ? Visibility.Visible : Visibility.Collapsed;
             _cookiePanel.Visibility = page == "cookie" ? Visibility.Visible : Visibility.Collapsed;
             _smsPanel.Visibility = page == "sms" ? Visibility.Visible : Visibility.Collapsed;
-            _kgPanel.Visibility = page == "kugou" ? Visibility.Visible : Visibility.Collapsed;
             foreach (TabRef tab in _tabs)
             {
+                if (tab.Page.StartsWith("kugou-", StringComparison.Ordinal)) continue;
                 bool active = tab.Page == page;
                 tab.Label.Foreground = active ? Theme.Yellow : Theme.Muted;
                 tab.Label.TextDecorations = active ? TextDecorations.Underline : null;
@@ -522,10 +808,6 @@ namespace Hd2Qd.HD2Music
             if (page == "qr" && string.IsNullOrEmpty(_matrix) && !_closing)
             {
                 _engine.BeginQrLogin();
-            }
-            if (page == "kugou" && string.IsNullOrEmpty(_kgMatrix) && !_closing)
-            {
-                _engine.BeginKugouQrLogin();
             }
             if (page == "cookie")
             {
@@ -573,6 +855,14 @@ namespace Hd2Qd.HD2Music
             {
                 _closing = true;
                 _status.Text = I18n.Text("登录成功，正在返回播放器…");
+                _closeTimer.Start();
+            }
+            if (_kgSmsStatus != null) _kgSmsStatus.Text = I18n.Text(state.KugouLoginNotice ?? "");
+            if (_kgPasswordStatus != null) _kgPasswordStatus.Text = I18n.Text(state.KugouLoginNotice ?? "");
+            if (state.KugouQrResult == "success" && !_closing)
+            {
+                _closing = true;
+                _kgStatus.Text = I18n.Text("酷狗登录成功，正在返回播放器…");
                 _closeTimer.Start();
             }
         }

@@ -81,6 +81,8 @@ public sealed class UiState
 
 	public string KugouQrNotice = "";
 
+	public string KugouLoginNotice = "";
+
 	public string SearchState = "";
 
 	public string SearchMore = "";

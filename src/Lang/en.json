@@ -707,5 +707,19 @@
   "联网补词：已匹配": "Online lyrics: matched",
   "联网补词：未找到歌词": "Online lyrics: no lyrics found",
   "退出游戏时停止播放": "Stop playback when the game exits",
-  "退出播放": "On game exit"
+  "退出播放": "On game exit",
+  "在线音源": "Online source",
+  "音乐账号": "Music account",
+  "登录状态只保存在本机。选择平台后扫码、短信或密码登录。": "Sign-in is stored on this machine only. Pick a platform, then scan, use SMS or sign in with a password.",
+  "账号密码": "Password",
+  "手机号 / 邮箱 / 用户名": "Phone / email / username",
+  "密码": "Password",
+  "使用酷狗账号密码登录。": "Sign in with your Kugou account password.",
+  "手机号可写 13800000000。": "Enter the phone number, e.g. 13800000000.",
+  "请输入手机号": "Enter the phone number",
+  "验证码发送失败：": "Could not send the code: ",
+  "酷狗登录失败：": "Kugou sign-in failed: ",
+  "该手机号关联多个账号，请改用账号密码登录": "This phone is linked to several accounts; sign in with the account password instead",
+  "请检查账号、验证码或密码": "check the account, code or password",
+  "酷狗登录成功，正在返回播放器…": "Kugou sign-in succeeded; returning to the player…"
 }
