@@ -1717,6 +1717,22 @@ namespace Hd2Qd.HD2Music.Verify
                 || (double)l1.GetType().GetField("At").GetValue(l1) != 3.0 || (string)l1.GetType().GetField("Translation").GetValue(l1) != "再见" || words1.Count != 2
                 || (double)words1[1].GetType().GetField("At").GetValue(words1[1]) != 4.0)
             { Fail("kugou Krc parse mismatch"); return; }
+            if ((string)l0.GetType().GetField("Romanization").GetValue(l0) != "ni hao"
+                || (string)l1.GetType().GetField("Romanization").GetValue(l1) != "zai jian")
+            { Fail("kugou Krc must fill Romanization from language type 0"); return; }
+            Type lyrT = asm.GetType("Hd2Qd.HD2Music.Lyrics", true);
+            var built = (System.Collections.IList)lyrT.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { "[1000,1000](0,500,0)好", "", "[00:01.00]好", "[00:01.00]hao" });
+            if (built == null || built.Count != 1
+                || (string)built[0].GetType().GetField("Translation").GetValue(built[0]) != "好"
+                || (string)built[0].GetType().GetField("Romanization").GetValue(built[0]) != "hao")
+            { Fail("Lyrics.Build must assign romanization by time"); return; }
+            var badRows = (System.Collections.IList)lyrT.GetMethod("Krc", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { "[language:!!!]\r\n[1000,500]<0,500,0>x\r\n" });
+            if (badRows == null || badRows.Count != 1
+                || (string)badRows[0].GetType().GetField("Translation").GetValue(badRows[0]) != ""
+                || (string)badRows[0].GetType().GetField("Romanization").GetValue(badRows[0]) != "")
+            { Fail("Krc must skip malformed language metadata without dropping lines"); return; }
             Type ct = asm.GetType("Hd2Qd.HD2Music.KugouClient", true);
             string tmp = Path.Combine(Path.GetTempPath(), "hd2music-kg-media-" + Guid.NewGuid().ToString("N") + ".json");
             try
@@ -2015,6 +2031,11 @@ namespace Hd2Qd.HD2Music.Verify
             if (!engine.Contains("KugouTrackNames(") || !engine.Contains("\"cover\", x.CoverUrl")
                 || !engine.Contains("\"album\", x.Album") || !engine.Contains("\"duration\", x.Duration"))
             { Fail("kugou history wiring: KugouTrackNames or recent metadata persistence is missing"); return; }
+            string neteaseSource = File.ReadAllText(SourceOf("src", "NeteaseClient.cs"));
+            string viewSource = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            if (!neteaseSource.Contains("\"rv\", 0") || !neteaseSource.Contains("romalrc") || !neteaseSource.Contains("yromalrc")
+                || !viewSource.Contains("line.Romanization"))
+            { Fail("lyric romanization wiring missing in NeteaseClient or PlayerView"); return; }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 

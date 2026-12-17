@@ -110,16 +110,18 @@ internal static class Lyrics
 		return list;
 	}
 
-	public static List<LyricLine> Build(string wordText, string text, string translationText)
+	public static List<LyricLine> Build(string wordText, string text, string translationText, string romanizationText = null)
 	{
 		List<LyricLine> list = WordLyrics(wordText);
 		List<KeyValuePair<double, string>> rows = Timed(translationText);
+		List<KeyValuePair<double, string>> romaRows = Timed(romanizationText);
 		List<LyricLine> list2 = new List<LyricLine>();
 		if (list.Count > 0)
 		{
 			foreach (LyricLine item in list)
 			{
 				item.Translation = Nearest(rows, item.At);
+				item.Romanization = Nearest(romaRows, item.At);
 				list2.Add(item);
 			}
 			return list2;
@@ -130,7 +132,8 @@ internal static class Lyrics
 			{
 				At = item2.Key,
 				Text = item2.Value,
-				Translation = Nearest(rows, item2.Key)
+				Translation = Nearest(rows, item2.Key),
+				Romanization = Nearest(romaRows, item2.Key)
 			});
 		}
 		return list2;
@@ -177,6 +180,7 @@ internal static class Lyrics
 		}
 		string[] rows = text.Replace("\r\n", "\n").Split('\n');
 		List<string> translation = null;
+		List<string> romanization = null;
 		foreach (string row in rows)
 		{
 			if (row.StartsWith("[language:", StringComparison.Ordinal))
@@ -184,7 +188,9 @@ internal static class Lyrics
 				int end = row.IndexOf(']');
 				if (end > 10)
 				{
-					translation = KrcTranslation(row.Substring(10, end - 10));
+					string language = row.Substring(10, end - 10);
+					translation = KrcLanguage(language, 1L, false);
+					romanization = KrcLanguage(language, 0L, true);
 				}
 				break;
 			}
@@ -243,11 +249,18 @@ internal static class Lyrics
 				lines[i].Translation = Util.Clean(translation[i]);
 			}
 		}
+		if (romanization != null)
+		{
+			for (int i = 0; i < lines.Count && i < romanization.Count; i++)
+			{
+				lines[i].Romanization = Util.Clean(romanization[i]);
+			}
+		}
 		lines.Sort((LyricLine a, LyricLine b) => a.At.CompareTo(b.At));
 		return lines;
 	}
 
-	static List<string> KrcTranslation(string base64)
+	static List<string> KrcLanguage(string base64, long type, bool joinParts)
 	{
 		try
 		{
@@ -260,7 +273,7 @@ internal static class Lyrics
 			foreach (object entry in Util.List(root.ContainsKey("content") ? root["content"] : null))
 			{
 				Dictionary<string, object> section = Util.Obj(entry);
-				if (section == null || Util.Long(section, "type", -1L) != 1L)
+				if (section == null || Util.Long(section, "type", -1L) != type)
 				{
 					continue;
 				}
@@ -273,7 +286,19 @@ internal static class Lyrics
 						continue;
 					}
 					List<object> parts = Util.List(line);
-					result.Add(parts.Count > 0 ? Convert.ToString(parts[0], CultureInfo.InvariantCulture) ?? "" : "");
+					if (joinParts)
+					{
+						StringBuilder joined = new StringBuilder();
+						foreach (object part in parts)
+						{
+							joined.Append(Convert.ToString(part, CultureInfo.InvariantCulture) ?? "");
+						}
+						result.Add(joined.ToString());
+					}
+					else
+					{
+						result.Add(parts.Count > 0 ? Convert.ToString(parts[0], CultureInfo.InvariantCulture) ?? "" : "");
+					}
 				}
 				return result;
 			}

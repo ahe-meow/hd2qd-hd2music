@@ -3162,10 +3162,23 @@ namespace Hd2Qd.HD2Music
                         Margin = new Thickness(0.0, 4.0, 0.0, 2.0)
                     };
                     words.Children.Add(translation);
+                    TextBlock romanization = new TextBlock
+                    {
+                        Text = line.Romanization ?? "",
+                        FontSize = 12.5 * _lyricFontScale,
+                        Foreground = Theme.Muted,
+                        Opacity = 0.68,
+                        TextWrapping = TextWrapping.Wrap,
+                        TextAlignment = TextAlignment.Center,
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        Visibility = string.IsNullOrEmpty(line.Romanization) ? Visibility.Collapsed : Visibility.Visible,
+                        Margin = new Thickness(0.0, 0.0, 0.0, 2.0)
+                    };
+                    words.Children.Add(romanization);
                     Grid.SetColumn(words, 1);
                     row.Children.Add(words);
                     row.Background = Brushes.Transparent;
-                    row.Tag = new TextBlock[] { at, text, translation };
+                    row.Tag = new TextBlock[] { at, text, translation, romanization };
                     _lyricSheet.Items.Add(ReadyRow(new ListBoxItem
                     {
                         Tag = line.At,
@@ -3202,6 +3215,8 @@ namespace Hd2Qd.HD2Music
                         blocks[1].FontSize = (active ? 20.0 : 15.0) * _lyricFontScale;
                         blocks[2].Foreground = active ? Theme.Yellow : Theme.Muted;
                         blocks[2].FontSize = (active ? 14.0 : 12.5) * _lyricFontScale;
+                        blocks[3].Foreground = Theme.Muted;
+                        blocks[3].FontSize = (active ? 14.0 : 12.5) * _lyricFontScale;
                     }
                 }
                 // A new song opens at its first line. The position the plugin publishes just

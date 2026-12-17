@@ -797,7 +797,9 @@ public sealed class NeteaseClient
 				{ "lv", 0 },
 				{ "yv", 0 },
 				{ "tv", 0 },
-				{ "ytv", 0 }
+				{ "ytv", 0 },
+				{ "rv", 0 },
+				{ "yrv", 0 }
 			});
 		}
 		catch
@@ -827,7 +829,14 @@ public sealed class NeteaseClient
 		{
 			text2 = Util.Str(dictionary7, "lyric");
 		}
-		List<LyricLine> rows = Lyrics.Build(obj2, text, text2);
+		Dictionary<string, object> dictionary8 = Util.Obj(dictionary.ContainsKey("romalrc") ? dictionary["romalrc"] : null);
+		Dictionary<string, object> dictionary9 = Util.Obj(dictionary.ContainsKey("yromalrc") ? dictionary["yromalrc"] : null);
+		string roma = (dictionary8 != null) ? Util.Str(dictionary8, "lyric") : null;
+		if (string.IsNullOrEmpty(roma) && dictionary9 != null)
+		{
+			roma = Util.Str(dictionary9, "lyric");
+		}
+		List<LyricLine> rows = Lyrics.Build(obj2, text, text2, roma);
 		// Opt-in fallback for the plugin's own playback only. Never runs for SMTC follow.
 		// TrackNames is the existing song-detail lookup built on SongDetailPayload.
 		if (UiState.OnlineLyricMatch && rows.Count == 0 && current())

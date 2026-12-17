@@ -11,4 +11,6 @@ public sealed class LyricLine
 	public List<LyricWord> Words = new List<LyricWord>();
 
 	public string Translation = "";
+
+	public string Romanization = "";
 }
