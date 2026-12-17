@@ -1556,6 +1556,56 @@ namespace Hd2Qd.HD2Music.Verify
                     }
                 }
                 if (!threw) { Fail("kugou failure did not throw KugouApiException"); return; }
+                var rec = new List<object>();
+                Delegate okSender = MakeKugouSender(asm, rq =>
+                {
+                    rec.Add(rq);
+                    Type rt = asm.GetType("Hd2Qd.HD2Music.KugouResponse");
+                    object rp = Activator.CreateInstance(rt);
+                    rt.GetField("HttpStatus").SetValue(rp, 200);
+                    rt.GetField("Ok").SetValue(rp, true);
+                    rt.GetField("RawText").SetValue(rp, "{\"status\":1,\"data\":{}}");
+                    rt.GetField("Body").SetValue(rp, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object>() } });
+                    return rp;
+                });
+                object ec = ctor.Invoke(new object[] { dev, false, tmp, okSender });
+                Func<string, object> call = n => ct.GetMethod(n, BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "evt1" });
+                call("GetVerifyInfo");
+                string gvUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string gvBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!gvUrl.Contains("/verifyservice/v3/get_verify_info") || !gvBody.Contains("\"eventid\":\"evt1\"") || !gvBody.Contains("\"platid\":2") || !gvBody.Contains("\"rtype\":1") || !gvBody.Contains("\"wasm\":1")) { Fail("kugou get_verify_info request wrong: " + gvUrl + " " + gvBody); return; }
+                rec.Clear();
+                ct.GetMethod("SideDt", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "evt1", 23, "code1", null, null });
+                string vUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string vBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!vUrl.Contains("https://verifyservice.kugou.com/v4/verify_user_info") || !vUrl.Contains("clientver=11510") || !vBody.Contains("\"v_type\":23") || !vBody.Contains("\"verifycode\":\"code1\"") || !vBody.Contains("\"pk\":") || !vBody.Contains("\"params\":") || !vBody.Contains("\"sid\":") || !vBody.Contains("\"edt\":")) { Fail("kugou verify_user_info v23 request wrong: " + vUrl + " " + vBody); return; }
+                rec.Clear();
+                ct.GetMethod("SideDt", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "evt1", 32, "sms1", null, null });
+                string b32 = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!b32.Contains("\"v_type\":32") || !b32.Contains("\"code\":\"sms1\"") || !b32.Contains("\"pk\":")) { Fail("kugou verify_user_info v32 request wrong: " + b32); return; }
+                rec.Clear();
+                ct.GetMethod("CaptchaSent", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "13800000000" });
+                string cUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string cBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!cUrl.StartsWith("http://login.user.kugou.com/v7/send_mobile_code") || !cBody.Contains("\"businessid\":5") || !cBody.Contains("\"mobile\":\"13800000000\"") || !cBody.Contains("\"plat\":3")) { Fail("kugou captcha_sent request wrong: " + cUrl + " " + cBody); return; }
+                rec.Clear();
+                ct.GetMethod("UserVerify", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, null);
+                string uvUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string uvRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!uvUrl.Contains("/v1/user_verify?") || !uvUrl.Contains("module_id=51") || uvRouter != "trackercdngz.kugou.com") { Fail("kugou user_verify request wrong: " + uvUrl); return; }
+                rec.Clear();
+                ct.GetMethod("SongAuth", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 42L, "AUTH1" });
+                string saUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!saUrl.Contains("/v1/authorization?") || !saUrl.Contains("module_id=51") || !saUrl.Contains("clientver=11561") || !saUrl.Contains("hash=hash1") || !saUrl.Contains("album_audio_id=42")) { Fail("kugou song_auth request wrong: " + saUrl); return; }
+                rec.Clear();
+                ct.GetMethod("SongUrlAuth", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 42L, "AUTH1", 123L, "320" });
+                string suaUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                if (!suaUrl.Contains("/tracker/v5/url?") || !suaUrl.Contains("need_ogg=1") || !suaUrl.Contains("module_id=51") || !suaUrl.Contains("clientver=11561") || !suaUrl.Contains("ssa_flag=is_fromtrack") || !suaUrl.Contains("quality=320") || !suaUrl.Contains("auth=AUTH1") || !suaUrl.Contains("open_time=123") || !suaUrl.Contains("key=") || suaUrl.Contains("signature=")) { Fail("kugou song_url_auth request wrong: " + suaUrl); return; }
+                rec.Clear();
+                ct.GetMethod("SongUrlNew", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, new object[] { "hash1", 42L, false, "", 0, "TOK1" });
+                string sunUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string sunBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                if (!sunUrl.StartsWith("http://gateway.kugou.com/v6/priv_url") || !sunBody.Contains("\"resource\":") || !sunBody.Contains("\"qualities\":[") || !sunBody.Contains("\"viper_tape\"") || !sunBody.Contains("\"tracker_param\":") || !sunBody.Contains("\"token\":\"TOK1\"")) { Fail("kugou song_url_new request wrong: " + sunUrl + " " + sunBody); return; }
                 Pass("kugou client builds signed requests, attaches SSA, and throws typed failure with Response");
             }
             finally { try { File.Delete(tmp); } catch { } }

@@ -365,4 +365,228 @@ public sealed class KugouClient
 			throw new ApiException("network error for " + request.Url + ": " + ex.Message);
 		}
 	}
+
+	// --- risk verification / auth endpoints (kugoumusicapi module/*.js) ---
+
+	static object UserIdNumber(KugouCredentialSlot slot)
+	{
+		long parsed;
+		return long.TryParse(slot.UserId ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) ? (object)parsed : 0;
+	}
+
+	public Dictionary<string, object> RegisterDev(string userId = null, string token = null)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		string uid = userId ?? slot.UserId ?? "";
+		string tok = token ?? slot.Token ?? "";
+		string key6 = KugouCrypto.RandomString(6).ToLowerInvariant();
+		var dataMap = new Dictionary<string, object>
+		{
+			{ "availableRamSize", 4983533568L }, { "availableRomSize", 48114719L }, { "availableSDSize", 48114717L },
+			{ "basebandVer", "" }, { "batteryLevel", 100 }, { "batteryStatus", 3 },
+			{ "brand", "Redmi" }, { "buildSerial", "unknown" }, { "device", "marble" },
+			{ "imei", Device.Uuid }, { "imsi", "" }, { "manufacturer", "Xiaomi" }, { "uuid", Device.Uuid },
+			{ "accelerometer", false }, { "accelerometerValue", "" },
+			{ "gravity", false }, { "gravityValue", "" },
+			{ "gyroscope", false }, { "gyroscopeValue", "" },
+			{ "light", false }, { "lightValue", "" },
+			{ "magnetic", false }, { "magneticValue", "" },
+			{ "orientation", false }, { "orientationValue", "" },
+			{ "pressure", false }, { "pressureValue", "" },
+			{ "step_counter", false }, { "step_counterValue", "" },
+			{ "temperature", false }, { "temperatureValue", "" }
+		};
+		string body = KugouCrypto.PlaylistAesEncryptB64(dataMap, key6);
+		string p = KugouCrypto.RsaEncrypt2(new Dictionary<string, object> { { "aes", key6 }, { "uid", uid }, { "token", tok } }, Lite);
+		var query = new Dictionary<string, object> { { "part", 1 }, { "platid", 1 }, { "p", p } };
+		KugouRequest request = BuildRequest("https://userservice.kugou.com", "/risk/v3/r_register_dev", "POST", query, body, "android", null, null, false, false, false, out _);
+		KugouResponse response = _sender(request);
+		if (response == null)
+		{
+			throw new ApiException("kugou register_dev returned no response");
+		}
+		Dictionary<string, object> parsed = null;
+		string raw = (response.RawText ?? "").Trim();
+		if (raw.StartsWith("{", StringComparison.Ordinal))
+		{
+			try { parsed = Util.Obj(Util.Parse(raw)); } catch { parsed = null; }
+		}
+		if (parsed == null)
+		{
+			try { parsed = Util.Obj(Util.Parse(KugouCrypto.PlaylistAesDecryptB64(Convert.ToBase64String(response.RawBytes), key6))); }
+			catch { parsed = null; }
+		}
+		if (parsed == null && raw.Length > 0)
+		{
+			try { parsed = Util.Obj(Util.Parse(KugouCrypto.PlaylistAesDecryptB64(raw, key6))); }
+			catch { parsed = null; }
+		}
+		if (parsed == null)
+		{
+			throw new ApiException("kugou register_dev returned invalid body");
+		}
+		if (Util.Long(parsed, "status", 0L) == 1L)
+		{
+			Dictionary<string, object> data = Util.Obj(parsed.ContainsKey("data") ? parsed["data"] : null);
+			string dfid = data == null ? "" : Util.Str(data, "dfid", "");
+			if (!string.IsNullOrEmpty(dfid))
+			{
+				slot.Dfid = dfid;
+				Device.Save(DevicePath);
+			}
+		}
+		return parsed;
+	}
+
+	public Dictionary<string, object> GetVerifyInfo(string eventId)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		var data = new Dictionary<string, object>
+		{
+			{ "eventid", eventId }, { "userid", UserIdNumber(slot) }, { "platid", 2 },
+			{ "rtype", 1 }, { "wasm", 1 }, { "i", "" }, { "sid", "" }, { "edt", "" }
+		};
+		KugouRequest request = BuildRequest(GatewayHttps, "/verifyservice/v3/get_verify_info", "POST", null, data, "android", null, null, false, false, false, out _);
+		return Send(request, "/verifyservice/v3/get_verify_info").Body;
+	}
+
+	public Dictionary<string, object> VerifyUserInfo(string eventId, int vType, string verifyCode, string sid, string edt)
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		var data = new Dictionary<string, object>
+		{
+			{ "eventid", eventId }, { "userid", UserIdNumber(slot) }, { "platid", 2 },
+			{ "v_type", vType }, { "wasm", 1 }, { "i", "" },
+			{ "sid", Uri.UnescapeDataString(sid ?? "") }, { "edt", Uri.UnescapeDataString(edt ?? "") }
+		};
+		if (vType == 23)
+		{
+			KeyValuePair<string, string> enc = KugouCrypto.CryptoAesEncryptWithKey(new Dictionary<string, object>());
+			data["verifycode"] = Uri.UnescapeDataString(verifyCode ?? "");
+			data["pk"] = KugouCrypto.CryptoRsaEncrypt(new Dictionary<string, object> { { "key", enc.Value } }, Lite);
+			data["params"] = enc.Key;
+		}
+		else if (vType == 32)
+		{
+			KeyValuePair<string, string> enc = KugouCrypto.CryptoAesEncryptWithKey(new Dictionary<string, object> { { "code", verifyCode ?? "" } });
+			data["code"] = Uri.UnescapeDataString(verifyCode ?? "");
+			data["pk"] = KugouCrypto.CryptoRsaEncrypt(new Dictionary<string, object> { { "key", enc.Value } }, Lite);
+			data["params"] = enc.Key;
+		}
+		var query = new Dictionary<string, object> { { "clientver", 11510 } };
+		KugouRequest request = BuildRequest("https://verifyservice.kugou.com", "/v4/verify_user_info", "POST", query, data, "android", null, null, false, false, false, out _);
+		return Send(request, "/v4/verify_user_info").Body;
+	}
+
+	public Dictionary<string, object> SideDt(string eventId, int vType, string verifyCode, string sid = null, string edt = null)
+	{
+		if (string.IsNullOrEmpty(sid) || string.IsNullOrEmpty(edt))
+		{
+			KugouCredentialSlot slot = Device.Slot(Lite);
+			KugouSimulation simulation = KugouRisk.GenerateSimulate(Device.Mid, slot.UserId, slot.Dfid, Device.Webgl);
+			if (string.IsNullOrEmpty(sid)) sid = simulation.Sid;
+			if (string.IsNullOrEmpty(edt)) edt = simulation.Edt;
+		}
+		return VerifyUserInfo(eventId, vType, verifyCode, sid, edt);
+	}
+
+	public Dictionary<string, object> CaptchaSent(string mobile)
+	{
+		var data = new Dictionary<string, object> { { "businessid", 5 }, { "mobile", mobile ?? "" }, { "plat", 3 } };
+		KugouRequest request = BuildRequest("http://login.user.kugou.com", "/v7/send_mobile_code", "POST", null, data, "android", null, null, false, false, false, out _);
+		return Send(request, "/v7/send_mobile_code").Body;
+	}
+
+	public Dictionary<string, object> UserVerify()
+	{
+		var query = new Dictionary<string, object> { { "module_id", 51 } };
+		KugouRequest request = BuildRequest(GatewayHttp, "/v1/user_verify", "GET", query, null, "android", "trackercdngz.kugou.com", null, false, false, false, out _);
+		Dictionary<string, object> body = Send(request, "/v1/user_verify").Body;
+		if (Util.Long(body, "status", 0L) == 1L)
+		{
+			Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+			string auth = data == null ? "" : Util.Str(data, "auth", "");
+			if (!string.IsNullOrEmpty(auth))
+			{
+				Device.Slot(Lite).Auth = auth;
+				Device.Save(DevicePath);
+			}
+		}
+		return body;
+	}
+
+	public Dictionary<string, object> SongAuth(string hash, long albumAudioId, string auth)
+	{
+		var query = new Dictionary<string, object>
+		{
+			{ "authorization", auth ?? "" }, { "module_id", 51 }, { "album_audio_id", albumAudioId },
+			{ "clientver", 11561 }, { "hash", (hash ?? "").ToLowerInvariant() }
+		};
+		KugouRequest request = BuildRequest(GatewayHttp, "/v1/authorization", "GET", query, null, "android", "trackercdngz.kugou.com", null, false, false, false, out _);
+		return Send(request, "/v1/authorization").Body;
+	}
+
+	public Dictionary<string, object> SongUrlAuth(string hash, long albumAudioId, string auth, long openTime, string quality = "128")
+	{
+		var query = new Dictionary<string, object>
+		{
+			{ "album_id", 0 }, { "area_code", 1 }, { "module", "" },
+			{ "hash", (hash ?? "").ToLowerInvariant() }, { "need_m", 0 }, { "ssa_flag", "is_fromtrack" },
+			{ "version", 11430 }, { "open_time", openTime }, { "ptype", 0 }, { "need_ogg", 1 },
+			{ "page_id", Lite ? 967177915 : 151369488 }, { "auth", auth ?? "" }, { "mtype", 0 },
+			{ "quality", string.IsNullOrEmpty(quality) ? "128" : quality },
+			{ "album_audio_id", albumAudioId }, { "behavior", "play" }, { "pid", Lite ? 411 : 2 },
+			{ "module_id", 51 }, { "cmd", 26 },
+			{ "ppage_id", Lite ? "356753938,823673182,967485191" : "463467626,350369493,788954147" },
+			{ "clientver", 11561 }, { "pidversion", 3001 }, { "cdnBackup", 1 }
+		};
+		KugouRequest request = BuildRequest(GatewayHttps, "/tracker/v5/url", "GET", query, null, "android", null, null, true, true, false, out _);
+		return Send(request, "/tracker/v5/url").Body;
+	}
+
+	public Dictionary<string, object> SongUrlAuthMerge(string hash, long albumAudioId, string auth, string quality = "128")
+	{
+		Dictionary<string, object> authBody = SongAuth(hash, albumAudioId, auth);
+		Dictionary<string, object> data = Util.Obj(authBody.ContainsKey("data") ? authBody["data"] : null);
+		string authValue = data == null ? "" : Util.Str(data, "auth", "");
+		long openTime = data == null ? 0L : Util.Long(data, "open_time", 0L);
+		if (string.IsNullOrEmpty(authValue) && openTime == 0L)
+		{
+			throw new ApiException("kugou song_auth returned no auth/open_time");
+		}
+		return SongUrlAuth(hash, albumAudioId, authValue, openTime, quality);
+	}
+
+	public Dictionary<string, object> SongUrlNew(string hash, long albumAudioId, bool freePart = false, string vipToken = "", int vipType = 0, string token = "")
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		long clientTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+		string effectiveToken = string.IsNullOrEmpty(token) ? slot.Token : token;
+		object userId = UserIdNumber(slot);
+		string effectiveHash = hash ?? "";
+		var data = new Dictionary<string, object>
+		{
+			{ "area_code", "1" }, { "behavior", "play" },
+			{ "qualities", new List<object> { "128", "320", "flac", "high", "multitrack", "viper_atmos", "viper_tape", "viper_clear", "super" } },
+			{ "resource", new Dictionary<string, object>
+				{
+					{ "album_audio_id", albumAudioId }, { "collect_list_id", "3" }, { "collect_time", clientTimeMs },
+					{ "hash", effectiveHash }, { "id", 0 }, { "page_id", 1 }, { "type", "audio" }
+				}
+			},
+			{ "token", effectiveToken },
+			{ "tracker_param", new Dictionary<string, object>
+				{
+					{ "all_m", 1 }, { "auth", "" }, { "is_free_part", freePart ? 1 : 0 },
+					// upstream song_url_new.js hardcodes the lite salt regardless of platform
+					{ "key", KugouCrypto.Md5Hex(effectiveHash + "185672dd44712f60bb1736df5a377e82" + AppId + Device.Mid + KugouCrypto.Format(userId)) },
+					{ "module_id", 0 }, { "need_climax", 1 }, { "need_xcdn", 1 }, { "open_time", "" },
+					{ "pid", "411" }, { "pidversion", "3001" }, { "priv_vip_type", "6" }, { "viptoken", vipToken ?? "" }
+				}
+			},
+			{ "userid", KugouCrypto.Format(userId) }, { "vip", vipType }
+		};
+		KugouRequest request = BuildRequest(GatewayHttp, "/v6/priv_url", "POST", null, data, "android", "tracker.kugou.com", null, false, false, false, out _);
+		return Send(request, "/v6/priv_url").Body;
+	}
 }
