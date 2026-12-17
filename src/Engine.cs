@@ -391,11 +391,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private const int AnnounceMs = 2200;
 
-	/// <summary>Lyric calibration in milliseconds, read from the file the game's own settings
-	/// write; positive shows each line earlier.</summary>
-	private double _lyricOffset;
+	/// <summary>Lyric calibration in milliseconds per source (local/netease/smtc), read from
+	/// the shared file the game's own settings write; positive shows each line earlier.</summary>
+	private readonly Dictionary<string, double> _lyricOffsets = new Dictionary<string, double>(StringComparer.Ordinal);
 
 	private DateTime _lyricOffsetAt;
+
+	static readonly string[] LyricOffsetSources = new[] { "local", "netease", "smtc" };
+
+	/// <summary>The calibration line that applies to the plugin's own playback: local list uses
+	/// local=, everything else (online NetEase) uses netease=. SMTC follow is handled by the mod.</summary>
+	static string ActiveLyricOffsetSource(string listId)
+	{
+		return string.Equals(listId, "local", StringComparison.Ordinal) ? "local" : "netease";
+	}
+
+	double ActiveLyricOffsetLocked()
+	{
+		string key = ActiveLyricOffsetSource(_currentListId);
+		return _lyricOffsets.TryGetValue(key, out double value) ? value : 0.0;
+	}
 
 	/// <summary>The last thing that happened to a broken stream, as event:attempts:position —
 	/// the game's diagnostics page shows it, and the export writes the same line.</summary>
@@ -5709,7 +5724,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				Duration = num2,
 				Volume = ((Player != null) ? Player.Volume : 65),
 				LyricsEnabled = _lyricsEnabled,
-				LyricOffsetMs = (int)Math.Round(_lyricOffset),
+				LyricOffsetMs = (int)Math.Round(ActiveLyricOffsetLocked()),
 				Position = num,
 				Automix = _automix,
 				StopOnGameExit = _stopOnGameExit,
@@ -5768,7 +5783,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					.Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist + "\t" + x.Difficulty
 					+ "\t" + x.Keys + "K\t" + x.Notes).ToList();
 			}
-			LyricLines(num + _lyricOffset / 1000.0, out var previous, out var current, out var next, out var prefix, out var index, out var translation);
+			LyricLines(num + ActiveLyricOffsetLocked() / 1000.0, out var previous, out var current, out var next, out var prefix, out var index, out var translation);
 			obj.PreviousLyric = previous;
 			obj.Lyric = current;
 			obj.NextLyric = next;
@@ -8370,55 +8385,99 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	/// <summary>The shared calibration file holds one offset per player. Only the netease line is
-	/// ours; a value outside the game's ±3 s range is clamped rather than trusted.</summary>
-	private static int LyricOffsetMs(string text)
+	/// <summary>The shared calibration file holds one offset per source (local / netease / smtc);
+	/// a value outside the game's ±3 s range is clamped rather than trusted.</summary>
+	internal static Dictionary<string, int> ParseLyricOffsets(string text)
 	{
+		var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
+		foreach (string source in LyricOffsetSources)
+		{
+			offsets[source] = 0;
+		}
 		if (string.IsNullOrEmpty(text))
 		{
-			return 0;
+			return offsets;
 		}
-		Match match = Regex.Match(text, "netease=(-?[0-9]{1,4})");
-		if (!match.Success || !int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
+		foreach (string source in LyricOffsetSources)
 		{
-			return 0;
+			Match match = Regex.Match(text, "(?m)^" + source + "=(-?[0-9]{1,5})");
+			if (match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
+			{
+				offsets[source] = Math.Max(-3000, Math.Min(3000, ms));
+			}
 		}
-		return Math.Max(-3000, Math.Min(3000, ms));
+		return offsets;
 	}
 
-	/// <summary>Persist the game's lyric calibration without touching the SMTC line.</summary>
-	public int SetLyricOffsetMs(int ms)
+	/// <summary>Legacy netease-only reader kept for existing callers.</summary>
+	private static int LyricOffsetMs(string text)
 	{
+		return ParseLyricOffsets(text)["netease"];
+	}
+
+	static string LyricOffsetKey(string source)
+	{
+		if (string.Equals(source, "local", StringComparison.OrdinalIgnoreCase))
+		{
+			return "local";
+		}
+		if (string.Equals(source, "smtc", StringComparison.OrdinalIgnoreCase))
+		{
+			return "smtc";
+		}
+		return "netease";
+	}
+
+	/// <summary>Persist one source's lyric calibration, preserving the other two lines the mod
+	/// writes to the same file.</summary>
+	public int SetLyricOffsetForSource(string source, int ms)
+	{
+		string key = LyricOffsetKey(source);
 		int clamped = Math.Max(-3000, Math.Min(3000, ms));
-		int smtc = 0;
+		Dictionary<string, int> offsets;
 		try
 		{
-			string text = Util.ReadText(ModPath("ncm_lyric_offsets.txt")) ?? "";
-			Match match = Regex.Match(text, "smtc=(-?[0-9]{1,5})");
-			if (match.Success)
-			{
-				int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out smtc);
-			}
+			offsets = ParseLyricOffsets(Util.ReadText(ModPath("ncm_lyric_offsets.txt")) ?? "");
 		}
 		catch
 		{
+			offsets = ParseLyricOffsets("");
 		}
+		offsets[key] = clamped;
 		try
 		{
 			Util.AtomicWrite(ModPath("ncm_lyric_offsets.txt"),
-				"netease=" + clamped.ToString(CultureInfo.InvariantCulture) + "\n"
-				+ "smtc=" + smtc.ToString(CultureInfo.InvariantCulture) + "\n");
+				"local=" + offsets["local"].ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "netease=" + offsets["netease"].ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "smtc=" + offsets["smtc"].ToString(CultureInfo.InvariantCulture) + "\n");
 		}
 		catch
 		{
-			return (int)Math.Round(_lyricOffset);
+			lock (_lock)
+			{
+				return (int)Math.Round(ActiveLyricOffsetLocked());
+			}
 		}
 		lock (_lock)
 		{
-			_lyricOffset = clamped;
+			_lyricOffsets["local"] = offsets["local"];
+			_lyricOffsets["netease"] = offsets["netease"];
+			_lyricOffsets["smtc"] = offsets["smtc"];
 		}
 		_lyricOffsetAt = DateTime.UtcNow;
 		return clamped;
+	}
+
+	/// <summary>Adjust the offset of the active playback source (local list -> local=, otherwise
+	/// netease=).</summary>
+	public int SetLyricOffsetMs(int ms)
+	{
+		string source;
+		lock (_lock)
+		{
+			source = ActiveLyricOffsetSource(_currentListId);
+		}
+		return SetLyricOffsetForSource(source, ms);
 	}
 
 	/// <summary>Re-read the calibration at most once a second: the game writes it from its own
@@ -8431,17 +8490,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return;
 		}
 		_lyricOffsetAt = now;
-		double offset = 0.0;
+		Dictionary<string, int> offsets;
 		try
 		{
-			offset = LyricOffsetMs(Util.ReadText(ModPath("ncm_lyric_offsets.txt")));
+			offsets = ParseLyricOffsets(Util.ReadText(ModPath("ncm_lyric_offsets.txt")) ?? "");
 		}
 		catch
 		{
+			offsets = ParseLyricOffsets("");
 		}
 		lock (_lock)
 		{
-			_lyricOffset = offset;
+			foreach (string source in LyricOffsetSources)
+			{
+				_lyricOffsets[source] = offsets[source];
+			}
 		}
 	}
 
@@ -10454,7 +10517,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				recommendMore = _recommendMore;
 				accountLoading = _accountLoading;
 				blocked = _blocked;
-				offset = _lyricOffset;
+				offset = ActiveLyricOffsetLocked();
 				recovery = _recovery;
 				lyricWindow = _lyricWindow;
 				dictionary = new Dictionary<string, string>(_recommendTiles, StringComparer.Ordinal);
@@ -11019,7 +11082,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("track=" + track);
 			list.Add("position=" + (_index + 1) + "/" + _queueTracks.Count + " revision=" + _queueRevision);
 			list.Add("quality=" + _quality + " order=" + _order + " automix=" + (_automix ? "on" : "off"));
-			list.Add("lyrics=" + (_lyricsEnabled ? "on" : "off") + " rows=" + _lyricsRows.Count + " offset=" + _lyricOffset);
+			list.Add("lyrics=" + (_lyricsEnabled ? "on" : "off") + " rows=" + _lyricsRows.Count + " offset=" + ActiveLyricOffsetLocked());
 			list.Add("seek_serial=" + _seekSerial + " audition=" + (_audition ? "on" : "off") + " trying=" + (_seeking ? "yes" : "no"));
 			list.Add("recovery=" + _recovery + " resume_at=" + (_resumePosition.HasValue ? Moment(_resumePosition.Value) : "-")
 				+ " attempts=" + _resumeAttempts);

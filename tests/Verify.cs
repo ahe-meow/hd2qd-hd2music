@@ -879,6 +879,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check157Handshake(asm);
             Check157IslandData(asm);
             Check157LyricTimeline(asm);
+            Check157LyricOffsets(asm);
             CheckF7BrowserRevisionSync(asm);
             CheckCoverLoadingState(asm);
             CheckFmResetsLoopOrder(asm);
@@ -966,6 +967,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.7 handshake", () => Check157Handshake(asm));
             gate("1.5.7 island data", () => Check157IslandData(asm));
             gate("1.5.7 lyric timeline", () => Check157LyricTimeline(asm));
+            gate("1.5.7 lyric offsets", () => Check157LyricOffsets(asm));
             gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
             gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
@@ -9279,6 +9281,127 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 transportField.SetValue(null, savedTransport);
                 uiMatch.SetValue(null, savedMatch);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.7's calibration file carries local= / netease= / smtc= and the mod edits
+        /// all three. The plugin must preserve every line when it writes, pick the active
+        /// source's offset (local playback -> local, online -> netease) for lyric_offset and the
+        /// snapshot, and keep the legacy netease parser intact.</summary>
+        static void Check157LyricOffsets(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo setOffset = engineType.GetMethod("SetLyricOffsetMs", new[] { typeof(int) });
+            MethodInfo setOffsetSource = engineType.GetMethod("SetLyricOffsetForSource", new[] { typeof(string), typeof(int) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo listId = engineType.GetField("_currentListId", f);
+            FieldInfo offsetsField = engineType.GetField("_lyricOffsets", f);
+            if (publish == null || command == null || setOffset == null || setOffsetSource == null
+                || snapshot == null || queue == null || index == null || listId == null
+                || offsetsField == null || trackType == null || playerType == null)
+            {
+                Fail("1.5.7 lyric offsets: Engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-offsets157-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                ((System.Collections.IList)queue.GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "s1", "Title", "歌", "Artist", "歌手"));
+                index.SetValue(engine, 0);
+                listId.SetValue(engine, "list-online");
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                string offsetsFile = Path.Combine(root, "ncm_lyric_offsets.txt");
+                File.WriteAllText(offsetsFile, "local=120\nnetease=-50\nsmtc=30\n");
+                publish.Invoke(engine, null);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(stateFile), "(?m)^lyric_offset=-50$"))
+                {
+                    Fail("1.5.7 lyric offsets: online playback must publish lyric_offset from netease=-50");
+                    return;
+                }
+                // Switching to local playback must immediately select local=120, not netease.
+                listId.SetValue(engine, "local");
+                publish.Invoke(engine, null);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(stateFile), "(?m)^lyric_offset=120$"))
+                {
+                    Fail("1.5.7 lyric offsets: local playback must publish lyric_offset from local=120");
+                    return;
+                }
+                // Writing while local is active changes only local= and preserves netease/smtc.
+                int written = (int)setOffset.Invoke(engine, new object[] { 70 });
+                string body = File.ReadAllText(offsetsFile);
+                if (written != 70 || !body.Contains("local=70") || !body.Contains("netease=-50")
+                    || !body.Contains("smtc=30"))
+                {
+                    Fail("1.5.7 lyric offsets: SetLyricOffsetMs(70) on local must change local= and preserve the other lines:\n" + body);
+                    return;
+                }
+                publish.Invoke(engine, null);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(stateFile), "(?m)^lyric_offset=70$"))
+                {
+                    Fail("1.5.7 lyric offsets: lyric_offset did not follow the local write");
+                    return;
+                }
+                // Writing while online is active changes netease= and keeps local/smtc.
+                listId.SetValue(engine, "list-online");
+                written = (int)setOffset.Invoke(engine, new object[] { -20 });
+                body = File.ReadAllText(offsetsFile);
+                if (written != -20 || !body.Contains("netease=-20") || !body.Contains("local=70")
+                    || !body.Contains("smtc=30"))
+                {
+                    Fail("1.5.7 lyric offsets: SetLyricOffsetMs(-20) on online must keep local=70 and smtc=30:\n" + body);
+                    return;
+                }
+                publish.Invoke(engine, null);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(stateFile), "(?m)^lyric_offset=-20$"))
+                {
+                    Fail("1.5.7 lyric offsets: lyric_offset did not follow the netease write");
+                    return;
+                }
+                object state = snapshot.Invoke(engine, null);
+                int shown = (int)state.GetType().GetField("LyricOffsetMs").GetValue(state);
+                if (shown != -20)
+                {
+                    Fail("1.5.7 lyric offsets: the snapshot must show the active source's offset, got " + shown);
+                    return;
+                }
+                listId.SetValue(engine, "local");
+                state = snapshot.Invoke(engine, null);
+                shown = (int)state.GetType().GetField("LyricOffsetMs").GetValue(state);
+                if (shown != 70)
+                {
+                    Fail("1.5.7 lyric offsets: the snapshot must switch to local=70 under local playback, got " + shown);
+                    return;
+                }
+                // Explicit source overload writes that source without disturbing the rest.
+                int smtcWritten = (int)setOffsetSource.Invoke(engine, new object[] { "smtc", 44 });
+                body = File.ReadAllText(offsetsFile);
+                if (smtcWritten != 44 || !body.Contains("smtc=44") || !body.Contains("local=70")
+                    || !body.Contains("netease=-20"))
+                {
+                    Fail("1.5.7 lyric offsets: SetLyricOffsetForSource(\"smtc\", 44) must keep local/netease:\n" + body);
+                    return;
+                }
+                Pass("1.5.7 lyric offsets: three-source file preserved and active-source offset published");
+            }
+            finally
+            {
                 try { Directory.Delete(root, true); } catch { }
             }
         }
