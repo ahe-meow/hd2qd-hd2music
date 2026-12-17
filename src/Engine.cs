@@ -6721,11 +6721,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return page;
 	}
 
+	// The special_recommend endpoint ignores pagesize and always returns 40 rows per page
+	// (has_next marks whether another page exists); the page size below must match that.
+	const int KugouTopPageSize = 40;
+
 	BrowsePage<Playlist> KugouTopPlaylistsPage(int offset, HashSet<string> exclude)
 	{
-		const int pageSize = 8;
-		int pageNumber = Math.Max(0, offset) / pageSize + 1;
-		Dictionary<string, object> body = Kugou.TopPlaylists(pageNumber, pageSize);
+		int pageNumber = Math.Max(0, offset) / KugouTopPageSize + 1;
+		Dictionary<string, object> body = Kugou.TopPlaylists(pageNumber, KugouTopPageSize);
 		Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
 		List<object> rows = Util.List(data != null && data.ContainsKey("special_list") ? data["special_list"] : null);
 		var page = new BrowsePage<Playlist>();
@@ -6752,13 +6755,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				exclude.Add(id);
 			}
-			if (page.Rows.Count == pageSize)
-			{
-				break;
-			}
 		}
 		page.Offset = Math.Max(0, offset) + rows.Count;
-		page.More = Util.Bool(data, "has_next", rows.Count >= pageSize) && page.Rows.Count > 0;
+		page.More = Util.Bool(data, "has_next", rows.Count >= KugouTopPageSize) && page.Rows.Count > 0;
 		return page;
 	}
 
@@ -6867,17 +6866,38 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		try
 		{
-			Dictionary<string, object> body = Kugou.UserPlaylists(1, 100);
-			Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
-			List<object> rows = Util.List(data != null && data.ContainsKey("info") ? data["info"] : null);
-			var lists = new List<Playlist>();
-			foreach (object item in rows)
+			const int pageSize = 50;
+			var rows = new List<Dictionary<string, object>>();
+			for (int page = 1; page <= 10; page++)
 			{
-				Dictionary<string, object> row = Util.Obj(item);
-				if (row == null)
+				Dictionary<string, object> body = Kugou.UserPlaylists(page, pageSize);
+				Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+				List<object> info = Util.List(data != null && data.ContainsKey("info") ? data["info"] : null);
+				if (info.Count == 0)
 				{
-					continue;
+					break;
 				}
+				foreach (object item in info)
+				{
+					Dictionary<string, object> row = Util.Obj(item);
+					if (row != null)
+					{
+						rows.Add(row);
+					}
+				}
+				long total = Util.Long(data, "list_count", 0L) + Util.Long(data, "collect_count", 0L);
+				if (info.Count < pageSize || (total > 0 && rows.Count >= total))
+				{
+					break;
+				}
+			}
+			// The server returns the lists unsorted; the reference client orders by the
+			// per-list sort value (0 = 我喜欢) and keeps the rest in response order.
+			var ordered = rows.Select((row, index) => new { row, index })
+				.OrderBy(x => Util.Long(x.row, "sort", 0L)).ThenBy(x => x.index).Select(x => x.row).ToList();
+			var lists = new List<Playlist>();
+			foreach (Dictionary<string, object> row in ordered)
+			{
 				// MoeKoeMusic opens a user playlist with list_create_gid first, then
 				// global_collection_id; listid is only a fallback.
 				string id = Util.Str(row, "list_create_gid", "");

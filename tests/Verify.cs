@@ -1876,6 +1876,8 @@ namespace Hd2Qd.HD2Music.Verify
                 || !engine.Contains("IsKugouTrack(track) ? KugouStream(track)")
                 || !engine.Contains("Kugou.LyricsFor(song")
                 || !engine.Contains("KugouTopPlaylistsPage(offset, exclude)")
+                || !engine.Contains("const int KugouTopPageSize = 40;")
+                || !engine.Contains("OrderBy(x => Util.Long(x.row, \"sort\", 0L))")
                 || !engine.Contains("KugouPlaylistTracks(playlist.Id)")
                 || !engine.Contains("previewSource == \"kugou\" ? KugouPlaylistTracks(id)")
                 || !engine.Contains("FetchKugouNickname(")
