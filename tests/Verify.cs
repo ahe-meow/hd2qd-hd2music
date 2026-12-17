@@ -171,6 +171,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("kugou crypto check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckKugouRisk(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou risk check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckHttpJsonExtractCode(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
@@ -961,6 +967,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("http json", () => CheckHttpJsonExtractCode(asm));
             gate("weapi", () => CheckWeapiFallback(asm));
             gate("kugou crypto", () => CheckKugouCrypto(asm));
+            gate("kugou risk", () => CheckKugouRisk(asm));
             gate("datahub", () => CheckDataHub(asm));
             gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
             gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
@@ -1385,6 +1392,45 @@ namespace Hd2Qd.HD2Music.Verify
             string oaep = (string)m("RsaOaepSha256Base64").Invoke(null, new object[] { Encoding.UTF8.GetBytes("0123456789abcdef"), Enumerable.Repeat((byte)0x01, 32).ToArray() });
             if (oaep != "dPc2BuP/6r8NBlODQ07Ic+Nb+3PCdLzcYihx4gCySLNDSKaQwaWTCVHeToBmzWJMbi+x5hO8ReXHJc1DUw46hlfF/hr1O6zUTvdazh9htOOHLK7nZlkzWBiNnGK2qFweDajkpqjgjX5XcdrDHvUa7cSvh4txG7iBT5uIgqAGJVDuZMJ4TkFBmA3SrN2us9eyV/6TQTkqV9GfWofe9xPUDCkETGwG7uhCmTGXkSRG6op1rgQT/rpCr18O1HtRcEv7CDRl0H10R9bN9DOI4XlxfoyOhXYuXQ0LqO2NqiZU+hjp3ycoyjnNIrA3nBCdTBnR4PuJoHNg0wRvIW3rYp3Bzw==") { Fail("kugou OAEP vector: " + oaep); return; }
             Pass("kugou crypto signatures and device helpers match pinned vectors");
+        }
+
+        static void CheckKugouRisk(Assembly asm)
+        {
+            Type r = asm.GetType("Hd2Qd.HD2Music.KugouRisk", false);
+            if (r == null) { Fail("KugouRisk is missing"); return; }
+            var sim = r.GetMethod("GenerateSimulate", BindingFlags.Public | BindingFlags.Static);
+            Func<double> half = () => 0.5;
+            byte[] oaepSeed = Enumerable.Repeat((byte)0x01, 32).ToArray();
+            object result = sim.Invoke(null, new object[] { "123", "0", "abc", "999", half, (long?)1700000000000L, oaepSeed });
+            string key = (string)result.GetType().GetField("Key").GetValue(result);
+            string edt = (string)result.GetType().GetField("Edt").GetValue(result);
+            string sid = (string)result.GetType().GetField("Sid").GetValue(result);
+            if (key != "daccf4319f2b849c") { Fail("kugou simulate key with constant random: " + key); return; }
+            string plain;
+            using (var aes = new System.Security.Cryptography.AesCryptoServiceProvider())
+            {
+                aes.Key = Encoding.ASCII.GetBytes(key);
+                aes.IV = Encoding.ASCII.GetBytes("kugousecurity123");
+                aes.Mode = System.Security.Cryptography.CipherMode.CBC;
+                aes.Padding = System.Security.Cryptography.PaddingMode.PKCS7;
+                byte[] ct = Convert.FromBase64String(edt);
+                using (var dec = aes.CreateDecryptor())
+                    plain = Encoding.UTF8.GetString(dec.TransformFinalBlock(ct, 0, ct.Length));
+            }
+            if (plain.Length != 2171
+                || System.Security.Cryptography.SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(plain)).Aggregate("", (s, b) => s + b.ToString("x2")) != "a66efa00f0c779663540aa89c01f83594d5264241a2193ed09b110eef2315e55"
+                || !plain.StartsWith("mid=123;userid=0;dfid=abc;webgl=999;webdriver=0;ts=1700000000000;data=5,0,0:5,4294967285,0:5,0,0:5,4294967285,0:6,13,0,750,500:", StringComparison.Ordinal)
+                || !plain.EndsWith(":3,2487,1,600,115:3,4294967285,1,600,115:3,2505,1,600,115:3,4294967285,1,600,115", StringComparison.Ordinal))
+            { Fail("kugou simulate plaintext mismatch: len=" + plain.Length + " head=" + plain.Substring(0, Math.Min(120, plain.Length))); return; }
+            if (sid != "ihS9NDsdE63XXUCGZ4ay5vIOF1TD240tdfEl4LQfCBDyjo2AM2JZSMDJh7NniZGrtAeN1r+l+3Y9tMw8a0s+tIoJXRTRc8woGLbRcKEDjL4KzakAW4p7/NbNyUHVNqDq4Ta3XuWmc4wEf2hXk0ZYxCUFyxbJCFYKcTXenpxYZHDkqRTjyqBwdcCKvQmtXXdBEEdpI7Yud3La+zXMUcOsuyDPDinAbxDuZSwyZWQvXJ7tvkBQYf8iTRA9B2Jre080WsySXNdNVw3yQsJGQUM59WfOPx5PTaAXEu8/JZfph3SmQ0Z1PWLDR4ZVh8Qp91DTtmMMTat2WRgiqjd2dXfNLg==") { Fail("kugou simulate sid mismatch"); return; }
+            if (edt.Length != 2904 || System.Security.Cryptography.SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(edt)).Aggregate("", (s, b) => s + b.ToString("x2")) != "ed85ff2bfd56eed2f83e7742fe16ed3cd0be6fd33019c8d7444c2e29d2fd9a2c") { Fail("kugou simulate edt mismatch"); return; }
+            object result2 = sim.Invoke(null, new object[] { "123", "0", "abc", "999", half, (long?)1700000000000L, oaepSeed });
+            if ((string)result2.GetType().GetField("Edt").GetValue(result2) != edt) { Fail("kugou simulate not deterministic"); return; }
+            object live = sim.Invoke(null, new object[] { "1", "", "", "", null, null, null });
+            string liveEdt = (string)live.GetType().GetField("Edt").GetValue(live);
+            string liveSid = (string)live.GetType().GetField("Sid").GetValue(live);
+            if (Convert.FromBase64String(liveEdt).Length % 16 != 0 || Convert.FromBase64String(liveSid).Length != 256) { Fail("kugou simulate default output shape"); return; }
+            Pass("kugou risk simulate matches pinned EDT/SID vectors and default shape");
         }
 
         /// <summary>An HTTP error body carries the real NetEase code even when the transport
