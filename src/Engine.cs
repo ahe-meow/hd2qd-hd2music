@@ -117,6 +117,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private string _islandCoverKey = "";
 
+	private string _islandCoverId = "";
+
 	private string _islandNextKey = "";
 
 	private string _islandNextId = "";
@@ -1172,6 +1174,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_miniKey = "";
 				_roomCoverKey = "";
 				_islandCoverKey = "";
+				_islandCoverId = "";
 				_islandNextKey = "";
 				_islandNextId = "";
 			}
@@ -1202,6 +1205,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_miniKey = "";
 				_roomCoverKey = "";
 				_islandCoverKey = "";
+				_islandCoverId = "";
 			}
 		}
 		CoverArt art = GetLocalArt(current, 160, thumbnail: false);
@@ -1263,6 +1267,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_coverPreviewKey = text2;
 					_miniKey = text3;
 					_islandCoverKey = islandKey;
+					// The key describes this track; a command changing the playing row before the
+					// next UpdateCovers must not pair the new id with this old packet.
+					_islandCoverId = IslandTrackIdLocked();
 				}
 			}
 		}
@@ -3901,9 +3908,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			rows.Add("list_id=" + Util.Clean(_currentListId));
 			rows.Add("track_first=" + _trackFirst.ToString(CultureInfo.InvariantCulture));
 			rows.Add("cover_loading=" + (_coverLoading ? "1" : "0"));
-			rows.Add("island_track_id=" + Util.Clean(IslandTrackIdLocked()));
-			rows.Add("island_next_id=" + Util.Clean(IslandNextIdLocked()));
-			rows.Add("island_cover_key=" + _islandCoverKey);
+			string islandBrowserTrackId = IslandTrackIdLocked();
+			rows.Add("island_track_id=" + Util.Clean(islandBrowserTrackId));
+			rows.Add("island_next_id=" + Util.Clean(_islandNextId));
+			rows.Add("island_cover_key=" + (string.Equals(_islandCoverId, islandBrowserTrackId, StringComparison.Ordinal)
+				? _islandCoverKey : ""));
 			rows.Add("island_next_key=" + _islandNextKey);
 			// 1.5.4's helper writes this row in both ncm_state.txt and ncm_browser.txt
 			rows.Add("stop_on_game_exit=" + (_stopOnGameExit ? "1" : "0"));
@@ -9532,6 +9541,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_miniKey = "";
 				_coverLoading = false;
 				_islandCoverKey = "";
+				_islandCoverId = "";
 				_islandNextKey = "";
 				_islandNextId = "";
 			}
@@ -9653,6 +9663,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			ApplySmtcOnlineLyrics(snapshot, rows);
 			snapshot.OnlineLyricRows = rows;
 			snapshot.OnlineLyricSource = provider;
+		}
+		else
+		{
+			// A snapshot reused from SmtcFollow's timeout cache must not keep old online rows
+			// when the next poll no longer applies them (player lyrics / switch off / miss).
+			snapshot.OnlineLyricRows = null;
+			snapshot.OnlineLyricSource = "";
 		}
 		return snapshot;
 	}
@@ -10591,8 +10608,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				text4 = _miniKey;
 				coverLoading = _coverLoading;
 				islandTrackId = IslandTrackIdLocked();
-				islandNextId = IslandNextIdLocked();
-				islandCoverKey = _islandCoverKey;
+				islandNextId = _islandNextId;
+				islandCoverKey = string.Equals(_islandCoverId, islandTrackId, StringComparison.Ordinal)
+					? _islandCoverKey : "";
 				islandNextKey = _islandNextKey;
 				lyricSource = _lyricSource;
 				podcastChannel = _podcastChannel;

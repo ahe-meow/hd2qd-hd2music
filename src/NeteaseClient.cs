@@ -772,9 +772,6 @@ public sealed class NeteaseClient
 		return LyricsFor(song, null);
 	}
 
-	/// <summary>When <paramref name="stillCurrent"/> is supplied it is re-checked before every
-	/// network step, so a newer play request or Stop can cut a slow opt-in lookup short instead
-	/// of holding the single command worker through all six sequential HTTP calls.</summary>
 	/// <summary>Lyric provider of the last LyricsFor call on this thread: "netease",
 	/// the fallback provider ("qq"/"lrclib") or "". 1.5.7 reads it as lyric_source.</summary>
 	[ThreadStatic]
@@ -789,6 +786,9 @@ public sealed class NeteaseClient
 		return fallbackRows > 0 && !string.IsNullOrEmpty(fallbackProvider) ? fallbackProvider : "";
 	}
 
+	/// <summary>When <paramref name="stillCurrent"/> is supplied it is re-checked before every
+	/// network step, so a newer play request or Stop can cut a slow opt-in lookup short instead
+	/// of holding the single command worker through all six sequential HTTP calls.</summary>
 	public List<LyricLine> LyricsFor(string song, Func<bool> stillCurrent)
 	{
 		LastLyricsSource = "";

@@ -8936,6 +8936,23 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
 
+                // A command landing between UpdateCovers and the snapshot must never pair the new
+                // current id with the previous track's cover key, nor a new next id with the old
+                // next packet: the snapshot publishes the stored next identity with its key and
+                // suppresses the current key until UpdateCovers rewrites it.
+                index.SetValue(engine, 1);
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                string raced = File.ReadAllText(browserFile);
+                Func<string, bool> hasLine = wanted => System.Text.RegularExpressions.Regex.IsMatch(
+                    raced, "(?m)^" + System.Text.RegularExpressions.Regex.Escape(wanted) + "$");
+                if (!hasLine("island_track_id=list-1|2|b1") || !hasLine("island_cover_key=")
+                    || !hasLine("island_next_id=list-1|2|b1") || !hasLine("island_next_key=" + keyB))
+                {
+                    Fail("1.5.7 island data: a snapshot between tracks must not pair a new id with a stale cover key:\n" + raced);
+                    return;
+                }
+
                 // Advance to the last track: no next id/key, current now carries B's packet.
                 index.SetValue(engine, 1);
                 refresh();
@@ -9275,6 +9292,16 @@ namespace Hd2Qd.HD2Music.Verify
                     || !body.Contains("smtc_cue=2\t9.000\t200.000\t0\t第三句\t\t"))
                 {
                     Fail("1.5.7 lyric timeline: SMTC Publish must carry smtc_album, lyric_source and smtc_cue:\n" + body);
+                    return;
+                }
+                // A snapshot reused from the timeout cache must drop stale online fields when the
+                // next poll no longer applies them (player lyrics arrived / lookup turned off).
+                snapshotType.GetField("HasPlayerLyric").SetValue(overlaid, true);
+                object cleared = stepSmtc.Invoke(engine, new object[] { overlaid });
+                if (onlineRowsField.GetValue(cleared) != null
+                    || !string.IsNullOrEmpty(onlineSourceField.GetValue(cleared) as string))
+                {
+                    Fail("1.5.7 lyric timeline: a reused SMTC snapshot must clear stale online lyric rows/source");
                     return;
                 }
                 Pass("1.5.7 lyric timeline: cues, fast flags, source, smtc_album and smtc_cue are pinned");
