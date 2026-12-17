@@ -26,3 +26,9 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+`src/KugouCrypto.cs`, `src/KugouRisk.cs`, `src/KugouClient.cs` and `src/KugouDevice.cs`
+port protocol constants and algorithms from KuGouMusicApi v1.6.3
+(https://github.com/MakcRe/KuGouMusicApi, commit 43136d7), MIT License,
+Copyright (c) 2023 MakcRe. No source files are copied verbatim; the MIT License text
+above applies.
