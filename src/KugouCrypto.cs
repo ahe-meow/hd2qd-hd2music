@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.IO.Compression;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
@@ -516,5 +518,51 @@ internal static class KugouCrypto
 		Array.Copy(maskedSeed, 0, em, 1, hashLength);
 		Array.Copy(maskedDb, 0, em, 1 + hashLength, maskedDb.Length);
 		return Convert.ToBase64String(RawRsa(key, em));
+	}
+
+	static readonly byte[] KrcXorKey = { 64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105 };
+
+	/// <summary>KRC lyrics: base64, drop the 4-byte header, XOR with the 16-byte key, then
+	/// zlib inflate (upstream util/util.js decodeLyrics).</summary>
+	public static string DecodeKrc(string base64)
+	{
+		byte[] bytes;
+		try
+		{
+			bytes = Convert.FromBase64String(base64 ?? "");
+		}
+		catch
+		{
+			return "";
+		}
+		if (bytes.Length <= 4)
+		{
+			return "";
+		}
+		byte[] data = new byte[bytes.Length - 4];
+		for (int i = 0; i < data.Length; i++)
+		{
+			data[i] = (byte)(bytes[4 + i] ^ KrcXorKey[i % KrcXorKey.Length]);
+		}
+		int offset = 0;
+		// pako.inflate expects the zlib wrapper; DeflateStream expects raw deflate.
+		if (data.Length > 2 && (data[0] & 0x0f) == 8 && ((data[0] << 8) | data[1]) % 31 == 0)
+		{
+			offset = (data[1] & 0x20) != 0 ? 6 : 2;
+		}
+		try
+		{
+			using (var input = new MemoryStream(data, offset, data.Length - offset))
+			using (var deflate = new DeflateStream(input, CompressionMode.Decompress))
+			using (var output = new MemoryStream())
+			{
+				deflate.CopyTo(output);
+				return Encoding.UTF8.GetString(output.ToArray());
+			}
+		}
+		catch
+		{
+			return "";
+		}
 	}
 }

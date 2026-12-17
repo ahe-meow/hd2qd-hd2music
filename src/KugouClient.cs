@@ -600,4 +600,132 @@ public sealed class KugouClient
 		KugouRequest request = BuildRequest(GatewayHttp, "/v6/priv_url", "POST", null, data, "android", "tracker.kugou.com", null, false, false, false, out _);
 		return Send(request, "/v6/priv_url").Body;
 	}
+
+	// --- catalog / stream / lyrics (module/search.js, song_url.js, search_lyric.js, lyric.js) ---
+
+	public Dictionary<string, object> SearchSongs(string keyword, int page = 1, int pageSize = 30)
+	{
+		var query = new Dictionary<string, object>
+		{
+			{ "keyword", keyword ?? "" },
+			{ "page", page < 1 ? 1 : page },
+			{ "pagesize", pageSize < 1 ? 30 : pageSize },
+			{ "platform", "AndroidFilter" },
+			{ "iscorrection", 1 },
+			{ "privilegefilter", 0 },
+			{ "area_code", 1 },
+			{ "dopicfull", 1 }
+		};
+		if (Lite)
+		{
+			query["clientver"] = 201;
+		}
+		KugouRequest request = BuildRequest(GatewayHttps, "/v2/search/song", "GET", query, null, "android", "complexsearch.kugou.com", null, false, false, false, out _);
+		return Send(request, "/v2/search/song").Body;
+	}
+
+	public Dictionary<string, object> SongUrl(string hash, long albumId = 0, long albumAudioId = 0, string quality = "128", bool freePart = true)
+	{
+		var query = new Dictionary<string, object>
+		{
+			{ "album_id", albumId },
+			{ "area_code", 1 },
+			{ "hash", (hash ?? "").ToLowerInvariant() },
+			{ "ssa_flag", "is_fromtrack" },
+			{ "version", 11430 },
+			{ "page_id", Lite ? 967177915 : 151369488 },
+			{ "quality", string.IsNullOrEmpty(quality) ? "128" : quality },
+			{ "album_audio_id", albumAudioId },
+			{ "behavior", "play" },
+			{ "pid", Lite ? 411 : 2 },
+			{ "cmd", 26 },
+			{ "pidversion", 3001 },
+			{ "IsFreePart", freePart ? 1 : 0 },
+			{ "ppage_id", Lite ? "356753938,823673182,967485191" : "463467626,350369493,788954147" },
+			{ "cdnBackup", 1 },
+			{ "module", "" },
+			{ "clientver", 11430 }
+		};
+		KugouRequest request = BuildRequest(GatewayHttps, "/v5/url", "GET", query, null, "android", "trackercdn.kugou.com", null, true, true, false, out _);
+		return Send(request, "/v5/url").Body;
+	}
+
+	public Dictionary<string, object> SearchLyric(string hash, int durationSec, string keyword, long albumAudioId = 0)
+	{
+		var query = new Dictionary<string, object>
+		{
+			{ "album_audio_id", albumAudioId },
+			{ "appid", AppId },
+			{ "clientver", ClientVer },
+			{ "duration", durationSec },
+			{ "hash", hash ?? "" },
+			{ "keyword", keyword ?? "" },
+			{ "lrctxt", 1 },
+			{ "man", "no" }
+		};
+		KugouRequest request = BuildRequest("https://lyrics.kugou.com", "/v1/search", "GET", query, null, "android", null, null, false, true, true, out _);
+		return Send(request, "/v1/search").Body;
+	}
+
+	public Dictionary<string, object> LyricDownload(string id, string accessKey, string fmt = "krc", string client = "android")
+	{
+		var query = new Dictionary<string, object>
+		{
+			{ "ver", 1 },
+			{ "client", string.IsNullOrEmpty(client) ? "android" : client },
+			{ "id", id ?? "" },
+			{ "accesskey", accessKey ?? "" },
+			{ "fmt", string.IsNullOrEmpty(fmt) ? "krc" : fmt },
+			{ "charset", "utf8" }
+		};
+		KugouRequest request = BuildRequest("https://lyrics.kugou.com", "/download", "GET", query, null, "android", null, null, false, false, false, out _);
+		return Send(request, "/download").Body;
+	}
+
+	/// <summary>Lyric search by hash, then download the first candidate as KRC and parse it.
+	/// Returns an empty list on any miss so the caller can fall back to OnlineLyricFallback.</summary>
+	public List<LyricLine> LyricsFor(string hash, int durationSec, string keyword, long albumAudioId = 0)
+	{
+		try
+		{
+			Dictionary<string, object> search = SearchLyric(hash, durationSec, keyword, albumAudioId);
+			List<object> candidates = Util.List(search.ContainsKey("candidates") ? search["candidates"] : null);
+			if (candidates.Count == 0)
+			{
+				return new List<LyricLine>();
+			}
+			Dictionary<string, object> first = Util.Obj(candidates[0]);
+			string id = first == null ? "" : Util.Str(first, "id", "");
+			string accessKey = first == null ? "" : Util.Str(first, "accesskey", "");
+			if (string.IsNullOrEmpty(id))
+			{
+				return new List<LyricLine>();
+			}
+			Dictionary<string, object> lyric = LyricDownload(id, accessKey, "krc");
+			string content = Util.Str(lyric, "content", "");
+			if (string.IsNullOrEmpty(content))
+			{
+				return new List<LyricLine>();
+			}
+			string text;
+			if (Util.Long(lyric, "contenttype", 0L) == 0L)
+			{
+				text = KugouCrypto.DecodeKrc(content);
+			}
+			else
+			{
+				try { text = Encoding.UTF8.GetString(Convert.FromBase64String(content)); }
+				catch { text = ""; }
+			}
+			if (string.IsNullOrEmpty(text))
+			{
+				return new List<LyricLine>();
+			}
+			return Lyrics.Krc(text);
+		}
+		catch
+		{
+			return new List<LyricLine>();
+		}
+	}
 }
