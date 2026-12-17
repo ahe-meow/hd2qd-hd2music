@@ -92,6 +92,12 @@ public sealed class UiState
 
 	public List<KugouAccountChoice> KugouAccounts = new List<KugouAccountChoice>();
 
+	public string KugouRiskEventId = "";
+	public string KugouRiskStage = "";
+	public string KugouRiskNotice = "";
+	public int KugouRiskType;
+	public string KugouRiskTxAppId = "";
+
 	public string SearchState = "";
 
 	public string SearchMore = "";

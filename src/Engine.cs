@@ -546,6 +546,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _kgSmsPhone = "";
 	private string _kgSmsCode = "";
 	private readonly List<KugouAccountChoice> _kgAccounts = new List<KugouAccountChoice>();
+	private string _kgRiskEventId = "";
+	private string _kgRiskStage = "";
+	private string _kgRiskNotice = "";
+	private int _kgRiskType;
+	private string _kgRiskTxAppId = "";
+	private Action _kgRiskRetry;
+	private Func<bool> _kgRiskStillCurrent;
+	private int _kgRiskSerial;
 	private long _kgAuthGeneration;
 
 	private string _searchState = "";
@@ -5647,6 +5655,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				KugouQrNotice = _kgQrNotice,
 				KugouLoginNotice = _kgLoginNotice,
 				KugouAccounts = new List<KugouAccountChoice>(_kgAccounts),
+				KugouRiskEventId = _kgRiskEventId,
+				KugouRiskStage = _kgRiskStage,
+				KugouRiskNotice = _kgRiskNotice,
+				KugouRiskType = _kgRiskType,
+				KugouRiskTxAppId = _kgRiskTxAppId,
 				SearchState = _searchState,
 				SearchMore = _searchMore,
 				SearchOffset = _searchOffset,
@@ -8296,6 +8309,247 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 			}
 		});
+	}
+
+	internal static string KugouRiskEventId(Exception ex)
+	{
+		KugouApiException api = ex as KugouApiException;
+		if (api == null || api.Response == null)
+		{
+			return "";
+		}
+		if (!string.IsNullOrEmpty(api.Response.SsaCode))
+		{
+			return api.Response.SsaCode;
+		}
+		return api.Response.Body == null ? "" : Util.Str(api.Response.Body, "ssaCode", "");
+	}
+
+	/// <summary>verify chain: GetVerifyInfo -> SideDt; the retry only runs while stillCurrent holds.</summary>
+	bool HandleKugouRisk(Exception ex, Func<bool> stillCurrent, Action retry)
+	{
+		string eventId = KugouRiskEventId(ex);
+		if (string.IsNullOrEmpty(eventId))
+		{
+			return false;
+		}
+		int serial;
+		lock (_lock)
+		{
+			serial = ++_kgRiskSerial;
+			_kgRiskEventId = eventId;
+			_kgRiskStage = "preparing";
+			_kgRiskType = 0;
+			_kgRiskTxAppId = "";
+			_kgRiskNotice = "酷狗要求安全验证，请完成验证后重试";
+			_kgRiskRetry = retry;
+			_kgRiskStillCurrent = stillCurrent;
+			_notice = _kgRiskNotice;
+		}
+		Post(delegate
+		{
+			LoadKugouRiskInfo(serial, eventId);
+		});
+		return true;
+	}
+
+	void LoadKugouRiskInfo(int serial, string eventId)
+	{
+		bool openPage = false;
+		try
+		{
+			Dictionary<string, object> body = Kugou.GetVerifyInfo(eventId);
+			Dictionary<string, object> data = Util.Obj(body != null && body.ContainsKey("data") ? body["data"] : null);
+			int vType = (int)Util.Long(data, "v_type", 23L);
+			string tx = Util.Str(data, "txappid", "");
+			lock (_lock)
+			{
+				if (serial != _kgRiskSerial || eventId != _kgRiskEventId)
+				{
+					return;
+				}
+				_kgRiskType = vType;
+				_kgRiskTxAppId = tx;
+				if (vType == 32)
+				{
+					_kgRiskStage = "need_code";
+					_kgRiskNotice = "请输入短信验证码";
+				}
+				else
+				{
+					_kgRiskStage = "need_captcha";
+					_kgRiskNotice = "请在浏览器完成验证，然后把显示的验证字符串粘贴到这里";
+					openPage = tx.Length > 0;
+				}
+				_notice = _kgRiskNotice;
+			}
+		}
+		catch (Exception ex)
+		{
+			lock (_lock)
+			{
+				if (serial == _kgRiskSerial && eventId == _kgRiskEventId)
+				{
+					_kgRiskStage = "failed";
+					_kgRiskNotice = "无法获取酷狗验证信息：" + ex.Message;
+					_notice = _kgRiskNotice;
+				}
+			}
+			return;
+		}
+		if (openPage)
+		{
+			OpenKugouRiskPage();
+		}
+	}
+
+	public void KugouRiskSubmit(string code)
+	{
+		string eventId;
+		int type;
+		int serial;
+		string value = (code ?? "").Trim();
+		lock (_lock)
+		{
+			eventId = _kgRiskEventId;
+			type = _kgRiskType;
+			serial = _kgRiskSerial;
+			if (string.IsNullOrEmpty(eventId))
+			{
+				return;
+			}
+			if (value.Length == 0)
+			{
+				_kgRiskStage = "failed";
+				_kgRiskNotice = type == 32 ? "请输入短信验证码" : "请输入验证码";
+				return;
+			}
+			_kgRiskStage = "verifying";
+			_kgRiskNotice = "正在提交验证…";
+		}
+		Post(delegate
+		{
+			try
+			{
+				Kugou.SideDt(eventId, type, value);
+			}
+			catch (Exception ex)
+			{
+				lock (_lock)
+				{
+					if (serial == _kgRiskSerial && eventId == _kgRiskEventId)
+					{
+						_kgRiskStage = "failed";
+						_kgRiskNotice = "酷狗验证失败：" + ex.Message;
+						_notice = _kgRiskNotice;
+					}
+				}
+				return;
+			}
+			Action retry;
+			Func<bool> current;
+			lock (_lock)
+			{
+				if (serial != _kgRiskSerial || eventId != _kgRiskEventId)
+				{
+					return;
+				}
+				retry = _kgRiskRetry;
+				current = _kgRiskStillCurrent;
+				ClearKugouRiskLocked();
+				_notice = "酷狗验证成功，正在重试…";
+			}
+			if (retry != null && (current == null || current()))
+			{
+				try
+				{
+					retry();
+				}
+				catch
+				{
+				}
+			}
+		});
+	}
+
+	public void KugouRiskCancel()
+	{
+		lock (_lock)
+		{
+			if (string.IsNullOrEmpty(_kgRiskEventId))
+			{
+				return;
+			}
+			string notice = _notice;
+			ClearKugouRiskLocked();
+			if (notice == "酷狗要求安全验证，请完成验证后重试" || notice == "正在获取酷狗验证信息…"
+				|| notice == "酷狗验证成功，正在重试…" || notice == "请在浏览器完成验证，然后把显示的验证字符串粘贴到这里"
+				|| notice == "请输入短信验证码" || notice == "正在提交验证…"
+				|| notice.StartsWith("无法获取酷狗验证信息：", StringComparison.Ordinal)
+				|| notice.StartsWith("酷狗验证失败：", StringComparison.Ordinal))
+			{
+				_notice = "";
+			}
+		}
+	}
+
+	void ClearKugouRiskLocked()
+	{
+		_kgRiskSerial++;
+		_kgRiskEventId = "";
+		_kgRiskStage = "";
+		_kgRiskNotice = "";
+		_kgRiskType = 0;
+		_kgRiskTxAppId = "";
+		_kgRiskRetry = null;
+		_kgRiskStillCurrent = null;
+	}
+
+	public void OpenKugouRiskPage()
+	{
+		string tx;
+		lock (_lock)
+		{
+			tx = _kgRiskTxAppId;
+		}
+		if (string.IsNullOrEmpty(tx))
+		{
+			return;
+		}
+		try
+		{
+			Util.AtomicWrite(RiskPagePath, RiskPageHtml(tx));
+			Process.Start(new ProcessStartInfo(RiskPagePath) { UseShellExecute = true });
+		}
+		catch
+		{
+		}
+	}
+
+	string RiskPagePath => Path.Combine(Root, "kg_verify.html");
+
+	internal static string RiskPageHtml(string txAppId)
+	{
+		var clean = new StringBuilder();
+		foreach (char ch in txAppId ?? "")
+		{
+			if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_' || ch == '-')
+			{
+				clean.Append(ch);
+			}
+		}
+		string appid = clean.ToString();
+		return "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Kugou verify</title>\n"
+			+ "<body style=\"font-family:sans-serif;padding:24px\">\n"
+			+ "<h3>Kugou verification</h3>\n"
+			+ "<p>Complete the captcha. The code appears below and is copied to the clipboard.</p>\n"
+			+ "<textarea id=\"out\" style=\"width:100%;height:90px\"></textarea>\n"
+			+ "<script src=\"https://turing.captcha.qcloud.com/TCaptcha.js\"></script>\n"
+			+ "<script>\n"
+			+ "var appid = \"" + appid + "\";\n"
+			+ "function run(){ new TencentCaptcha(appid, function(res){ if (res.ret === 0 && res.ticket && res.randstr) { var s = 'KGCodeTX|' + JSON.stringify({ticket: res.ticket, randstr: res.randstr, txappid: appid}); document.getElementById('out').value = s; try { document.getElementById('out').select(); document.execCommand('copy'); } catch(e){} } }).show(); }\n"
+			+ "if (window.TencentCaptcha) run(); else window.addEventListener('load', run);\n"
+			+ "</script></body>\n";
 	}
 
 	public void RadioDirectory()

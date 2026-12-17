@@ -2098,6 +2098,29 @@ namespace Hd2Qd.HD2Music.Verify
                 || !loginText.Contains("_kgAccountHost") || !loginText.Contains("KugouChooseAccount(")
                 || !viewSource.Contains("\"登录酷狗\""))
             { Fail("kugou login UX wiring (accounts, tooltip, QR poll notice) is missing"); return; }
+            MethodInfo riskId = engineType.GetMethod("KugouRiskEventId", BindingFlags.NonPublic | BindingFlags.Static);
+            if (riskId == null) { Fail("Engine.KugouRiskEventId is missing"); return; }
+            Type kgApiT = asm.GetType("Hd2Qd.HD2Music.KugouApiException", true);
+            Type kgRespT2 = asm.GetType("Hd2Qd.HD2Music.KugouResponse", true);
+            object resp1 = Activator.CreateInstance(kgRespT2);
+            kgRespT2.GetField("SsaCode").SetValue(resp1, "evt9");
+            object api1 = Activator.CreateInstance(kgApiT, new object[] { "x", (int?)20028, "", resp1 });
+            if ((string)riskId.Invoke(null, new object[] { api1 }) != "evt9") { Fail("KugouRiskEventId must read Response.SsaCode"); return; }
+            object resp2 = Activator.CreateInstance(kgRespT2);
+            kgRespT2.GetField("Body").SetValue(resp2, new Dictionary<string, object> { { "ssaCode", "E7" } });
+            object api2 = Activator.CreateInstance(kgApiT, new object[] { "x", (int?)20028, "", resp2 });
+            if ((string)riskId.Invoke(null, new object[] { api2 }) != "E7") { Fail("KugouRiskEventId must fall back to body ssaCode"); return; }
+            if ((string)riskId.Invoke(null, new object[] { new InvalidOperationException("x") }) != "") { Fail("KugouRiskEventId must ignore non-Kugou exceptions"); return; }
+            MethodInfo riskHtml = engineType.GetMethod("RiskPageHtml", BindingFlags.NonPublic | BindingFlags.Static);
+            if (riskHtml == null) { Fail("Engine.RiskPageHtml is missing"); return; }
+            string html = (string)riskHtml.Invoke(null, new object[] { "12345\"<x>'" });
+            if (!html.Contains("turing.captcha.qcloud.com/TCaptcha.js") || !html.Contains("KGCodeTX|") || !html.Contains("txappid")
+                || !html.Contains("12345x") || html.Contains("<x>"))
+            { Fail("RiskPageHtml must embed a sanitized txappid and the Tencent captcha loader"); return; }
+            foreach (string anchor in new[] { "HandleKugouRisk(", "KugouRiskSubmit(", "KugouRiskCancel(", "OpenKugouRiskPage(", "kg_verify.html", "KugouRiskStage = _kgRiskStage", "retry != null && (current == null || current())" })
+            {
+                if (!engine.Contains(anchor)) { Fail("risk engine wiring missing anchor: " + anchor); return; }
+            }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 
