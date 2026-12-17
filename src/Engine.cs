@@ -115,6 +115,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private bool _coverLoading;
 
+	private string _islandCoverKey = "";
+
+	private string _islandNextKey = "";
+
+	private string _islandNextId = "";
+
 	public static readonly string[] Qualities = new string[5] { "standard", "higher", "exhigh", "lossless", "hires" };
 
 	public static readonly string[] Orders = new string[4] { "order", "shuffle", "loop", "repeat" };
@@ -666,6 +672,58 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Stable identity of a queue row for 1.5.7's island swap animation: the game
+	/// compares it across frames and expects the previous island_next_id to equal the new
+	/// island_track_id when that track starts playing.</summary>
+	static string IslandTrackId(string listId, int index, Track track)
+	{
+		return (listId ?? "") + "|" + (index + 1).ToString(CultureInfo.InvariantCulture) + "|"
+			+ ((track == null || track.Id == null) ? "" : track.Id);
+	}
+
+	/// <summary>The row that plays next without consuming the shuffle plan. repeat and FM have
+	/// no preview (FM is a stream); loop wraps to row 0 at the tail; play-next wins when set.
+	/// Caller holds _lock.</summary>
+	int NextIslandIndexLocked()
+	{
+		if (_index < 0 || _index >= _queueTracks.Count || _queueTracks.Count == 0)
+		{
+			return -1;
+		}
+		if (_order == "repeat" || _currentListId == "fm")
+		{
+			return -1;
+		}
+		if (_priorityNext.HasValue && _priorityNext.Value >= 0 && _priorityNext.Value < _queueTracks.Count
+			&& _priorityNext.Value != _index)
+		{
+			return _priorityNext.Value;
+		}
+		List<int> upcoming = UpcomingLocked();
+		if (upcoming.Count > 0)
+		{
+			return upcoming[0];
+		}
+		if (_order == "loop" && _queueTracks.Count > 1)
+		{
+			return 0;
+		}
+		return -1;
+	}
+
+	string IslandTrackIdLocked()
+	{
+		Track current = _index >= 0 && _index < _queueTracks.Count ? _queueTracks[_index] : null;
+		return current == null ? "" : IslandTrackId(_currentListId, _index, current);
+	}
+
+	string IslandNextIdLocked()
+	{
+		int next = NextIslandIndexLocked();
+		return next >= 0 && next < _queueTracks.Count
+			? IslandTrackId(_currentListId, next, _queueTracks[next]) : "";
+	}
+
 	List<int> UpcomingLocked()
 	{
 		var rows = new List<int>();
@@ -768,6 +826,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			lock (_lock)
 			{
 				return _miniKey;
+			}
+		}
+	}
+
+	private string IslandKey
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _islandCoverKey;
+			}
+		}
+	}
+
+	private string IslandNextKey
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _islandNextKey;
 			}
 		}
 	}
@@ -1072,6 +1152,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverPreviewKey = "";
 				_miniKey = "";
 				_roomCoverKey = "";
+				_islandCoverKey = "";
+				_islandNextKey = "";
+				_islandNextId = "";
 			}
 		}
 		Track current;
@@ -1099,6 +1182,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverTextureKey = "";
 				_miniKey = "";
 				_roomCoverKey = "";
+				_islandCoverKey = "";
 			}
 		}
 		CoverArt art = GetLocalArt(current, 160, thumbnail: false);
@@ -1123,6 +1207,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			string text2 = TextureKey(art.Texture);
 			string text3 = TextureKey(art.Mini);
+			string islandKey = TextureKey(art.Island);
 			try
 			{
 				if (!string.IsNullOrEmpty(text2) && text2 != CoverTextureKey)
@@ -1137,6 +1222,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				if (!string.IsNullOrEmpty(text3) && text3 != MiniKey)
 				{
 					Util.AtomicWrite(ModPath("ncm_mini_cover.dat"), art.Mini);
+				}
+				if (!string.IsNullOrEmpty(islandKey) && islandKey != IslandKey)
+				{
+					Util.AtomicWrite(ModPath("ncm_island_current.dat"), art.Island);
 				}
 			}
 			catch
@@ -1154,6 +1243,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_coverTextureKey = text2;
 					_coverPreviewKey = text2;
 					_miniKey = text3;
+					_islandCoverKey = islandKey;
 				}
 			}
 		}
@@ -1185,6 +1275,49 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					}
 					catch
 					{
+					}
+				}
+			}
+		}
+		// 1.5.7 island preview: the non-consuming next row's round cover packet.
+		int nextIslandIndex;
+		Track nextIslandTrack;
+		string nextIslandId;
+		lock (_lock)
+		{
+			nextIslandIndex = NextIslandIndexLocked();
+			nextIslandTrack = nextIslandIndex >= 0 && nextIslandIndex < _queueTracks.Count
+				? _queueTracks[nextIslandIndex] : null;
+			nextIslandId = nextIslandTrack == null ? ""
+				: IslandTrackId(_currentListId, nextIslandIndex, nextIslandTrack);
+			if (_islandNextId != nextIslandId)
+			{
+				_islandNextId = nextIslandId;
+				_islandNextKey = "";
+			}
+		}
+		if (nextIslandTrack != null)
+		{
+			CoverArt nextIslandArt = GetLocalArt(nextIslandTrack, 160, thumbnail: false);
+			if (nextIslandArt == null)
+			{
+				nextIslandArt = GetArt(nextIslandTrack.CoverUrl ?? "", 160, thumbnail: false);
+			}
+			string nextIslandKey = (nextIslandArt != null) ? TextureKey(nextIslandArt.Island) : "";
+			if (!string.IsNullOrEmpty(nextIslandKey) && nextIslandKey != IslandNextKey)
+			{
+				try
+				{
+					Util.AtomicWrite(ModPath("ncm_island_next.dat"), nextIslandArt.Island);
+				}
+				catch
+				{
+				}
+				lock (_lock)
+				{
+					if (!_smtcFollow && _islandNextId == nextIslandId)
+					{
+						_islandNextKey = nextIslandKey;
 					}
 				}
 			}
@@ -3665,6 +3798,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			rows.Add("list_id=" + Util.Clean(_currentListId));
 			rows.Add("track_first=" + _trackFirst.ToString(CultureInfo.InvariantCulture));
 			rows.Add("cover_loading=" + (_coverLoading ? "1" : "0"));
+			rows.Add("island_track_id=" + Util.Clean(IslandTrackIdLocked()));
+			rows.Add("island_next_id=" + Util.Clean(IslandNextIdLocked()));
+			rows.Add("island_cover_key=" + _islandCoverKey);
+			rows.Add("island_next_key=" + _islandNextKey);
 			// 1.5.4's helper writes this row in both ncm_state.txt and ncm_browser.txt
 			rows.Add("stop_on_game_exit=" + (_stopOnGameExit ? "1" : "0"));
 			rows.Add("queue_revision=" + _queueRevision.ToString(CultureInfo.InvariantCulture));
@@ -9209,6 +9346,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					File.Delete(path);
 				}
 				File.Delete(ModPath("ncm_mini_cover.dat"));
+				File.Delete(ModPath("ncm_island_current.dat"));
+				File.Delete(ModPath("ncm_island_next.dat"));
 			}
 			catch
 			{
@@ -9225,6 +9364,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverTextureKey = "";
 				_miniKey = "";
 				_coverLoading = false;
+				_islandCoverKey = "";
+				_islandNextKey = "";
+				_islandNextId = "";
 			}
 			_nextSmtcTry = DateTime.MinValue;
 		}
@@ -10136,6 +10278,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string text3 = "";
 		string text4 = "";
 		bool coverLoading = false;
+		string islandTrackId = "";
+		string islandNextId = "";
+		string islandCoverKey = "";
+		string islandNextKey = "";
 		string previewRevision = "";
 		string state;
 		string account;
@@ -10259,6 +10405,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				text3 = _coverTextureKey;
 				text4 = _miniKey;
 				coverLoading = _coverLoading;
+				islandTrackId = IslandTrackIdLocked();
+				islandNextId = IslandNextIdLocked();
+				islandCoverKey = _islandCoverKey;
+				islandNextKey = _islandNextKey;
 				podcastChannel = _podcastChannel;
 				podcastFilter = _podcastFilter;
 				podcastFilterSerial = _podcastFilterSerial;
@@ -10440,7 +10590,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			"cover_key=" + text2,
 			"cover_texture_key=" + text3,
 			"mini_texture_key=" + text4,
-			"cover_loading=" + (coverLoading ? "1" : "0")
+			"cover_loading=" + (coverLoading ? "1" : "0"),
+			"island_track_id=" + Util.Clean(islandTrackId),
+			"island_next_id=" + Util.Clean(islandNextId),
+			"island_cover_key=" + islandCoverKey,
+			"island_next_key=" + islandNextKey
 		};
 		list8.AddRange(localStateRows);
 		list8.Add("resume_title=" + Util.Clean(_resumeTitle));

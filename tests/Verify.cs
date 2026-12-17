@@ -877,6 +877,7 @@ namespace Hd2Qd.HD2Music.Verify
             Check154Handshake(asm);
             Check156Handshake(asm);
             Check157Handshake(asm);
+            Check157IslandData(asm);
             CheckF7BrowserRevisionSync(asm);
             CheckCoverLoadingState(asm);
             CheckFmResetsLoopOrder(asm);
@@ -962,6 +963,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.4 handshake", () => Check154Handshake(asm));
             gate("1.5.6 handshake", () => Check156Handshake(asm));
             gate("1.5.7 handshake", () => Check157Handshake(asm));
+            gate("1.5.7 island data", () => Check157IslandData(asm));
             gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
             gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
@@ -8783,6 +8785,201 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("1.5.6 F7 contract: search/radio/podcast/recommend rows, current-row marker, palette preview and 16-band spectrum stay aligned");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.7's Dynamic Island consumes four state rows (island_track_id,
+        /// island_next_id, island_cover_key, island_next_key) and two pre-clipped round cover
+        /// packets (ncm_island_current.dat / ncm_island_next.dat: 65-byte key header + 4x4
+        /// tiles of 22x22 RGBA = 41409 bytes, circular alpha baked in). Pin the packet geometry
+        /// and the publication rules: stable per-track id, non-consuming next peek, empty next
+        /// at the queue tail / repeat / FM, cleared keys and files on SMTC follow.</summary>
+        static void Check157IslandData(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type coverType = asm.GetType("Hd2Qd.HD2Music.CoverService", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo islandField = coverArtType?.GetField("Island");
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", f);
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo setFollow = engineType.GetMethod("SetSmtcFollow");
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            FieldInfo artCache = engineType.GetField("_artCache", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo currentListId = engineType.GetField("_currentListId", f);
+            FieldInfo order = engineType.GetField("_order", f);
+            if (islandField == null || updateCovers == null || publish == null || publishBrowser == null
+                || command == null || setFollow == null || browserAt == null || artCache == null
+                || queue == null || index == null || currentListId == null || order == null
+                || coverType == null || trackType == null || coverArtType == null || playerType == null)
+            {
+                Fail("1.5.7 island data: Engine/CoverArt/CoverService seams are missing");
+                return;
+            }
+
+            // 1) Real WIC decode must emit the 41409-byte round packet: 64-hex key + newline +
+            // 16 base64 tiles of 22x22 RGBA, circle alpha baked into the corners.
+            var target = new System.Windows.Media.Imaging.RenderTargetBitmap(16, 16, 96, 96, PixelFormats.Pbgra32);
+            var rect = new System.Windows.Shapes.Rectangle { Width = 16, Height = 16, Fill = Brushes.Red };
+            rect.Arrange(new Rect(0, 0, 16, 16));
+            target.Render(rect);
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(target));
+            byte[] png;
+            using (var ms = new MemoryStream())
+            {
+                encoder.Save(ms);
+                png = ms.ToArray();
+            }
+            object decoded = coverType.GetMethod("LoadBytes", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { png, 160, false });
+            byte[] island = (byte[])islandField.GetValue(decoded);
+            if (island == null || island.Length != 41409 || island[64] != 10
+                || !System.Text.RegularExpressions.Regex.IsMatch(Encoding.ASCII.GetString(island, 0, 64), "^[0-9a-f]{64}$"))
+            {
+                Fail("1.5.7 island packet must be a 64-hex key + newline + 16 tiles (41409 bytes), got "
+                    + (island == null ? "null" : island.Length.ToString()));
+                return;
+            }
+            Func<int, byte[]> tileOf = number => Convert.FromBase64String(
+                Encoding.ASCII.GetString(island, 65 + number * 2584, 2584));
+            byte[] corner = tileOf(0);
+            byte[] inner = tileOf(5);
+            if (corner.Length != 1936 || inner.Length != 1936
+                || corner[3] != 0 || inner[3] != 255
+                || corner[(21 * 22 + 21) * 4 + 3] != 255)
+            {
+                Fail("1.5.7 island packet must pre-clip the circle into tile alpha: corner alpha=" + corner[3]
+                    + " inner alpha=" + inner[3]);
+                return;
+            }
+
+            // 2) Engine publication: current + next island identity/keys/files, then empty next
+            // at the tail / repeat / FM, loop wrap keeps a real next, SMTC follow clears files.
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-island-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                string urlA = "https://p1.music.126.net/island-a.jpg";
+                string urlB = "https://p1.music.126.net/island-b.jpg";
+                object trackA = CreateRow(trackType, "Id", "a1", "Title", "岛一", "Artist", "歌手", "CoverUrl", urlA);
+                object trackB = CreateRow(trackType, "Id", "b1", "Title", "岛二", "Artist", "歌手", "CoverUrl", urlB);
+                var tracks = (System.Collections.IList)queue.GetValue(engine);
+                tracks.Add(trackA);
+                tracks.Add(trackB);
+                index.SetValue(engine, 0);
+                currentListId.SetValue(engine, "list-1");
+                Func<string, string, object> seed = (key, ch) =>
+                {
+                    object art = Activator.CreateInstance(coverArtType);
+                    coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(new string(ch[0], 96)));
+                    coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
+                    coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
+                    coverArtType.GetField("Tiles").SetValue(art, "00");
+                    byte[] packet = Encoding.ASCII.GetBytes(new string(ch[1], 64) + "\n" + new string(ch[1], 31));
+                    islandField.SetValue(art, packet);
+                    artCache.FieldType.GetMethod("Set").Invoke(artCache.GetValue(engine), new object[] { key, art, false });
+                    return art;
+                };
+                seed(urlA + "|160|f", "ti");
+                seed(urlB + "|160|f", "uj");
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                string browserFile = Path.Combine(root, "ncm_browser.txt");
+                Func<string, bool> rowIs = line => System.Text.RegularExpressions.Regex.IsMatch(
+                    File.ReadAllText(stateFile), "(?m)^" + System.Text.RegularExpressions.Regex.Escape(line) + "$");
+                Action refresh = () =>
+                {
+                    updateCovers.Invoke(engine, null);
+                    browserAt.SetValue(engine, DateTime.MinValue);
+                    publish.Invoke(engine, null);
+                    publishBrowser.Invoke(engine, null);
+                };
+                refresh();
+                string keyA = new string('i', 64);
+                string keyB = new string('j', 64);
+                byte[] packetA = Encoding.ASCII.GetBytes(keyA + "\n" + new string('i', 31));
+                byte[] packetB = Encoding.ASCII.GetBytes(keyB + "\n" + new string('j', 31));
+                string currentFile = Path.Combine(root, "ncm_island_current.dat");
+                string nextFile = Path.Combine(root, "ncm_island_next.dat");
+                if (!rowIs("island_track_id=list-1|1|a1") || !rowIs("island_next_id=list-1|2|b1")
+                    || !rowIs("island_cover_key=" + keyA) || !rowIs("island_next_key=" + keyB)
+                    || !File.Exists(currentFile) || !File.Exists(nextFile)
+                    || !File.ReadAllBytes(currentFile).SequenceEqual(packetA)
+                    || !File.ReadAllBytes(nextFile).SequenceEqual(packetB)
+                    || !File.ReadAllText(browserFile).Contains("island_track_id=list-1|1|a1"))
+                {
+                    Fail("1.5.7 island data: the playing queue must publish track/next ids, both keys and both round packets\n"
+                        + File.ReadAllText(stateFile));
+                    return;
+                }
+
+                // Advance to the last track: no next id/key, current now carries B's packet.
+                index.SetValue(engine, 1);
+                refresh();
+                if (!rowIs("island_track_id=list-1|2|b1") || !rowIs("island_next_id=") || !rowIs("island_next_key=")
+                    || !rowIs("island_cover_key=" + keyB)
+                    || !File.ReadAllBytes(currentFile).SequenceEqual(packetB))
+                {
+                    Fail("1.5.7 island data: the last queue track must clear island_next_id/key and publish its own cover");
+                    return;
+                }
+
+                // Loop wraps to row 0 as the real next; repeat and FM publish no next.
+                order.SetValue(engine, "loop");
+                refresh();
+                if (!rowIs("island_next_id=list-1|1|a1") || !rowIs("island_next_key=" + keyA)
+                    || !File.ReadAllBytes(nextFile).SequenceEqual(packetA))
+                {
+                    Fail("1.5.7 island data: loop at the tail must preview row 0 as the next track");
+                    return;
+                }
+                order.SetValue(engine, "repeat");
+                index.SetValue(engine, 0);
+                refresh();
+                if (!rowIs("island_next_id=") || !rowIs("island_next_key="))
+                {
+                    Fail("1.5.7 island data: repeat must publish no next island preview");
+                    return;
+                }
+                order.SetValue(engine, "order");
+                currentListId.SetValue(engine, "fm");
+                refresh();
+                if (!rowIs("island_next_id=") || !rowIs("island_next_key="))
+                {
+                    Fail("1.5.7 island data: FM must publish no next island preview");
+                    return;
+                }
+
+                // SMTC follow is read-only: island packets are deleted and no island rows go out.
+                currentListId.SetValue(engine, "list-1");
+                refresh();
+                setFollow.Invoke(engine, new object[] { true });
+                publish.Invoke(engine, null);
+                string followState = File.ReadAllText(stateFile);
+                if (File.Exists(currentFile) || File.Exists(nextFile)
+                    || followState.Contains("island_"))
+                {
+                    Fail("1.5.7 island data: SMTC follow must delete island packets and omit island rows");
+                    return;
+                }
+                Pass("1.5.7 island data: round packets, track/next ids, next preview rules and SMTC-follow cleanup are pinned");
             }
             finally
             {
