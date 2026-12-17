@@ -41,6 +41,7 @@
     <Compile Include="HttpJson.cs" />
     <Compile Include="I18n.cs" />
     <Compile Include="KugouCrypto.cs" />
+    <Compile Include="KugouDevice.cs" />
     <Compile Include="KugouRisk.cs" />
     <Compile Include="LoginWindow.cs" />
     <Compile Include="LocalMetadata.cs" />

@@ -177,6 +177,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("kugou risk check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckKugouDevice(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou device check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckHttpJsonExtractCode(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
@@ -968,6 +974,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("weapi", () => CheckWeapiFallback(asm));
             gate("kugou crypto", () => CheckKugouCrypto(asm));
             gate("kugou risk", () => CheckKugouRisk(asm));
+            gate("kugou device", () => CheckKugouDevice(asm));
             gate("datahub", () => CheckDataHub(asm));
             gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
             gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
@@ -1431,6 +1438,28 @@ namespace Hd2Qd.HD2Music.Verify
             string liveSid = (string)live.GetType().GetField("Sid").GetValue(live);
             if (Convert.FromBase64String(liveEdt).Length % 16 != 0 || Convert.FromBase64String(liveSid).Length != 256) { Fail("kugou simulate default output shape"); return; }
             Pass("kugou risk simulate matches pinned EDT/SID vectors and default shape");
+        }
+
+        static void CheckKugouDevice(Assembly asm)
+        {
+            Type dt = asm.GetType("Hd2Qd.HD2Music.KugouDevice", false);
+            if (dt == null) { Fail("KugouDevice is missing"); return; }
+            string tmp = Path.Combine(Path.GetTempPath(), "hd2music-kg-device-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                object d1 = dt.GetMethod("LoadOrCreate", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { tmp });
+                string uuid = (string)dt.GetField("Uuid").GetValue(d1);
+                string mid = (string)dt.GetField("Mid").GetValue(d1);
+                if (!File.Exists(tmp)) { Fail("KugouDevice did not write file"); return; }
+                if (mid != (string)asm.GetType("Hd2Qd.HD2Music.KugouCrypto").GetMethod("CalculateMid", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { uuid })) { Fail("KugouDevice mid not derived from uuid"); return; }
+                object d2 = dt.GetMethod("LoadOrCreate", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { tmp });
+                if ((string)dt.GetField("Mid").GetValue(d2) != mid || (string)dt.GetField("Dev").GetValue(d2) != (string)dt.GetField("Dev").GetValue(d1)) { Fail("KugouDevice reload changed identity"); return; }
+                object slotStd = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(d2, new object[] { false });
+                object slotLite = dt.GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(d2, new object[] { true });
+                if (ReferenceEquals(slotStd, slotLite)) { Fail("KugouDevice platform slots must be distinct"); return; }
+                Pass("kugou device identity persists and derives mid from uuid");
+            }
+            finally { try { File.Delete(tmp); } catch { } }
         }
 
         /// <summary>An HTTP error body carries the real NetEase code even when the transport
