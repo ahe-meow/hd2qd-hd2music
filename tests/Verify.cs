@@ -1801,14 +1801,20 @@ namespace Hd2Qd.HD2Music.Verify
                     object r6 = Activator.CreateInstance(rt6);
                     rt6.GetField("HttpStatus").SetValue(r6, 200);
                     rt6.GetField("Ok").SetValue(r6, true);
-                    rt6.GetField("RawText").SetValue(r6, "{\"status\":1,\"data\":{\"status\":4,\"token\":\"TK9\",\"userid\":\"UID9\"}}");
-                    rt6.GetField("Body").SetValue(r6, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "status", 4 }, { "token", "TK9" }, { "userid", "UID9" } } } });
+                    rt6.GetField("RawText").SetValue(r6, "{\"status\":1,\"data\":{\"status\":4,\"token\":\"TK9\",\"userid\":\"UID9\",\"nickname\":\"Nick9\"}}");
+                    rt6.GetField("Body").SetValue(r6, new Dictionary<string, object> { { "status", 1 }, { "data", new Dictionary<string, object> { { "status", 4 }, { "token", "TK9" }, { "userid", "UID9" }, { "nickname", "Nick9" } } } });
                     return r6;
                 });
                 object qc = ct.GetConstructors()[0].Invoke(new object[] { dev, false, tmp, qrOkSender });
                 ct.GetMethod("QrCheck", BindingFlags.Public | BindingFlags.Instance).Invoke(qc, new object[] { "qk2" });
                 object slotAfter = asm.GetType("Hd2Qd.HD2Music.KugouDevice").GetMethod("Slot", BindingFlags.Public | BindingFlags.Instance).Invoke(dev, new object[] { false });
-                if ((string)slotAfter.GetType().GetField("Token").GetValue(slotAfter) != "TK9" || (string)slotAfter.GetType().GetField("UserId").GetValue(slotAfter) != "UID9" || !File.ReadAllText(tmp).Contains("TK9")) { Fail("kugou qr check status 4 did not store token/userid"); return; }
+                if ((string)slotAfter.GetType().GetField("Token").GetValue(slotAfter) != "TK9" || (string)slotAfter.GetType().GetField("UserId").GetValue(slotAfter) != "UID9" || (string)slotAfter.GetType().GetField("Nickname").GetValue(slotAfter) != "Nick9" || !File.ReadAllText(tmp).Contains("Nick9")) { Fail("kugou qr check status 4 did not store token/userid/nickname"); return; }
+                rec.Clear();
+                ct.GetMethod("UserDetail", BindingFlags.Public | BindingFlags.Instance).Invoke(ec, null);
+                string udUrl = (string)rec[0].GetType().GetField("Url").GetValue(rec[0]);
+                string udBody = (string)rec[0].GetType().GetField("Body").GetValue(rec[0]);
+                string udRouter = ((Dictionary<string, string>)rec[0].GetType().GetField("Headers").GetValue(rec[0]))["x-router"];
+                if (!udUrl.Contains("/v3/get_my_info?") || !udUrl.Contains("plat=1") || udRouter != "usercenter.kugou.com" || !udBody.Contains("\"usertype\":1") || !udBody.Contains("\"p\":")) { Fail("kugou UserDetail request wrong: " + udUrl + " " + udBody); return; }
                 // password / sms login: request shape and secu_params decrypt into the slot
                 var loginReq = new List<object>();
                 int loginStep = 0;
@@ -1871,6 +1877,11 @@ namespace Hd2Qd.HD2Music.Verify
                 || !engine.Contains("Kugou.LyricsFor(song")
                 || !engine.Contains("KugouTopPlaylistsPage(offset, exclude)")
                 || !engine.Contains("KugouPlaylistTracks(playlist.Id)")
+                || !engine.Contains("previewSource == \"kugou\" ? KugouPlaylistTracks(id)")
+                || !engine.Contains("FetchKugouNickname(")
+                || !engine.Contains("KugouLoginErrorMessage(")
+                || !engine.Contains("api.Code == 34175")
+                || !engine.Contains("list_create_gid")
                 || !engine.Contains("KugouEverydayTracks()")
                 || !engine.Contains("RefreshKugouAccount(")
                 || !engine.Contains("PollKugouLogin()")

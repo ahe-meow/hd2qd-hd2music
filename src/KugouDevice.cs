@@ -12,6 +12,7 @@ public sealed class KugouCredentialSlot
 	public string T1 = "";
 	public string Dfid = "";
 	public string Auth = "";
+	public string Nickname = "";
 }
 
 /// <summary>Kugou device identity and per-platform credentials. The wire `uuid` parameter is
@@ -121,6 +122,7 @@ public sealed class KugouDevice
 		slot.T1 = Util.Str(row, "t1", "");
 		slot.Dfid = Util.Str(row, "dfid", "");
 		slot.Auth = Util.Str(row, "auth", "");
+		slot.Nickname = Util.Str(row, "nickname", "");
 	}
 
 	public void Save(string path)
@@ -160,7 +162,8 @@ public sealed class KugouDevice
 			{ "userId", slot.UserId },
 			{ "t1", slot.T1 },
 			{ "dfid", slot.Dfid },
-			{ "auth", slot.Auth }
+			{ "auth", slot.Auth },
+			{ "nickname", slot.Nickname }
 		};
 	}
 }

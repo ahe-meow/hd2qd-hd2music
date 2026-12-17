@@ -846,10 +846,33 @@ public sealed class KugouClient
 				KugouCredentialSlot slot = Device.Slot(Lite);
 				slot.Token = token;
 				slot.UserId = userId;
+				string nickname = Util.Clean(Util.Str(data, "nickname", ""));
+				if (!string.IsNullOrEmpty(nickname))
+				{
+					slot.Nickname = nickname;
+				}
 				Device.Save(DevicePath);
 			}
 		}
 		return body;
+	}
+
+	/// <summary>Logged-in profile (module/user_detail.js): nickname and account metadata.</summary>
+	public Dictionary<string, object> UserDetail()
+	{
+		KugouCredentialSlot slot = Device.Slot(Lite);
+		long clienttime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+		string pk = KugouCrypto.CryptoRsaEncrypt(new Dictionary<string, object> { { "token", slot.Token ?? "" }, { "clienttime", clienttime } }, Lite).ToUpperInvariant();
+		var data = new Dictionary<string, object>
+		{
+			{ "visit_time", clienttime },
+			{ "usertype", 1 },
+			{ "p", pk },
+			{ "userid", UserIdNumber(slot) }
+		};
+		var query = new Dictionary<string, object> { { "plat", 1 } };
+		KugouRequest request = BuildRequest(GatewayHttps, "/v3/get_my_info", "POST", query, data, "android", "usercenter.kugou.com", null, false, false, false, out _);
+		return Send(request, "/v3/get_my_info").Body;
 	}
 
 	// --- SMS / password sign-in (module/login_cellphone.js, module/login.js) ---
@@ -905,6 +928,11 @@ public sealed class KugouClient
 		if (!string.IsNullOrEmpty(t1))
 		{
 			slot.T1 = t1;
+		}
+		string nickname = Util.Clean(Util.Str(data, "nickname", ""));
+		if (!string.IsNullOrEmpty(nickname))
+		{
+			slot.Nickname = nickname;
 		}
 		Device.Save(DevicePath);
 		return true;

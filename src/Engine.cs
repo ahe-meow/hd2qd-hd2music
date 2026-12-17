@@ -5890,6 +5890,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		KugouCredentialSlot slot = Kugou.Device.Slot(Kugou.Lite);
 		bool loggedIn = !string.IsNullOrEmpty(slot.Token) && !string.IsNullOrEmpty(slot.UserId);
+		string nickname = slot.Nickname ?? "";
+		if (loggedIn && string.IsNullOrEmpty(nickname))
+		{
+			nickname = FetchKugouNickname(slot);
+		}
 		List<Playlist> lists = loggedIn ? KugouUserPlaylists() : null;
 		lock (_lock)
 		{
@@ -5898,7 +5903,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_accountLoading = false;
 				return;
 			}
-			_account = loggedIn ? "酷狗账号" : "";
+			_account = loggedIn ? (string.IsNullOrEmpty(nickname) ? "酷狗账号" : nickname) : "";
 			_accountUid = loggedIn ? slot.UserId : "";
 			_lists.Clear();
 			if (lists != null)
@@ -5908,6 +5913,36 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_notice = !loggedIn ? "请先登录酷狗音乐" : (lists == null ? "已登录，歌单读取失败，请点刷新歌单" : "");
 			_accountLoading = false;
 		}
+	}
+
+	/// <summary>The nickname is cached in the device slot after the first profile read; older
+	/// logins only stored token/userid, so fetch /user/detail once and persist it.</summary>
+	string FetchKugouNickname(KugouCredentialSlot slot)
+	{
+		try
+		{
+			Dictionary<string, object> body = Kugou.UserDetail();
+			Dictionary<string, object> data = Util.Obj(body.ContainsKey("data") ? body["data"] : null);
+			string nickname = "";
+			if (data != null)
+			{
+				nickname = Util.Clean(Util.Str(data, "nickname", ""));
+				if (string.IsNullOrEmpty(nickname))
+				{
+					nickname = Util.Clean(Util.Str(data, "user_name", Util.Str(data, "username", "")));
+				}
+			}
+			if (!string.IsNullOrEmpty(nickname))
+			{
+				slot.Nickname = nickname;
+				Kugou.Device.Save(Kugou.DevicePath);
+				return nickname;
+			}
+		}
+		catch
+		{
+		}
+		return "";
 	}
 
 	public void BeginQrLogin()
@@ -6364,11 +6399,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_notice = "正在读取歌单…";
 		}
 		string id = playlist.Id;
+		string previewSource = _searchSource;
 		Post(delegate
 		{
 			try
 			{
-				List<Track> list = Api.Tracks(id);
+				List<Track> list = previewSource == "kugou" ? KugouPlaylistTracks(id) : Api.Tracks(id);
 				lock (_lock)
 				{
 					if (_previewId != id)
@@ -6842,7 +6878,13 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					continue;
 				}
-				string id = Util.Str(row, "global_collection_id", "");
+				// MoeKoeMusic opens a user playlist with list_create_gid first, then
+				// global_collection_id; listid is only a fallback.
+				string id = Util.Str(row, "list_create_gid", "");
+				if (id.Length == 0)
+				{
+					id = Util.Str(row, "global_collection_id", "");
+				}
 				if (id.Length == 0)
 				{
 					id = Util.Str(row, "listid", "");
@@ -6852,7 +6894,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					continue;
 				}
-				string cover = Util.Str(row, "cover", Util.Str(row, "imgurl", Util.Str(row, "pic", "")));
+				string cover = Util.Str(row, "pic", Util.Str(row, "cover", Util.Str(row, "imgurl", "")));
 				if (!string.IsNullOrEmpty(cover))
 				{
 					cover = cover.Replace("{size}", "480");
@@ -7505,7 +7547,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					if (generation == _kgAuthGeneration)
 					{
-						_kgLoginNotice = "酷狗登录失败：" + ex.Message;
+						_kgLoginNotice = KugouLoginErrorMessage(ex);
 					}
 				}
 			}
@@ -7533,11 +7575,23 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				{
 					if (generation == _kgAuthGeneration)
 					{
-						_kgLoginNotice = "酷狗登录失败：" + ex.Message;
+						_kgLoginNotice = KugouLoginErrorMessage(ex);
 					}
 				}
 			}
 		});
+	}
+
+	/// <summary>34175 is the upstream code for a phone bound to several accounts; show the
+	/// multi-account hint instead of the raw error code.</summary>
+	static string KugouLoginErrorMessage(Exception ex)
+	{
+		KugouApiException api = ex as KugouApiException;
+		if (api != null && (api.Code == 34175 || (api.Body != null && api.Body.Contains("info_list"))))
+		{
+			return "该手机号关联多个账号，请改用账号密码登录";
+		}
+		return "酷狗登录失败：" + ex.Message;
 	}
 
 	void KugouLoginOutcome(long generation, Dictionary<string, object> body)
