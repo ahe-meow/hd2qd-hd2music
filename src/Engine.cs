@@ -22,6 +22,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		public string Artist = "";
 		public string Path = "";
 		public string Source = "";
+		public string CoverUrl = "";
+		public string Album = "";
+		public double Duration;
 	}
 
 	private sealed class LocalTrack
@@ -2975,7 +2978,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					{
 						Id = Util.Str(item, "id"), Title = Util.Str(item, "title"),
 						Artist = Util.Str(item, "artist"), Path = Util.Str(item, "path"),
-						Source = Util.Str(item, "source") ?? ""
+						Source = Util.Str(item, "source") ?? "",
+						CoverUrl = Util.Str(item, "cover") ?? "",
+						Album = Util.Str(item, "album") ?? "",
+						Duration = Util.Double(item, "duration", 0.0)
 					});
 				}
 			}
@@ -3021,7 +3027,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				recent = _recent.Take(RecentLimit).Select(x => new Dictionary<string, object>
 				{
 					{ "id", x.Id }, { "title", x.Title }, { "artist", x.Artist }, { "path", x.Path },
-					{ "source", x.Source }
+					{ "source", x.Source }, { "cover", x.CoverUrl }, { "album", x.Album }, { "duration", x.Duration }
 				}).ToArray();
 			}
 			_historyCheckpoint = checkpoint;
@@ -3056,7 +3062,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_recent.Insert(0, new RecentEntry
 			{
 				Id = track.Id, Title = track.Title, Artist = track.Artist, Path = track.LocalPath,
-				Source = track.Source ?? ""
+				Source = track.Source ?? "",
+				CoverUrl = track.CoverUrl ?? "",
+				Album = track.Album ?? "",
+				Duration = track.Duration
 			});
 			while (_recent.Count > RecentLimit)
 			{
@@ -3180,6 +3189,30 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				catch
 				{
 				}
+				try
+				{
+					string[] kgIds = tracks.Where(t => IsKugouTrack(t) && string.IsNullOrEmpty(t.LocalPath)
+						&& (string.IsNullOrEmpty(t.CoverUrl) || string.IsNullOrEmpty(t.Album) || t.Duration <= 0.0)
+						&& PlayableHistoryId(t.Id))
+						.Select(t => t.Id).Distinct().ToArray();
+					if (kgIds.Length > 0)
+					{
+						Dictionary<string, Track> names = KugouTrackNames(kgIds);
+						foreach (Track track in tracks)
+						{
+							if (!IsKugouTrack(track) || !names.TryGetValue(track.Id ?? "", out Track full))
+							{
+								continue;
+							}
+							if (string.IsNullOrEmpty(track.CoverUrl)) track.CoverUrl = full.CoverUrl ?? "";
+							if (string.IsNullOrEmpty(track.Album)) track.Album = full.Album;
+							if (track.Duration <= 0.0) track.Duration = full.Duration;
+						}
+					}
+				}
+				catch
+				{
+				}
 			}
 			if (tracks.Count == 0)
 			{
@@ -3286,7 +3319,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		else if (string.Equals(item.Source, "kugou", StringComparison.Ordinal))
 		{
-			track = new Track { Id = item.Id, Title = item.Title, Artist = item.Artist, Source = "kugou" };
+			track = new Track
+			{
+				Id = item.Id, Title = item.Title, Artist = item.Artist,
+				Album = item.Album, Duration = item.Duration, CoverUrl = item.CoverUrl,
+				Source = "kugou"
+			};
+			if (string.IsNullOrEmpty(track.CoverUrl) || string.IsNullOrEmpty(track.Album) || track.Duration <= 0.0)
+			{
+				try
+				{
+					Dictionary<string, Track> full = KugouTrackNames(new[] { item.Id });
+					if (full != null && full.TryGetValue(item.Id, out Track found) && found != null)
+					{
+						if (string.IsNullOrEmpty(track.CoverUrl)) track.CoverUrl = found.CoverUrl ?? "";
+						if (string.IsNullOrEmpty(track.Album)) track.Album = found.Album ?? "";
+						if (track.Duration <= 0.0) track.Duration = found.Duration;
+					}
+				}
+				catch
+				{
+				}
+			}
 		}
 		else
 		{
@@ -7090,6 +7144,48 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					CoverUrl = cover,
 					Source = "kugou"
 				};
+			}
+		}
+		return result;
+	}
+
+	Dictionary<string, Track> KugouTrackNames(IEnumerable<string> hashes)
+	{
+		var wanted = new List<string>();
+		if (hashes != null)
+		{
+			foreach (string hash in hashes)
+			{
+				if (!string.IsNullOrEmpty(hash) && !wanted.Contains(hash))
+				{
+					wanted.Add(hash);
+				}
+			}
+		}
+		var result = new Dictionary<string, Track>(StringComparer.Ordinal);
+		if (wanted.Count == 0)
+		{
+			return result;
+		}
+		Dictionary<string, object> info = Kugou.AudioInfo(wanted);
+		var audioIds = new List<string>();
+		foreach (object item in Util.List(info != null && info.ContainsKey("data") ? info["data"] : null))
+		{
+			Dictionary<string, object> row = Util.Obj(item);
+			string audioId = row == null ? "" : Util.Str(row, "audio_id", "");
+			if (audioId.Length > 0 && !audioIds.Contains(audioId))
+			{
+				audioIds.Add(audioId);
+			}
+		}
+		Dictionary<string, object> detail = audioIds.Count > 0 ? Kugou.AudioDetail(audioIds) : null;
+		Dictionary<string, Track> parsed = ParseKugouAudioMetadata(info, detail);
+		foreach (string hash in wanted)
+		{
+			if (parsed.TryGetValue(hash.ToLowerInvariant(), out Track found) && found != null)
+			{
+				found.Id = hash;
+				result[hash] = found;
 			}
 		}
 		return result;

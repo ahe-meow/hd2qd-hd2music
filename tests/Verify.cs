@@ -1969,6 +1969,52 @@ namespace Hd2Qd.HD2Music.Verify
             Type uiState = asm.GetType("Hd2Qd.HD2Music.UiState", true);
             if (uiState.GetField("SearchSource") == null || asm.GetType("Hd2Qd.HD2Music.Track", true).GetField("Source") == null)
             { Fail("kugou wiring: UiState.SearchSource or Track.Source missing"); return; }
+            // recent history entries carry cover/album/duration through disk roundtrip
+            object eng = engineOf(asm);
+            string tmpRoot = Path.Combine(Path.GetTempPath(), "hd2qd-kghist-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpRoot);
+            try
+            {
+                engineType.GetField("Root").SetValue(eng, tmpRoot);
+                var nfInst = BindingFlags.Instance | BindingFlags.NonPublic;
+                engineType.GetField("_historyAt", nfInst).SetValue(eng, DateTime.MinValue);
+                Type trackT = asm.GetType("Hd2Qd.HD2Music.Track", true);
+                object histTrack = Activator.CreateInstance(trackT);
+                trackT.GetField("Id").SetValue(histTrack, "b04ed0f01abbb62b9d22ec4616ed8afe");
+                trackT.GetField("Title").SetValue(histTrack, "T");
+                trackT.GetField("Artist").SetValue(histTrack, "A");
+                trackT.GetField("Album").SetValue(histTrack, "Al");
+                trackT.GetField("Duration").SetValue(histTrack, 123.4);
+                trackT.GetField("CoverUrl").SetValue(histTrack, "http://imge.kugou.com/x.jpg");
+                trackT.GetField("Source").SetValue(histTrack, "kugou");
+                engineType.GetMethod("RecordHistory", nfInst).Invoke(eng, new object[] { histTrack, false });
+                string histFile = Path.Combine(tmpRoot, "ncm_playback_history.json");
+                if (!File.Exists(histFile)) { Fail("history file was not written to the temp root"); return; }
+                string histText = File.ReadAllText(histFile);
+                if (!histText.Contains("\"cover\":\"http://imge.kugou.com/x.jpg\"") || !histText.Contains("\"album\":\"Al\"") || !histText.Contains("\"duration\":123.4"))
+                { Fail("recent history rows must persist cover/album/duration: " + histText); return; }
+                engineType.GetField("_historyAt", nfInst).SetValue(eng, DateTime.MinValue);
+                engineType.GetMethod("LoadHistory", nfInst).Invoke(eng, null);
+                var recentList = (System.Collections.IList)engineType.GetField("_recent", nfInst).GetValue(eng);
+                if (recentList.Count != 1) { Fail("LoadHistory did not read the recent row: " + recentList.Count); return; }
+                object re = recentList[0];
+                var reT = re.GetType();
+                if ((string)reT.GetField("CoverUrl").GetValue(re) != "http://imge.kugou.com/x.jpg"
+                    || (string)reT.GetField("Album").GetValue(re) != "Al"
+                    || Math.Abs((double)reT.GetField("Duration").GetValue(re) - 123.4) > 0.01)
+                { Fail("LoadHistory dropped cover/album/duration"); return; }
+                File.WriteAllText(histFile, "{\"version\":1,\"checkpoint\":null,\"recent\":[{\"id\":\"123\",\"title\":\"t\",\"artist\":\"a\",\"path\":\"\",\"source\":\"kugou\"}]}");
+                engineType.GetMethod("LoadHistory", nfInst).Invoke(eng, null);
+                recentList = (System.Collections.IList)engineType.GetField("_recent", nfInst).GetValue(eng);
+                if (recentList.Count != 1) { Fail("LoadHistory dropped an old-format recent row: " + recentList.Count); return; }
+                re = recentList[0];
+                if ((string)reT.GetField("CoverUrl").GetValue(re) != "" || (string)reT.GetField("Album").GetValue(re) != "" || (double)reT.GetField("Duration").GetValue(re) != 0.0)
+                { Fail("old history rows must default missing cover/album/duration"); return; }
+            }
+            finally { try { Directory.Delete(tmpRoot, true); } catch { } }
+            if (!engine.Contains("KugouTrackNames(") || !engine.Contains("\"cover\", x.CoverUrl")
+                || !engine.Contains("\"album\", x.Album") || !engine.Contains("\"duration\", x.Duration"))
+            { Fail("kugou history wiring: KugouTrackNames or recent metadata persistence is missing"); return; }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 
