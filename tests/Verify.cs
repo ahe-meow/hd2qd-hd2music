@@ -165,6 +165,12 @@ namespace Hd2Qd.HD2Music.Verify
             CheckText(asm, plugin);
             CheckQr(asm);
             CheckWeapiFallback(asm);
+            try { CheckKugouCrypto(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("kugou crypto check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckHttpJsonExtractCode(asm);
             CheckPlaybackWithoutGame(asm);
             CheckTransportToggle(asm);
@@ -954,6 +960,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("lang key parity", () => CheckEmbeddedLangKeyParity(asm));
             gate("http json", () => CheckHttpJsonExtractCode(asm));
             gate("weapi", () => CheckWeapiFallback(asm));
+            gate("kugou crypto", () => CheckKugouCrypto(asm));
             gate("datahub", () => CheckDataHub(asm));
             gate("1.3.9 handshake", () => Check139HandshakePayload(asm));
             gate("1.4.0 handshake", () => Check140HandshakePayload(asm));
@@ -1327,6 +1334,38 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("weapi fallback RSA, AES vector, both envelope layers and csrf_token match the upstream implementation");
+        }
+
+        static void CheckKugouCrypto(Assembly asm)
+        {
+            Type c = asm.GetType("Hd2Qd.HD2Music.KugouCrypto", false);
+            if (c == null) { Fail("KugouCrypto is missing"); return; }
+            Func<string, MethodInfo> m = n => c.GetMethod(n, BindingFlags.Public | BindingFlags.Static);
+            var p = new Dictionary<string, object> { { "appid", "1005" }, { "clientver", "20489" }, { "keyword", "hello world" }, { "mid", "123" }, { "page", 1 } };
+            string a = (string)m("SignatureAndroid").Invoke(null, new object[] { p, "{\"q\":\"a\"}", false });
+            if (a != "02d68ef6b839f608dd3fab75eaa3bcab") { Fail("kugou android signature std vector: " + a); return; }
+            var pl = new Dictionary<string, object> { { "appid", "3116" }, { "clientver", "11440" }, { "keyword", "hello world" }, { "mid", "123" }, { "page", 1 } };
+            if ((string)m("SignatureAndroid").Invoke(null, new object[] { pl, "{\"q\":\"a\"}", true }) != "0f5639416493b10c462f83575a4e4e01") { Fail("kugou android signature lite vector"); return; }
+            var po = new Dictionary<string, object> { { "appid", "1005" }, { "extra", new Dictionary<string, object> { { "x", 1 }, { "y", "a" } } }, { "mid", "123" } };
+            if ((string)m("SignatureAndroid").Invoke(null, new object[] { po, "", false }) != "4b19827af9f88c45a544ab166d7831ef") { Fail("kugou android signature object-param vector"); return; }
+            var pw = new Dictionary<string, object> { { "appid", 1001 }, { "plat", 4 }, { "qrcode", "abc" }, { "type", 1 } };
+            if ((string)m("SignatureWeb").Invoke(null, new object[] { pw, "" }) != "843ae7f6828f1fca0cbb0522e9fa471f") { Fail("kugou web signature vector"); return; }
+            var pr = new Dictionary<string, object> { { "a", "2" }, { "b", "1" }, { "c", "10" } };
+            if ((string)m("SignatureRegister").Invoke(null, new object[] { pr }) != "9ef8ac651f7374a94a1b095c4494fcdf") { Fail("kugou register signature vector"); return; }
+            if ((string)m("SignKey").Invoke(null, new object[] { "abcdef0123456789abcdef0123456789", "123", "0", "1005", false }) != "29af157a7946f64fcfd83b8ddd590546") { Fail("kugou signKey std vector"); return; }
+            if ((string)m("SignKey").Invoke(null, new object[] { "abcdef0123456789abcdef0123456789", "123", "0", "3116", true }) != "02b036d1fcf8c816662dd89fab46acba") { Fail("kugou signKey lite vector"); return; }
+            if ((string)m("SignParamsKey").Invoke(null, new object[] { "1700000000", "1005", "20489", false }) != "a1f65b6a8fe7e191521406ce8661ae02") { Fail("kugou signParamsKey std vector"); return; }
+            if ((string)m("SignParamsKey").Invoke(null, new object[] { "1700000000", "3116", "11440", true }) != "bad0ee207bf429bd91402b77fc8f7a5b") { Fail("kugou signParamsKey lite vector"); return; }
+            string guid = (string)m("GenerateGuid").Invoke(null, null);
+            if (!Regex.IsMatch(guid, "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")) { Fail("kugou guid not uuid v4: " + guid); return; }
+            string mid = (string)m("CalculateMid").Invoke(null, new object[] { "550e8400-e29b-41d4-a716-446655440000" });
+            string expectedMid = System.Numerics.BigInteger.Parse(
+                string.Concat(System.Security.Cryptography.MD5.Create().ComputeHash(Encoding.UTF8.GetBytes("550e8400-e29b-41d4-a716-446655440000")).Select(b => b.ToString("x2"))),
+                System.Globalization.NumberStyles.HexNumber).ToString();
+            if (mid != expectedMid) { Fail("kugou CalculateMid mismatch: " + mid); return; }
+            string rs = (string)m("RandomString").Invoke(null, new object[] { 10, null });
+            if (rs.Length != 10 || rs.Any(ch => !"1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ".Contains(ch))) { Fail("kugou RandomString alphabet/length"); return; }
+            Pass("kugou crypto signatures and device helpers match pinned vectors");
         }
 
         /// <summary>An HTTP error body carries the real NetEase code even when the transport
