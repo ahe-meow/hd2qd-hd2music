@@ -119,6 +119,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private bool _coverLoading;
 
+	private string _islandCoverKey = "";
+
+	private string _islandCoverId = "";
+
+	private string _islandNextKey = "";
+
+	private string _islandNextId = "";
+
 	public static readonly string[] Qualities = new string[5] { "standard", "higher", "exhigh", "lossless", "hires" };
 
 	public static readonly string[] Orders = new string[4] { "order", "shuffle", "loop", "repeat" };
@@ -266,6 +274,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private string _smtcOnlineKey = "";
 	private string _smtcOnlineState = "";
 	private List<LyricLine> _smtcOnlineRows;
+
+	private string _smtcOnlineProvider = "";
+
+	private string _lyricSource = "";
 	private int _smtcOnlineSerial;
 
 	// next moment the loop may build/ask the SMTC reader; a machine whose WinRT contracts are
@@ -386,11 +398,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private const int AnnounceMs = 2200;
 
-	/// <summary>Lyric calibration in milliseconds, read from the file the game's own settings
-	/// write; positive shows each line earlier.</summary>
-	private double _lyricOffset;
+	/// <summary>Lyric calibration in milliseconds per source (local/netease/smtc), read from
+	/// the shared file the game's own settings write; positive shows each line earlier.</summary>
+	private readonly Dictionary<string, double> _lyricOffsets = new Dictionary<string, double>(StringComparer.Ordinal);
 
 	private DateTime _lyricOffsetAt;
+
+	static readonly string[] LyricOffsetSources = new[] { "local", "netease", "smtc" };
+
+	/// <summary>The calibration line that applies to the plugin's own playback: local list uses
+	/// local=, everything else (online NetEase) uses netease=. SMTC follow is handled by the mod.</summary>
+	static string ActiveLyricOffsetSource(string listId)
+	{
+		return string.Equals(listId, "local", StringComparison.Ordinal) ? "local" : "netease";
+	}
+
+	double ActiveLyricOffsetLocked()
+	{
+		string key = ActiveLyricOffsetSource(_currentListId);
+		return _lyricOffsets.TryGetValue(key, out double value) ? value : 0.0;
+	}
 
 	/// <summary>The last thing that happened to a broken stream, as event:attempts:position —
 	/// the game's diagnostics page shows it, and the export writes the same line.</summary>
@@ -699,6 +726,58 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
+	/// <summary>Stable identity of a queue row for 1.5.7's island swap animation: the game
+	/// compares it across frames and expects the previous island_next_id to equal the new
+	/// island_track_id when that track starts playing.</summary>
+	static string IslandTrackId(string listId, int index, Track track)
+	{
+		return (listId ?? "") + "|" + (index + 1).ToString(CultureInfo.InvariantCulture) + "|"
+			+ ((track == null || track.Id == null) ? "" : track.Id);
+	}
+
+	/// <summary>The row that plays next without consuming the shuffle plan. repeat and FM have
+	/// no preview (FM is a stream); loop wraps to row 0 at the tail; play-next wins when set.
+	/// Caller holds _lock.</summary>
+	int NextIslandIndexLocked()
+	{
+		if (_index < 0 || _index >= _queueTracks.Count || _queueTracks.Count == 0)
+		{
+			return -1;
+		}
+		if (_order == "repeat" || _currentListId == "fm")
+		{
+			return -1;
+		}
+		if (_priorityNext.HasValue && _priorityNext.Value >= 0 && _priorityNext.Value < _queueTracks.Count
+			&& _priorityNext.Value != _index)
+		{
+			return _priorityNext.Value;
+		}
+		List<int> upcoming = UpcomingLocked();
+		if (upcoming.Count > 0)
+		{
+			return upcoming[0];
+		}
+		if (_order == "loop" && _queueTracks.Count > 1)
+		{
+			return 0;
+		}
+		return -1;
+	}
+
+	string IslandTrackIdLocked()
+	{
+		Track current = _index >= 0 && _index < _queueTracks.Count ? _queueTracks[_index] : null;
+		return current == null ? "" : IslandTrackId(_currentListId, _index, current);
+	}
+
+	string IslandNextIdLocked()
+	{
+		int next = NextIslandIndexLocked();
+		return next >= 0 && next < _queueTracks.Count
+			? IslandTrackId(_currentListId, next, _queueTracks[next]) : "";
+	}
+
 	List<int> UpcomingLocked()
 	{
 		var rows = new List<int>();
@@ -802,6 +881,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			lock (_lock)
 			{
 				return _miniKey;
+			}
+		}
+	}
+
+	private string IslandKey
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _islandCoverKey;
+			}
+		}
+	}
+
+	private string IslandNextKey
+	{
+		get
+		{
+			lock (_lock)
+			{
+				return _islandNextKey;
 			}
 		}
 	}
@@ -1117,6 +1218,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverPreviewKey = "";
 				_miniKey = "";
 				_roomCoverKey = "";
+				_islandCoverKey = "";
+				_islandCoverId = "";
+				_islandNextKey = "";
+				_islandNextId = "";
 			}
 		}
 		Track current;
@@ -1144,6 +1249,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverTextureKey = "";
 				_miniKey = "";
 				_roomCoverKey = "";
+				_islandCoverKey = "";
+				_islandCoverId = "";
 			}
 		}
 		CoverArt art = GetLocalArt(current, 160, thumbnail: false);
@@ -1168,6 +1275,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			string text2 = TextureKey(art.Texture);
 			string text3 = TextureKey(art.Mini);
+			string islandKey = TextureKey(art.Island);
 			try
 			{
 				if (!string.IsNullOrEmpty(text2) && text2 != CoverTextureKey)
@@ -1182,6 +1290,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				if (!string.IsNullOrEmpty(text3) && text3 != MiniKey)
 				{
 					Util.AtomicWrite(ModPath("ncm_mini_cover.dat"), art.Mini);
+				}
+				if (!string.IsNullOrEmpty(islandKey) && islandKey != IslandKey)
+				{
+					Util.AtomicWrite(ModPath("ncm_island_current.dat"), art.Island);
 				}
 			}
 			catch
@@ -1199,6 +1311,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_coverTextureKey = text2;
 					_coverPreviewKey = text2;
 					_miniKey = text3;
+					_islandCoverKey = islandKey;
+					// The key describes this track; a command changing the playing row before the
+					// next UpdateCovers must not pair the new id with this old packet.
+					_islandCoverId = IslandTrackIdLocked();
 				}
 			}
 		}
@@ -1230,6 +1346,49 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					}
 					catch
 					{
+					}
+				}
+			}
+		}
+		// 1.5.7 island preview: the non-consuming next row's round cover packet.
+		int nextIslandIndex;
+		Track nextIslandTrack;
+		string nextIslandId;
+		lock (_lock)
+		{
+			nextIslandIndex = NextIslandIndexLocked();
+			nextIslandTrack = nextIslandIndex >= 0 && nextIslandIndex < _queueTracks.Count
+				? _queueTracks[nextIslandIndex] : null;
+			nextIslandId = nextIslandTrack == null ? ""
+				: IslandTrackId(_currentListId, nextIslandIndex, nextIslandTrack);
+			if (_islandNextId != nextIslandId)
+			{
+				_islandNextId = nextIslandId;
+				_islandNextKey = "";
+			}
+		}
+		if (nextIslandTrack != null)
+		{
+			CoverArt nextIslandArt = GetLocalArt(nextIslandTrack, 160, thumbnail: false);
+			if (nextIslandArt == null)
+			{
+				nextIslandArt = GetArt(nextIslandTrack.CoverUrl ?? "", 160, thumbnail: false);
+			}
+			string nextIslandKey = (nextIslandArt != null) ? TextureKey(nextIslandArt.Island) : "";
+			if (!string.IsNullOrEmpty(nextIslandKey) && nextIslandKey != IslandNextKey)
+			{
+				try
+				{
+					Util.AtomicWrite(ModPath("ncm_island_next.dat"), nextIslandArt.Island);
+				}
+				catch
+				{
+				}
+				lock (_lock)
+				{
+					if (!_smtcFollow && _islandNextId == nextIslandId)
+					{
+						_islandNextKey = nextIslandKey;
 					}
 				}
 			}
@@ -1879,8 +2038,28 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	string LocalIndexFile => ModPath("ncm_local_index.json");
 	string LocalFavoriteFile => ModPath("ncm_local_favorites.json");
 	string LocalDefaultFolder => Path.Combine(Root, "本地音乐");
-	static readonly HashSet<string> LocalExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-		{ ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac" };
+	// The 1.5.7 helper's supported audio formats: the plugin lets Media Foundation / ffmpeg try
+	// every one of them (missing decoders fall through to the existing unplayable announcement).
+	static readonly string[] LocalFileExtensions = new string[]
+	{
+		".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".oga", ".aif", ".aiff",
+		".aifc", ".caf", ".mp1", ".mp2", ".m4b", ".mp4", ".webm", ".mka", ".ape", ".wv",
+		".wma", ".wave", ".adts"
+	};
+	static readonly HashSet<string> LocalExtensions = new HashSet<string>(LocalFileExtensions, StringComparer.OrdinalIgnoreCase);
+	static string LocalFileFilter()
+	{
+		var builder = new StringBuilder();
+		foreach (string extension in LocalFileExtensions)
+		{
+			if (builder.Length > 0)
+			{
+				builder.Append(';');
+			}
+			builder.Append('*').Append(extension);
+		}
+		return builder.ToString();
+	}
 	const int LocalMaxTracks = 5000;
 	const int LocalMaxFolders = 16;
 	// The PC workbench scrolls the full local list instead of paging it; the cap still
@@ -1904,6 +2083,70 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	/// <summary>WPF has no folder dialog; the file dialog with name/path validation off lets the
 	/// player choose a directory without pulling System.Windows.Forms into the single DLL.</summary>
+	/// <summary>Multi-select audio files: each picked file becomes its own local root entry
+	/// (ScanLocal already indexes a file entry through AddFound), kept in the same 16-entry cap
+	/// as folders. Returns true when at least one new file was added.</summary>
+	public bool PickLocalFiles()
+	{
+		if (_lockedOut)
+		{
+			return false;
+		}
+		var dialog = new Microsoft.Win32.OpenFileDialog
+		{
+			Title = I18n.Text("选择本地音乐文件"),
+			Filter = I18n.Text("音频文件") + "|" + LocalFileFilter() + "|" + I18n.Text("所有文件") + "|*.*",
+			Multiselect = true,
+			CheckFileExists = true,
+			CheckPathExists = true
+		};
+		if (dialog.ShowDialog() != true || dialog.FileNames == null || dialog.FileNames.Length == 0)
+		{
+			return false;
+		}
+		return AddLocalFiles(dialog.FileNames) > 0;
+	}
+
+	int AddLocalFiles(IEnumerable<string> files)
+	{
+		if (files == null)
+		{
+			return 0;
+		}
+		int added = 0;
+		bool truncated = false;
+		lock (_localGate)
+		{
+			foreach (string file in files)
+			{
+				if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
+				{
+					continue;
+				}
+				if (_localFolders.Any(x => string.Equals(x, file, StringComparison.OrdinalIgnoreCase)))
+				{
+					continue;
+				}
+				if (_localFolders.Count >= LocalMaxFolders)
+				{
+					truncated = true;
+					break;
+				}
+				_localFolders.Add(file);
+				added++;
+			}
+			if (truncated)
+			{
+				_localNotice = I18n.Text("本地曲库最多添加 16 个文件夹或文件");
+			}
+		}
+		if (added > 0)
+		{
+			SaveLocalFolders();
+		}
+		return added;
+	}
+
 	public bool PickLocalDirectory()
 	{
 		if (_lockedOut)
@@ -3789,6 +4032,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			rows.Add("list_id=" + Util.Clean(_currentListId));
 			rows.Add("track_first=" + _trackFirst.ToString(CultureInfo.InvariantCulture));
 			rows.Add("cover_loading=" + (_coverLoading ? "1" : "0"));
+			string islandBrowserTrackId = IslandTrackIdLocked();
+			rows.Add("island_track_id=" + Util.Clean(islandBrowserTrackId));
+			rows.Add("island_next_id=" + Util.Clean(_islandNextId));
+			rows.Add("island_cover_key=" + (string.Equals(_islandCoverId, islandBrowserTrackId, StringComparison.Ordinal)
+				? _islandCoverKey : ""));
+			rows.Add("island_next_key=" + _islandNextKey);
 			// 1.5.4's helper writes this row in both ncm_state.txt and ncm_browser.txt
 			rows.Add("stop_on_game_exit=" + (_stopOnGameExit ? "1" : "0"));
 			rows.Add("queue_revision=" + _queueRevision.ToString(CultureInfo.InvariantCulture));
@@ -5707,7 +5956,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				Duration = num2,
 				Volume = ((Player != null) ? Player.Volume : 65),
 				LyricsEnabled = _lyricsEnabled,
-				LyricOffsetMs = (int)Math.Round(_lyricOffset),
+				LyricOffsetMs = (int)Math.Round(ActiveLyricOffsetLocked()),
 				Position = num,
 				Automix = _automix,
 				StopOnGameExit = _stopOnGameExit,
@@ -5766,7 +6015,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					.Select(x => x.Id + "\t" + x.Title + "\t" + x.Artist + "\t" + x.Difficulty
 					+ "\t" + x.Keys + "K\t" + x.Notes).ToList();
 			}
-			LyricLines(num + _lyricOffset / 1000.0, out var previous, out var current, out var next, out var prefix, out var index, out var translation);
+			LyricLines(num + ActiveLyricOffsetLocked() / 1000.0, out var previous, out var current, out var next, out var prefix, out var index, out var translation);
 			obj.PreviousLyric = previous;
 			obj.Lyric = current;
 			obj.NextLyric = next;
@@ -6771,6 +7020,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			ResetShuffleLocked();
 			_index = -1;
 			_lyricsRows.Clear();
+			_lyricSource = "";
 		}
 		WithScheduledPlayEpoch(epoch, delegate
 		{
@@ -9447,6 +9697,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					_resumeAttempts = 0;
 					_seeking = false;
 					_lyricsRows.Clear();
+					_lyricSource = "";
 					_lyricsSong = "";
 				}
 				else
@@ -9888,6 +10139,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_notice = "正在加载音源…";
 				_blocked = null;
 				_lyricsRows.Clear();
+				_lyricSource = "";
 				_lyricsSong = "";
 				_seeking = false;
 				_resumePosition = null;
@@ -10212,55 +10464,99 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 	}
 
-	/// <summary>The shared calibration file holds one offset per player. Only the netease line is
-	/// ours; a value outside the game's ±3 s range is clamped rather than trusted.</summary>
-	private static int LyricOffsetMs(string text)
+	/// <summary>The shared calibration file holds one offset per source (local / netease / smtc);
+	/// a value outside the game's ±3 s range is clamped rather than trusted.</summary>
+	internal static Dictionary<string, int> ParseLyricOffsets(string text)
 	{
+		var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
+		foreach (string source in LyricOffsetSources)
+		{
+			offsets[source] = 0;
+		}
 		if (string.IsNullOrEmpty(text))
 		{
-			return 0;
+			return offsets;
 		}
-		Match match = Regex.Match(text, "netease=(-?[0-9]{1,4})");
-		if (!match.Success || !int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
+		foreach (string source in LyricOffsetSources)
 		{
-			return 0;
+			Match match = Regex.Match(text, "(?m)^" + source + "=(-?[0-9]{1,5})");
+			if (match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
+			{
+				offsets[source] = Math.Max(-3000, Math.Min(3000, ms));
+			}
 		}
-		return Math.Max(-3000, Math.Min(3000, ms));
+		return offsets;
 	}
 
-	/// <summary>Persist the game's lyric calibration without touching the SMTC line.</summary>
-	public int SetLyricOffsetMs(int ms)
+	/// <summary>Legacy netease-only reader kept for existing callers.</summary>
+	private static int LyricOffsetMs(string text)
 	{
+		return ParseLyricOffsets(text)["netease"];
+	}
+
+	static string LyricOffsetKey(string source)
+	{
+		if (string.Equals(source, "local", StringComparison.OrdinalIgnoreCase))
+		{
+			return "local";
+		}
+		if (string.Equals(source, "smtc", StringComparison.OrdinalIgnoreCase))
+		{
+			return "smtc";
+		}
+		return "netease";
+	}
+
+	/// <summary>Persist one source's lyric calibration, preserving the other two lines the mod
+	/// writes to the same file.</summary>
+	public int SetLyricOffsetForSource(string source, int ms)
+	{
+		string key = LyricOffsetKey(source);
 		int clamped = Math.Max(-3000, Math.Min(3000, ms));
-		int smtc = 0;
+		Dictionary<string, int> offsets;
 		try
 		{
-			string text = Util.ReadText(ModPath("ncm_lyric_offsets.txt")) ?? "";
-			Match match = Regex.Match(text, "smtc=(-?[0-9]{1,5})");
-			if (match.Success)
-			{
-				int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out smtc);
-			}
+			offsets = ParseLyricOffsets(Util.ReadText(ModPath("ncm_lyric_offsets.txt")) ?? "");
 		}
 		catch
 		{
+			offsets = ParseLyricOffsets("");
 		}
+		offsets[key] = clamped;
 		try
 		{
 			Util.AtomicWrite(ModPath("ncm_lyric_offsets.txt"),
-				"netease=" + clamped.ToString(CultureInfo.InvariantCulture) + "\n"
-				+ "smtc=" + smtc.ToString(CultureInfo.InvariantCulture) + "\n");
+				"local=" + offsets["local"].ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "netease=" + offsets["netease"].ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "smtc=" + offsets["smtc"].ToString(CultureInfo.InvariantCulture) + "\n");
 		}
 		catch
 		{
-			return (int)Math.Round(_lyricOffset);
+			lock (_lock)
+			{
+				return (int)Math.Round(ActiveLyricOffsetLocked());
+			}
 		}
 		lock (_lock)
 		{
-			_lyricOffset = clamped;
+			_lyricOffsets["local"] = offsets["local"];
+			_lyricOffsets["netease"] = offsets["netease"];
+			_lyricOffsets["smtc"] = offsets["smtc"];
 		}
 		_lyricOffsetAt = DateTime.UtcNow;
 		return clamped;
+	}
+
+	/// <summary>Adjust the offset of the active playback source (local list -> local=, otherwise
+	/// netease=).</summary>
+	public int SetLyricOffsetMs(int ms)
+	{
+		string source;
+		lock (_lock)
+		{
+			source = ActiveLyricOffsetSource(_currentListId);
+		}
+		return SetLyricOffsetForSource(source, ms);
 	}
 
 	/// <summary>Re-read the calibration at most once a second: the game writes it from its own
@@ -10273,17 +10569,21 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			return;
 		}
 		_lyricOffsetAt = now;
-		double offset = 0.0;
+		Dictionary<string, int> offsets;
 		try
 		{
-			offset = LyricOffsetMs(Util.ReadText(ModPath("ncm_lyric_offsets.txt")));
+			offsets = ParseLyricOffsets(Util.ReadText(ModPath("ncm_lyric_offsets.txt")) ?? "");
 		}
 		catch
 		{
+			offsets = ParseLyricOffsets("");
 		}
 		lock (_lock)
 		{
-			_lyricOffset = offset;
+			foreach (string source in LyricOffsetSources)
+			{
+				_lyricOffsets[source] = offsets[source];
+			}
 		}
 	}
 
@@ -10436,10 +10736,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			Func<bool> stillCurrent = () => Volatile.Read(ref _lyricRequestSerial) == serial
 				&& (playEpoch == int.MinValue || PlayEpochCurrent(playEpoch));
 			List<LyricLine> collection;
+			string lyricSource = "";
 			if (!string.IsNullOrEmpty(localPath))
 			{
 				string lrc = Path.ChangeExtension(localPath, ".lrc");
-				collection = File.Exists(lrc) ? Lyrics.Build("", File.ReadAllText(lrc, Encoding.UTF8), "") : new List<LyricLine>();
+				if (File.Exists(lrc))
+				{
+					collection = Lyrics.Build("", File.ReadAllText(lrc, Encoding.UTF8), "");
+					lyricSource = "local";
+				}
+				else
+				{
+					collection = new List<LyricLine>();
+				}
 			}
 			else if (IsKugouTrack(track))
 			{
@@ -10453,6 +10762,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			else
 			{
 				collection = Api.LyricsFor(song, stillCurrent);
+				lyricSource = collection.Count > 0 ? (NeteaseClient.LastLyricsSource ?? "") : "";
 			}
 			if (!stillCurrent())
 			{
@@ -10470,7 +10780,9 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				if (_index >= 0 && _index < _queueTracks.Count && _queueTracks[_index].Id == song)
 				{
 					_lyricsRows.Clear();
+					_lyricSource = "";
 					_lyricsRows.AddRange(collection);
+					_lyricSource = lyricSource;
 					_lyricsSong = song;
 					_lyricsRevisionTick++;
 					// snapshot under the lock: Publish and the lyric renderer read the live list
@@ -11056,6 +11368,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_blocked = null;
 				_blockedIndex = -1;
 				_lyricsRows.Clear();
+				_lyricSource = "";
 				_lyricsSong = "";
 				_seeking = false;
 				_resumePosition = null;
@@ -11206,6 +11519,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					File.Delete(path);
 				}
 				File.Delete(ModPath("ncm_mini_cover.dat"));
+				File.Delete(ModPath("ncm_island_current.dat"));
+				File.Delete(ModPath("ncm_island_next.dat"));
 			}
 			catch
 			{
@@ -11222,6 +11537,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				_coverTextureKey = "";
 				_miniKey = "";
 				_coverLoading = false;
+				_islandCoverKey = "";
+				_islandCoverId = "";
+				_islandNextKey = "";
+				_islandNextId = "";
 			}
 			_nextSmtcTry = DateTime.MinValue;
 		}
@@ -11253,6 +11572,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		_smtcOnlineKey = "";
 		_smtcOnlineState = "";
 		_smtcOnlineRows = null;
+		_smtcOnlineProvider = "";
 		_smtcOnlineSerial++;
 	}
 
@@ -11277,12 +11597,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string title = "", artist = "", album = "";
 		int duration = 0;
 		List<LyricLine> rows = null;
+		string provider = "";
 		lock (_lock)
 		{
 			if (!enabled || snapshot.HasPlayerLyric)
 			{
 				_smtcOnlineKey = "";
 				_smtcOnlineRows = null;
+				_smtcOnlineProvider = "";
 				_smtcOnlineState = snapshot.HasPlayerLyric ? "player" : "off";
 				_smtcOnlineSerial++;
 			}
@@ -11290,6 +11612,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			{
 				_smtcOnlineKey = key;
 				_smtcOnlineRows = null;
+				_smtcOnlineProvider = "";
 				_smtcOnlineState = "querying";
 				serial = ++_smtcOnlineSerial;
 				title = snapshot.Title;
@@ -11301,6 +11624,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			else
 			{
 				rows = _smtcOnlineRows;
+				provider = _smtcOnlineProvider;
 			}
 		}
 		if (start)
@@ -11318,12 +11642,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				};
 				List<LyricLine> found = OnlineLyricFallback.ResolveGated(title, artist, album, duration,
 					SmtcLyricTransport ?? OnlineLyricFallback.HttpGet, current);
+				string foundProvider = found != null && found.Count > 0 ? (OnlineLyricFallback.LastProvider ?? "") : "";
 				lock (_lock)
 				{
 					if (_smtcOnlineSerial == serial
 						&& string.Equals(_smtcOnlineKey, key, StringComparison.Ordinal))
 					{
 						_smtcOnlineRows = found ?? new List<LyricLine>();
+						_smtcOnlineProvider = foundProvider;
 						_smtcOnlineState = _smtcOnlineRows.Count > 0 ? "hit" : "miss";
 					}
 				}
@@ -11332,6 +11658,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		if (rows != null && rows.Count > 0)
 		{
 			ApplySmtcOnlineLyrics(snapshot, rows);
+			snapshot.OnlineLyricRows = rows;
+			snapshot.OnlineLyricSource = provider;
+		}
+		else
+		{
+			// A snapshot reused from SmtcFollow's timeout cache must not keep old online rows
+			// when the next poll no longer applies them (player lyrics / switch off / miss).
+			snapshot.OnlineLyricRows = null;
+			snapshot.OnlineLyricSource = "";
 		}
 		return snapshot;
 	}
@@ -11584,6 +11919,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			_lyricsEnabled = enabled;
 			_lyricsRows.Clear();
+			_lyricSource = "";
 			_lyricsSong = "";
 		}
 		WriteSetting("ncm_lyrics_pick.txt", enabled ? "1" : "0");
@@ -12097,7 +12433,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			|| line.StartsWith("lyric_context_at=", StringComparison.Ordinal)
 			|| line.StartsWith("world_cue=", StringComparison.Ordinal)
 			|| line.StartsWith("world_timed=", StringComparison.Ordinal)
-			|| line.StartsWith("world_expiry=", StringComparison.Ordinal));
+			|| line.StartsWith("world_expiry=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_cue=", StringComparison.Ordinal)
+			|| line.StartsWith("smtc_cue=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_fast=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_next_fast=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_next_until=", StringComparison.Ordinal)
+			|| line.StartsWith("lyric_source=", StringComparison.Ordinal)
+			|| line.StartsWith("smtc_album=", StringComparison.Ordinal));
 	}
 
 	private void Publish()
@@ -12143,6 +12486,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		string text3 = "";
 		string text4 = "";
 		bool coverLoading = false;
+		string islandTrackId = "";
+		string islandNextId = "";
+		string islandCoverKey = "";
+		string islandNextKey = "";
+		string lyricSource = "";
 		string previewRevision = "";
 		string state;
 		string account;
@@ -12266,13 +12614,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				text3 = _coverTextureKey;
 				text4 = _miniKey;
 				coverLoading = _coverLoading;
+				islandTrackId = IslandTrackIdLocked();
+				islandNextId = _islandNextId;
+				islandCoverKey = string.Equals(_islandCoverId, islandTrackId, StringComparison.Ordinal)
+					? _islandCoverKey : "";
+				islandNextKey = _islandNextKey;
+				lyricSource = _lyricSource;
 				podcastChannel = _podcastChannel;
 				podcastFilter = _podcastFilter;
 				podcastFilterSerial = _podcastFilterSerial;
 				recommendMore = _recommendMore;
 				accountLoading = _accountLoading;
 				blocked = _blocked;
-				offset = _lyricOffset;
+				offset = ActiveLyricOffsetLocked();
 				recovery = _recovery;
 				lyricWindow = _lyricWindow;
 				dictionary = new Dictionary<string, string>(_recommendTiles, StringComparer.Ordinal);
@@ -12393,6 +12747,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			text = "";
 			index = -1;
 		}
+		List<string> lyricCueRows = new List<string>();
+		string lyricFast = "";
+		string lyricNextFast = "";
+		string lyricNextUntil = "";
+		if (lyricsEnabled && string.IsNullOrEmpty(blocked) && index >= 0 && index < list7.Count)
+		{
+			int[] fastFlags = LyricFastFlags(list7, num2);
+			lyricFast = fastFlags[index] == 0 ? "" : fastFlags[index].ToString(CultureInfo.InvariantCulture);
+			if (index + 1 < list7.Count)
+			{
+				lyricNextFast = fastFlags[index + 1] == 0 ? ""
+					: fastFlags[index + 1].ToString(CultureInfo.InvariantCulture);
+				lyricNextUntil = LyricLineUntil(list7, index + 1, num2).ToString("0.000", CultureInfo.InvariantCulture);
+			}
+			lyricCueRows = LyricCueRows(list7, index, num2, "lyric_cue");
+		}
 		List<string> list8 = new List<string>
 		{
 			"time=" + Epoch().ToString(CultureInfo.InvariantCulture),
@@ -12442,13 +12812,22 @@ public sealed partial class Engine : IDisposable, IRoomHost
 					.ToString("0.000", CultureInfo.InvariantCulture)
 				: ""),
 			"lyric_total=" + list7.Count.ToString(CultureInfo.InvariantCulture),
+			"lyric_fast=" + lyricFast,
+			"lyric_next_fast=" + lyricNextFast,
+			"lyric_next_until=" + lyricNextUntil,
+			"lyric_source=" + Util.Clean(lyricSource),
 			"diagnostic_recovery=" + Util.Clean(recovery),
 			"diagnostic_audio=" + Util.Clean(_playbackError),
 			"cover_key=" + text2,
 			"cover_texture_key=" + text3,
 			"mini_texture_key=" + text4,
-			"cover_loading=" + (coverLoading ? "1" : "0")
+			"cover_loading=" + (coverLoading ? "1" : "0"),
+			"island_track_id=" + Util.Clean(islandTrackId),
+			"island_next_id=" + Util.Clean(islandNextId),
+			"island_cover_key=" + islandCoverKey,
+			"island_next_key=" + islandNextKey
 		};
+		list8.AddRange(lyricCueRows);
 		list8.AddRange(localStateRows);
 		list8.Add("resume_title=" + Util.Clean(_resumeTitle));
 		list8.Add("resume_pos=" + Math.Max(0.0, _resumePos).ToString("0.000", CultureInfo.InvariantCulture));
@@ -12812,7 +13191,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			list.Add("track=" + track);
 			list.Add("position=" + (_index + 1) + "/" + _queueTracks.Count + " revision=" + _queueRevision);
 			list.Add("quality=" + _quality + " order=" + _order + " automix=" + (_automix ? "on" : "off"));
-			list.Add("lyrics=" + (_lyricsEnabled ? "on" : "off") + " rows=" + _lyricsRows.Count + " offset=" + _lyricOffset);
+			list.Add("lyrics=" + (_lyricsEnabled ? "on" : "off") + " rows=" + _lyricsRows.Count + " offset=" + ActiveLyricOffsetLocked());
 			list.Add("seek_serial=" + _seekSerial + " audition=" + (_audition ? "on" : "off") + " trying=" + (_seeking ? "yes" : "no"));
 			list.Add("recovery=" + _recovery + " resume_at=" + (_resumePosition.HasValue ? Moment(_resumePosition.Value) : "-")
 				+ " attempts=" + _resumeAttempts);
@@ -12875,6 +13254,123 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private static long Epoch()
 	{
 		return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+	}
+
+	/// <summary>The end of a lyric row: the next row's start when it advances, else the track
+	/// duration, else one second after the row (mirrors the published lyric_until).</summary>
+	internal static double LyricLineUntil(List<LyricLine> rows, int index, double duration)
+	{
+		if (rows == null || index < 0 || index >= rows.Count)
+		{
+			return -1.0;
+		}
+		double at = rows[index] == null ? 0.0 : rows[index].At;
+		if (index + 1 < rows.Count && rows[index + 1] != null && rows[index + 1].At > at)
+		{
+			return rows[index + 1].At;
+		}
+		if (duration > at)
+		{
+			return duration;
+		}
+		return at + 1.0;
+	}
+
+	/// <summary>1.5.7 rapid-line flag per row: 0 normal, 1 short (until - at &lt;= 0.56 s),
+	/// 2 follows a fast row within 0.56 s (module3 prepare_lyric_timing rule).</summary>
+	internal static int[] LyricFastFlags(List<LyricLine> rows, double duration)
+	{
+		int[] flags = new int[rows == null ? 0 : rows.Count];
+		for (int i = 0; i < flags.Length; i++)
+		{
+			if (rows[i] == null)
+			{
+				continue;
+			}
+			double at = rows[i].At;
+			double until = LyricLineUntil(rows, i, duration);
+			if (until >= at && until - at <= 0.560001)
+			{
+				flags[i] = 1;
+			}
+			else if (i > 0 && rows[i - 1] != null && flags[i - 1] == 1
+				&& at >= rows[i - 1].At && at - rows[i - 1].At <= 0.560001)
+			{
+				flags[i] = 2;
+			}
+		}
+		return flags;
+	}
+
+	/// <summary>Sanitize one TAB-separated cue column (no controls, bounded UTF-8 bytes).</summary>
+	static string CueField(string text, int maxBytes)
+	{
+		if (string.IsNullOrEmpty(text))
+		{
+			return "";
+		}
+		var builder = new StringBuilder(text.Length);
+		foreach (char c in text)
+		{
+			builder.Append((c < ' ' || c == '\u007f') ? ' ' : c);
+		}
+		string value = builder.ToString();
+		if (Encoding.UTF8.GetByteCount(value) <= maxBytes)
+		{
+			return value;
+		}
+		int bytes = 0;
+		int i = 0;
+		while (i < value.Length)
+		{
+			int length = char.IsSurrogatePair(value, i) ? 2 : 1;
+			int add = Encoding.UTF8.GetByteCount(value.Substring(i, length));
+			if (bytes + add > maxBytes)
+			{
+				break;
+			}
+			bytes += add;
+			i += length;
+		}
+		return value.Substring(0, i);
+	}
+
+	/// <summary>Upcoming lyric rows after <paramref name="index"/> as 1.5.7 cue rows
+	/// (<c>field=i\tt\tstop\tmotion\ttext\ttr\tmarks</c>): consecutive indexes, non-decreasing
+	/// times, at most 48 rows and 16 KiB of packet bytes.</summary>
+	internal static List<string> LyricCueRows(List<LyricLine> rows, int index, double duration, string field)
+	{
+		var result = new List<string>();
+		if (rows == null || index < 0 || index >= rows.Count || string.IsNullOrEmpty(field))
+		{
+			return result;
+		}
+		int[] flags = LyricFastFlags(rows, duration);
+		int bytes = 0;
+		for (int i = index + 1; i < rows.Count && result.Count < 48; i++)
+		{
+			LyricLine line = rows[i];
+			if (line == null)
+			{
+				break;
+			}
+			string text = CueField(line.Text, 640);
+			string translation = CueField(line.Translation, 640);
+			string marks = Marks(line, 0.0);
+			string payload = i.ToString(CultureInfo.InvariantCulture) + "\t"
+				+ line.At.ToString("0.000", CultureInfo.InvariantCulture) + "\t"
+				+ LyricLineUntil(rows, i, duration).ToString("0.000", CultureInfo.InvariantCulture) + "\t"
+				+ (flags[i] == 0 ? "0" : flags[i].ToString(CultureInfo.InvariantCulture)) + "\t"
+				+ text + "\t" + translation + "\t" + marks;
+			int cost = Encoding.UTF8.GetByteCount(payload) + field.Length + 2;
+			if (bytes + cost > 16 * 1024)
+			{
+				break;
+			}
+			bytes += cost;
+			result.Add(field + "=" + payload);
+		}
+		return result;
 	}
 
 	private static string Marks(LyricLine line, double position)

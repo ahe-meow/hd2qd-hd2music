@@ -134,7 +134,8 @@ internal static class CoverService
 			Preview = Hex(Sample(array2, side, 72)),
 			Tiles = Tiles(Sample(array2, side, size), size, 900),
 			Texture = TexturePacket(array2, side),
-			Mini = TexturePacket(pixels, 80)
+			Mini = TexturePacket(pixels, 80),
+			Island = IslandPacket(pixels)
 		};
 	}
 
@@ -587,6 +588,79 @@ internal static class CoverService
 		array4[bytes2.Length] = 10;
 		Buffer.BlockCopy(array3, 0, array4, bytes2.Length + 1, array3.Length);
 		return array4;
+	}
+
+	/// <summary>1.5.7 island covers: same 4x4 packet as Mini over the 80px sample, but the
+	/// circular alpha is pre-clipped into the tiles. The mod skips its own corner mask for
+	/// ncm_island_current/next.dat (module2 preclipped), so the helper must bake the circle with
+	/// the mod's own distance formula (radius = columns*tile_size*0.5 = 40 over 4x4 of 20px tiles,
+	/// 22px textures including the 1px sampling edge).</summary>
+	private static byte[] IslandPacket(byte[] pixels)
+	{
+		const int side = 80;
+		const int tileSize = 20;
+		const int columns = 4;
+		const int textureSize = 22;
+		double radius = columns * tileSize * 0.5;
+		byte[] array = new byte[side * side * 4];
+		for (int i = 0; i < side * side; i++)
+		{
+			array[i * 4] = pixels[i * 3];
+			array[i * 4 + 1] = pixels[i * 3 + 1];
+			array[i * 4 + 2] = pixels[i * 3 + 2];
+			array[i * 4 + 3] = byte.MaxValue;
+		}
+		MemoryStream memoryStream = new MemoryStream();
+		for (int j = 0; j < side; j += tileSize)
+		{
+			for (int k = 0; k < side; k += tileSize)
+			{
+				int tileX = k / tileSize;
+				int tileY = j / tileSize;
+				byte[] array2 = new byte[textureSize * textureSize * 4];
+				int num = 0;
+				for (int l = j - 1; l <= j + tileSize; l++)
+				{
+					int num2 = Math.Min(Math.Max(l, 0), side - 1) * side;
+					for (int m = k - 1; m <= k + tileSize; m++)
+					{
+						int num3 = (num2 + Math.Min(Math.Max(m, 0), side - 1)) * 4;
+						array2[num] = array[num3];
+						array2[num + 1] = array[num3 + 1];
+						array2[num + 2] = array[num3 + 2];
+						int px = m - (k - 1);
+						int py = l - (j - 1);
+						double dx = tileX * tileSize + px - 0.5 - radius;
+						double dy = tileY * tileSize + py - 0.5 - radius;
+						double coverage = radius - 0.5 - Math.Sqrt(dx * dx + dy * dy);
+						if (coverage < 0.0)
+						{
+							coverage = 0.0;
+						}
+						else if (coverage > 1.0)
+						{
+							coverage = 1.0;
+						}
+						array2[num + 3] = (byte)Math.Floor(255.0 * coverage + 0.5);
+						num += 4;
+					}
+				}
+				byte[] bytes = Encoding.ASCII.GetBytes(Convert.ToBase64String(array2));
+				memoryStream.Write(bytes, 0, bytes.Length);
+			}
+		}
+		byte[] tiles = memoryStream.ToArray();
+		string key;
+		using (SHA256 sha = SHA256.Create())
+		{
+			key = Hex(sha.ComputeHash(tiles)).Substring(0, 64);
+		}
+		byte[] keyBytes = Encoding.ASCII.GetBytes(key);
+		byte[] packet = new byte[keyBytes.Length + 1 + tiles.Length];
+		Buffer.BlockCopy(keyBytes, 0, packet, 0, keyBytes.Length);
+		packet[keyBytes.Length] = 10;
+		Buffer.BlockCopy(tiles, 0, packet, keyBytes.Length + 1, tiles.Length);
+		return packet;
 	}
 
 	private static string Hex(byte[] bytes)

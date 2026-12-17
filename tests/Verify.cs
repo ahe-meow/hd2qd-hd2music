@@ -918,6 +918,11 @@ namespace Hd2Qd.HD2Music.Verify
             Check153Handshake(asm);
             Check154Handshake(asm);
             Check156Handshake(asm);
+            Check157Handshake(asm);
+            Check157IslandData(asm);
+            Check157LyricTimeline(asm);
+            Check157LyricOffsets(asm);
+            Check157LocalLibrary(asm);
             CheckF7BrowserRevisionSync(asm);
             CheckCoverLoadingState(asm);
             CheckFmResetsLoopOrder(asm);
@@ -1008,6 +1013,11 @@ namespace Hd2Qd.HD2Music.Verify
             gate("1.5.3 handshake", () => Check153Handshake(asm));
             gate("1.5.4 handshake", () => Check154Handshake(asm));
             gate("1.5.6 handshake", () => Check156Handshake(asm));
+            gate("1.5.7 handshake", () => Check157Handshake(asm));
+            gate("1.5.7 island data", () => Check157IslandData(asm));
+            gate("1.5.7 lyric timeline", () => Check157LyricTimeline(asm));
+            gate("1.5.7 lyric offsets", () => Check157LyricOffsets(asm));
+            gate("1.5.7 local library", () => Check157LocalLibrary(asm));
             gate("F7 browser revision sync", () => CheckF7BrowserRevisionSync(asm));
             gate("cover loading state", () => CheckCoverLoadingState(asm));
             gate("FM resets loop order", () => CheckFmResetsLoopOrder(asm));
@@ -9751,6 +9761,750 @@ namespace Hd2Qd.HD2Music.Verify
                     return;
                 }
                 Pass("1.5.6 F7 contract: search/radio/podcast/recommend rows, current-row marker, palette preview and 16-band spectrum stay aligned");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.7's Dynamic Island consumes four state rows (island_track_id,
+        /// island_next_id, island_cover_key, island_next_key) and two pre-clipped round cover
+        /// packets (ncm_island_current.dat / ncm_island_next.dat: 65-byte key header + 4x4
+        /// tiles of 22x22 RGBA = 41409 bytes, circular alpha baked in). Pin the packet geometry
+        /// and the publication rules: stable per-track id, non-consuming next peek, empty next
+        /// at the queue tail / repeat / FM, cleared keys and files on SMTC follow.</summary>
+        static void Check157IslandData(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type coverArtType = asm.GetType("Hd2Qd.HD2Music.CoverArt", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type coverType = asm.GetType("Hd2Qd.HD2Music.CoverService", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            FieldInfo islandField = coverArtType?.GetField("Island");
+            MethodInfo updateCovers = engineType.GetMethod("UpdateCovers", f);
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo publishBrowser = engineType.GetMethod("PublishBrowser", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo setFollow = engineType.GetMethod("SetSmtcFollow");
+            FieldInfo browserAt = engineType.GetField("_browserAt", f);
+            FieldInfo artCache = engineType.GetField("_artCache", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo currentListId = engineType.GetField("_currentListId", f);
+            FieldInfo order = engineType.GetField("_order", f);
+            if (islandField == null || updateCovers == null || publish == null || publishBrowser == null
+                || command == null || setFollow == null || browserAt == null || artCache == null
+                || queue == null || index == null || currentListId == null || order == null
+                || coverType == null || trackType == null || coverArtType == null || playerType == null)
+            {
+                Fail("1.5.7 island data: Engine/CoverArt/CoverService seams are missing");
+                return;
+            }
+
+            // 1) Real WIC decode must emit the 41409-byte round packet: 64-hex key + newline +
+            // 16 base64 tiles of 22x22 RGBA, circle alpha baked into the corners.
+            var target = new System.Windows.Media.Imaging.RenderTargetBitmap(16, 16, 96, 96, PixelFormats.Pbgra32);
+            var rect = new System.Windows.Shapes.Rectangle { Width = 16, Height = 16, Fill = Brushes.Red };
+            rect.Arrange(new Rect(0, 0, 16, 16));
+            target.Render(rect);
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(target));
+            byte[] png;
+            using (var ms = new MemoryStream())
+            {
+                encoder.Save(ms);
+                png = ms.ToArray();
+            }
+            object decoded = coverType.GetMethod("LoadBytes", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { png, 160, false });
+            byte[] island = (byte[])islandField.GetValue(decoded);
+            if (island == null || island.Length != 41409 || island[64] != 10
+                || !System.Text.RegularExpressions.Regex.IsMatch(Encoding.ASCII.GetString(island, 0, 64), "^[0-9a-f]{64}$"))
+            {
+                Fail("1.5.7 island packet must be a 64-hex key + newline + 16 tiles (41409 bytes), got "
+                    + (island == null ? "null" : island.Length.ToString()));
+                return;
+            }
+            Func<int, byte[]> tileOf = number => Convert.FromBase64String(
+                Encoding.ASCII.GetString(island, 65 + number * 2584, 2584));
+            byte[] corner = tileOf(0);
+            byte[] inner = tileOf(5);
+            if (corner.Length != 1936 || inner.Length != 1936
+                || corner[3] != 0 || inner[3] != 255
+                || corner[(21 * 22 + 21) * 4 + 3] != 255)
+            {
+                Fail("1.5.7 island packet must pre-clip the circle into tile alpha: corner alpha=" + corner[3]
+                    + " inner alpha=" + inner[3]);
+                return;
+            }
+
+            // 2) Engine publication: current + next island identity/keys/files, then empty next
+            // at the tail / repeat / FM, loop wrap keeps a real next, SMTC follow clears files.
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-island-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                string urlA = "https://p1.music.126.net/island-a.jpg";
+                string urlB = "https://p1.music.126.net/island-b.jpg";
+                object trackA = CreateRow(trackType, "Id", "a1", "Title", "岛一", "Artist", "歌手", "CoverUrl", urlA);
+                object trackB = CreateRow(trackType, "Id", "b1", "Title", "岛二", "Artist", "歌手", "CoverUrl", urlB);
+                var tracks = (System.Collections.IList)queue.GetValue(engine);
+                tracks.Add(trackA);
+                tracks.Add(trackB);
+                index.SetValue(engine, 0);
+                currentListId.SetValue(engine, "list-1");
+                Func<string, string, object> seed = (key, ch) =>
+                {
+                    object art = Activator.CreateInstance(coverArtType);
+                    coverArtType.GetField("Texture").SetValue(art, Encoding.ASCII.GetBytes(new string(ch[0], 96)));
+                    coverArtType.GetField("Mini").SetValue(art, Encoding.ASCII.GetBytes(new string('m', 96)));
+                    coverArtType.GetField("Preview").SetValue(art, "data:image/png;base64,AA==");
+                    coverArtType.GetField("Tiles").SetValue(art, "00");
+                    byte[] packet = Encoding.ASCII.GetBytes(new string(ch[1], 64) + "\n" + new string(ch[1], 31));
+                    islandField.SetValue(art, packet);
+                    artCache.FieldType.GetMethod("Set").Invoke(artCache.GetValue(engine), new object[] { key, art, false });
+                    return art;
+                };
+                seed(urlA + "|160|f", "ti");
+                seed(urlB + "|160|f", "uj");
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                string browserFile = Path.Combine(root, "ncm_browser.txt");
+                Func<string, bool> rowIs = line => System.Text.RegularExpressions.Regex.IsMatch(
+                    File.ReadAllText(stateFile), "(?m)^" + System.Text.RegularExpressions.Regex.Escape(line) + "$");
+                Action refresh = () =>
+                {
+                    updateCovers.Invoke(engine, null);
+                    browserAt.SetValue(engine, DateTime.MinValue);
+                    publish.Invoke(engine, null);
+                    publishBrowser.Invoke(engine, null);
+                };
+                refresh();
+                string keyA = new string('i', 64);
+                string keyB = new string('j', 64);
+                byte[] packetA = Encoding.ASCII.GetBytes(keyA + "\n" + new string('i', 31));
+                byte[] packetB = Encoding.ASCII.GetBytes(keyB + "\n" + new string('j', 31));
+                string currentFile = Path.Combine(root, "ncm_island_current.dat");
+                string nextFile = Path.Combine(root, "ncm_island_next.dat");
+                if (!rowIs("island_track_id=list-1|1|a1") || !rowIs("island_next_id=list-1|2|b1")
+                    || !rowIs("island_cover_key=" + keyA) || !rowIs("island_next_key=" + keyB)
+                    || !File.Exists(currentFile) || !File.Exists(nextFile)
+                    || !File.ReadAllBytes(currentFile).SequenceEqual(packetA)
+                    || !File.ReadAllBytes(nextFile).SequenceEqual(packetB)
+                    || !File.ReadAllText(browserFile).Contains("island_track_id=list-1|1|a1"))
+                {
+                    Fail("1.5.7 island data: the playing queue must publish track/next ids, both keys and both round packets\n"
+                        + File.ReadAllText(stateFile));
+                    return;
+                }
+
+                // A command landing between UpdateCovers and the snapshot must never pair the new
+                // current id with the previous track's cover key, nor a new next id with the old
+                // next packet: the snapshot publishes the stored next identity with its key and
+                // suppresses the current key until UpdateCovers rewrites it.
+                index.SetValue(engine, 1);
+                browserAt.SetValue(engine, DateTime.MinValue);
+                publishBrowser.Invoke(engine, null);
+                string raced = File.ReadAllText(browserFile);
+                Func<string, bool> hasLine = wanted => System.Text.RegularExpressions.Regex.IsMatch(
+                    raced, "(?m)^" + System.Text.RegularExpressions.Regex.Escape(wanted) + "$");
+                if (!hasLine("island_track_id=list-1|2|b1") || !hasLine("island_cover_key=")
+                    || !hasLine("island_next_id=list-1|2|b1") || !hasLine("island_next_key=" + keyB))
+                {
+                    Fail("1.5.7 island data: a snapshot between tracks must not pair a new id with a stale cover key:\n" + raced);
+                    return;
+                }
+
+                // Advance to the last track: no next id/key, current now carries B's packet.
+                index.SetValue(engine, 1);
+                refresh();
+                if (!rowIs("island_track_id=list-1|2|b1") || !rowIs("island_next_id=") || !rowIs("island_next_key=")
+                    || !rowIs("island_cover_key=" + keyB)
+                    || !File.ReadAllBytes(currentFile).SequenceEqual(packetB))
+                {
+                    Fail("1.5.7 island data: the last queue track must clear island_next_id/key and publish its own cover");
+                    return;
+                }
+
+                // Loop wraps to row 0 as the real next; repeat and FM publish no next.
+                order.SetValue(engine, "loop");
+                refresh();
+                if (!rowIs("island_next_id=list-1|1|a1") || !rowIs("island_next_key=" + keyA)
+                    || !File.ReadAllBytes(nextFile).SequenceEqual(packetA))
+                {
+                    Fail("1.5.7 island data: loop at the tail must preview row 0 as the next track");
+                    return;
+                }
+                order.SetValue(engine, "repeat");
+                index.SetValue(engine, 0);
+                refresh();
+                if (!rowIs("island_next_id=") || !rowIs("island_next_key="))
+                {
+                    Fail("1.5.7 island data: repeat must publish no next island preview");
+                    return;
+                }
+                order.SetValue(engine, "order");
+                currentListId.SetValue(engine, "fm");
+                refresh();
+                if (!rowIs("island_next_id=") || !rowIs("island_next_key="))
+                {
+                    Fail("1.5.7 island data: FM must publish no next island preview");
+                    return;
+                }
+
+                // SMTC follow is read-only: island packets are deleted and no island rows go out.
+                currentListId.SetValue(engine, "list-1");
+                refresh();
+                setFollow.Invoke(engine, new object[] { true });
+                publish.Invoke(engine, null);
+                string followState = File.ReadAllText(stateFile);
+                if (File.Exists(currentFile) || File.Exists(nextFile)
+                    || followState.Contains("island_"))
+                {
+                    Fail("1.5.7 island data: SMTC follow must delete island packets and omit island rows");
+                    return;
+                }
+                Pass("1.5.7 island data: round packets, track/next ids, next preview rules and SMTC-follow cleanup are pinned");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.7 lyric timeline: lyric_cue rows (i/t/stop/motion/text/tr/marks, consecutive
+        /// from lyric_index+1, 48 rows / 16 KiB), lyric_fast/lyric_next_fast/lyric_next_until,
+        /// lyric_source (netease/local/qq/lrclib), smtc_album, smtc_cue and the fallback provider.</summary>
+        static void Check157LyricTimeline(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            Type wordType = asm.GetType("Hd2Qd.HD2Music.LyricWord", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            Type snapshotType = asm.GetType("Hd2Qd.HD2Music.SmtcSnapshot", true);
+            Type linesType = asm.GetType("Hd2Qd.HD2Music.SmtcStateLines", true);
+            Type fallbackType = asm.GetType("Hd2Qd.HD2Music.OnlineLyricFallback", true);
+            Type clientType = asm.GetType("Hd2Qd.HD2Music.NeteaseClient", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo loadLyrics = engineType.GetMethod("LoadLyrics", f);
+            MethodInfo stepSmtc = engineType.GetMethod("StepSmtcOnline", f);
+            MethodInfo buildSmtc = linesType?.GetMethod("Build", BindingFlags.Public | BindingFlags.Static);
+            FieldInfo rowsField = engineType.GetField("_lyricsRows", f);
+            FieldInfo sourceField = engineType.GetField("_lyricSource", f);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo indexField = engineType.GetField("_index", f);
+            FieldInfo lyricsEnabled = engineType.GetField("_lyricsEnabled", f);
+            FieldInfo stateField = engineType.GetField("_state", f);
+            FieldInfo smtcSnapshotField = engineType.GetField("_smtcSnapshot", f);
+            FieldInfo followField = engineType.GetField("_smtcFollow", f);
+            FieldInfo onlineState = engineType.GetField("_smtcOnlineState", f);
+            FieldInfo onlineRowsField = snapshotType?.GetField("OnlineLyricRows");
+            FieldInfo onlineSourceField = snapshotType?.GetField("OnlineLyricSource");
+            FieldInfo transportField = engineType.GetField("SmtcLyricTransport", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo uiMatch = asm.GetType("Hd2Qd.HD2Music.UiState", true).GetField("OnlineLyricMatch",
+                BindingFlags.Static | BindingFlags.Public);
+            FieldInfo providerField = fallbackType?.GetField("LastProvider", sf);
+            if (publish == null || command == null || loadLyrics == null || stepSmtc == null || buildSmtc == null
+                || rowsField == null || sourceField == null || queue == null || indexField == null
+                || lyricsEnabled == null || stateField == null || smtcSnapshotField == null || followField == null
+                || onlineState == null || onlineRowsField == null || onlineSourceField == null
+                || transportField == null || uiMatch == null || providerField == null
+                || lineType == null || wordType == null || trackType == null || playerType == null
+                || snapshotType == null || linesType == null || fallbackType == null || clientType == null)
+            {
+                Fail("1.5.7 lyric timeline: Engine/SmtcStateLines/OnlineLyricFallback seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-lyric157-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            Func<object> newLine = () => Activator.CreateInstance(lineType);
+            Action<object, double, string, string> setLine = (row, at, text, tr) =>
+            {
+                lineType.GetField("At").SetValue(row, at);
+                lineType.GetField("Text").SetValue(row, text);
+                lineType.GetField("Translation").SetValue(row, tr);
+            };
+            Func<double, string, object> word = (at, text) =>
+            {
+                object w = Activator.CreateInstance(wordType);
+                wordType.GetField("At").SetValue(w, at);
+                wordType.GetField("Text").SetValue(w, text);
+                return w;
+            };
+            var savedTransport = transportField.GetValue(null);
+            bool savedMatch = (bool)uiMatch.GetValue(null);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                var tracks = (System.Collections.IList)queue.GetValue(engine);
+                object track = CreateRow(trackType, "Id", "song-1", "Title", "歌", "Artist", "歌手");
+                tracks.Add(track);
+                indexField.SetValue(engine, 0);
+                lyricsEnabled.SetValue(engine, true);
+                stateField.SetValue(engine, "playing");
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                Func<string, bool> rowIs = line => System.Text.RegularExpressions.Regex.IsMatch(
+                    File.ReadAllText(stateFile), "(?m)^" + System.Text.RegularExpressions.Regex.Escape(line) + "$");
+                Func<string, int> count = prefix => System.Text.RegularExpressions.Regex.Matches(
+                    File.ReadAllText(stateFile), "(?m)^" + System.Text.RegularExpressions.Regex.Escape(prefix)).Count;
+
+                // Table: short chain (fast 1, then fast 2), long line with word marks, empty
+                // line (kept for index continuity), last line. Position 0 makes row 0 current.
+                var rows = (System.Collections.IList)rowsField.GetValue(engine);
+                rows.Clear();
+                object l0 = newLine(); setLine(l0, 0.0, "短首", "s0");
+                object l1 = newLine(); setLine(l1, 0.5, "短二", "s1");
+                object l2 = newLine(); setLine(l2, 2.0, "长三", "s2");
+                var l2Words = (System.Collections.IList)lineType.GetField("Words").GetValue(l2);
+                l2Words.Add(word(2.0, "长"));
+                l2Words.Add(word(2.6, "三"));
+                object l3 = newLine(); setLine(l3, 7.0, "", "");
+                object l4 = newLine(); setLine(l4, 8.0, "尾句", "s4");
+                rows.Add(l0); rows.Add(l1); rows.Add(l2); rows.Add(l3); rows.Add(l4);
+                sourceField.SetValue(engine, "");
+                publish.Invoke(engine, null);
+                string body = File.ReadAllText(stateFile);
+                if (!rowIs("lyric_index=0") || !rowIs("lyric_fast=1") || !rowIs("lyric_next_fast=2")
+                    || !rowIs("lyric_next_until=2.000") || !rowIs("lyric_source=")
+                    || !rowIs("lyric_cue=1\t0.500\t2.000\t2\t短二\ts1\t")
+                    || !rowIs("lyric_cue=2\t2.000\t7.000\t0\t长三\ts2\t2000:3,2600:6")
+                    || !rowIs("lyric_cue=3\t7.000\t8.000\t0\t\t\t")
+                    || !rowIs("lyric_cue=4\t8.000\t9.000\t0\t尾句\ts4\t"))
+                {
+                    Fail("1.5.7 lyric timeline: state rows must carry fast flags and consecutive cue rows\n" + body);
+                    return;
+                }
+
+                // 60 upcoming lines cap at 48 cue rows.
+                rows.Clear();
+                for (int i = 0; i < 60; i++)
+                {
+                    object row = newLine();
+                    setLine(row, i * 0.25, "行" + i, "");
+                    rows.Add(row);
+                }
+                publish.Invoke(engine, null);
+                if (count("lyric_cue=") != 48 || count("lyric_cue=48\t") != 1
+                    || count("lyric_cue=49\t") != 0)
+                {
+                    Fail("1.5.7 lyric timeline: lyric_cue must cap at 48 rows, got " + count("lyric_cue="));
+                    return;
+                }
+
+                // Local .lrc through the real LoadLyrics path sets lyric_source=local.
+                string lrc = Path.Combine(root, "song.lrc");
+                File.WriteAllText(lrc, "[00:00.00]第一句\n[00:03.00]第二句\n", Encoding.UTF8);
+                object localTrack = CreateRow(trackType, "Id", "song-1", "Title", "歌", "Artist", "歌手", "LocalPath", lrc);
+                loadLyrics.Invoke(engine, new object[] { localTrack, int.MinValue });
+                publish.Invoke(engine, null);
+                body = File.ReadAllText(stateFile);
+                if (!body.Contains("lyric_source=local") || !rowIs("lyric_cue=1\t3.000\t4.000\t0\t第二句\t\t"))
+                {
+                    Fail("1.5.7 lyric timeline: a local .lrc load must publish lyric_source=local and its cue:\n" + body);
+                    return;
+                }
+                if (Same(sourceField.GetValue(engine) as string, ""))
+                {
+                    Fail("1.5.7 lyric timeline: the local .lrc source was not recorded");
+                    return;
+                }
+
+                // Fallback provider: QQ hit -> qq, LRCLIB hit -> lrclib, miss -> empty.
+                MethodInfo resolve = fallbackType.GetMethod("Resolve", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                string provider = (string)providerField.GetValue(null);
+                Func<string, string> qqHit = url =>
+                {
+                    string decoded = Uri.UnescapeDataString(url);
+                    if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                        return "{\"req_1\":{\"data\":{\"body\":{\"songlist\":{\"list\":[{\"songmid\":\"MOCKMID\"}]}}}}}";
+                    if (decoded.Contains("c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"))
+                        return "{\"lyric\":\"[00:01.00]QQ line\\n[00:02.00]QQ second\",\"translyric\":\"\"}";
+                    throw new InvalidOperationException("QQ hit must not call LRCLIB: " + url);
+                };
+                object qqRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, qqHit });
+                provider = (string)providerField.GetValue(null);
+                if (((System.Collections.ICollection)qqRows).Count != 2 || provider != "qq")
+                {
+                    Fail("1.5.7 lyric timeline: QQ fallback rows must report provider qq, got '" + provider + "'");
+                    return;
+                }
+                Func<string, string> lrHit = url =>
+                {
+                    string decoded = Uri.UnescapeDataString(url);
+                    if (decoded.Contains("lrclib.net/api/get"))
+                        return "{\"syncedLyrics\":\"[00:01.00]LR line\\n[00:02.00]LR second\"}";
+                    return "{}";
+                };
+                object lrRows = resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, lrHit });
+                provider = (string)providerField.GetValue(null);
+                if (((System.Collections.ICollection)lrRows).Count != 2 || provider != "lrclib")
+                {
+                    Fail("1.5.7 lyric timeline: LRCLIB fallback rows must report provider lrclib, got '" + provider + "'");
+                    return;
+                }
+                resolve.Invoke(null, new object[] { "Title", "Artist", "Album", 123, (Func<string, string>)(u => "{}") });
+                provider = (string)providerField.GetValue(null);
+                if (!string.IsNullOrEmpty(provider))
+                {
+                    Fail("1.5.7 lyric timeline: a fallback miss must clear the provider, got '" + provider + "'");
+                    return;
+                }
+                MethodInfo pick = clientType.GetMethod("LyricsSource", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (pick == null || (string)pick.Invoke(null, new object[] { true, 0, "" }) != "netease"
+                    || (string)pick.Invoke(null, new object[] { false, 2, "qq" }) != "qq"
+                    || (string)pick.Invoke(null, new object[] { false, 0, "qq" }) != "")
+                {
+                    Fail("1.5.7 lyric timeline: NeteaseClient.LyricsSource must map netease/fallback/empty");
+                    return;
+                }
+
+                // SMTC: smtc_album always; fallback match adds lyric_source + smtc_cue + fast rows.
+                object snap = Activator.CreateInstance(snapshotType);
+                snapshotType.GetField("HasSession").SetValue(snap, true);
+                snapshotType.GetField("Title").SetValue(snap, "歌名");
+                snapshotType.GetField("Artist").SetValue(snap, "歌手");
+                snapshotType.GetField("Album").SetValue(snap, "专辑甲");
+                snapshotType.GetField("Duration").SetValue(snap, 200.0);
+                snapshotType.GetField("Position").SetValue(snap, 5.0);
+                snapshotType.GetField("State").SetValue(snap, "playing");
+                snapshotType.GetField("LyricIndex").SetValue(snap, 1);
+                snapshotType.GetField("Lyric").SetValue(snap, "第二句");
+                snapshotType.GetField("LyricAt").SetValue(snap, 4.0);
+                snapshotType.GetField("LyricUntil").SetValue(snap, 9.0);
+                var smtcRows = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(lineType));
+                object s0 = newLine(); setLine(s0, 0.0, "第一句", "");
+                object s1 = newLine(); setLine(s1, 4.0, "第二句", "");
+                object s2 = newLine(); setLine(s2, 9.0, "第三句", "");
+                smtcRows.Add(s0); smtcRows.Add(s1); smtcRows.Add(s2);
+                onlineRowsField.SetValue(snap, smtcRows);
+                onlineSourceField.SetValue(snap, "qq");
+                var built = (List<string>)buildSmtc.Invoke(null, new object[] { snap, 1700000000L });
+                string builtText = string.Join("\n", built);
+                if (!builtText.Contains("smtc_album=专辑甲") || !builtText.Contains("lyric_source=qq")
+                    || !builtText.Contains("smtc_cue=2\t9.000\t200.000\t0\t第三句\t\t")
+                    || !builtText.Contains("lyric_next_until=200.000"))
+                {
+                    Fail("1.5.7 lyric timeline: SMTC fallback rows must add smtc_album, lyric_source and smtc_cue:\n" + builtText);
+                    return;
+                }
+                onlineRowsField.SetValue(snap, null);
+                onlineSourceField.SetValue(snap, "");
+                built = (List<string>)buildSmtc.Invoke(null, new object[] { snap, 1700000000L });
+                builtText = string.Join("\n", built);
+                if (builtText.Contains("lyric_source=") || builtText.Contains("smtc_cue="))
+                {
+                    Fail("1.5.7 lyric timeline: native SMTC lyrics must not write lyric_source/smtc_cue:\n" + builtText);
+                    return;
+                }
+
+                // Engine SMTC lookup records the provider on the overlaid snapshot and Publish
+                // writes it to ncm_state.txt.
+                uiMatch.SetValue(null, true);
+                followField.SetValue(engine, true);
+                transportField.SetValue(null, (Func<string, string>)(url =>
+                {
+                    string decoded = Uri.UnescapeDataString(url);
+                    if (decoded.Contains("u.y.qq.com/cgi-bin/musicu.fcg"))
+                        return "{\"req_1\":{\"data\":{\"body\":{\"songlist\":{\"list\":[{\"songmid\":\"M1\"}]}}}}}";
+                    if (decoded.Contains("c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"))
+                        return "{\"lyric\":\"[00:00.00]第一句\\n[00:04.00]第二句\\n[00:09.00]第三句\",\"translyric\":\"\"}";
+                    throw new InvalidOperationException("unexpected lyric URL: " + url);
+                }));
+                Func<object> newSnap = () =>
+                {
+                    object sn = Activator.CreateInstance(snapshotType);
+                    snapshotType.GetField("HasSession").SetValue(sn, true);
+                    snapshotType.GetField("Title").SetValue(sn, "歌名");
+                    snapshotType.GetField("Artist").SetValue(sn, "歌手");
+                    snapshotType.GetField("Album").SetValue(sn, "专辑甲");
+                    snapshotType.GetField("Duration").SetValue(sn, 200.0);
+                    snapshotType.GetField("Position").SetValue(sn, 5.0);
+                    snapshotType.GetField("State").SetValue(sn, "playing");
+                    snapshotType.GetField("HasPlayerLyric").SetValue(sn, false);
+                    return sn;
+                };
+                object live = newSnap();
+                stepSmtc.Invoke(engine, new object[] { live });
+                DateTime until = DateTime.UtcNow.AddSeconds(5.0);
+                while (DateTime.UtcNow < until && !Same((string)onlineState.GetValue(engine), "hit"))
+                {
+                    Thread.Sleep(20);
+                }
+                object overlaid = stepSmtc.Invoke(engine, new object[] { newSnap() });
+                if (!Same((string)onlineState.GetValue(engine), "hit")
+                    || !Same((string)onlineSourceField.GetValue(overlaid), "qq")
+                    || onlineRowsField.GetValue(overlaid) == null)
+                {
+                    Fail("1.5.7 lyric timeline: StepSmtcOnline must record the fallback provider on the snapshot");
+                    return;
+                }
+                smtcSnapshotField.SetValue(engine, overlaid);
+                publish.Invoke(engine, null);
+                body = File.ReadAllText(stateFile);
+                if (!body.Contains("smtc_album=专辑甲") || !body.Contains("lyric_source=qq")
+                    || !body.Contains("smtc_cue=2\t9.000\t200.000\t0\t第三句\t\t"))
+                {
+                    Fail("1.5.7 lyric timeline: SMTC Publish must carry smtc_album, lyric_source and smtc_cue:\n" + body);
+                    return;
+                }
+                // A snapshot reused from the timeout cache must drop stale online fields when the
+                // next poll no longer applies them (player lyrics arrived / lookup turned off).
+                snapshotType.GetField("HasPlayerLyric").SetValue(overlaid, true);
+                object cleared = stepSmtc.Invoke(engine, new object[] { overlaid });
+                if (onlineRowsField.GetValue(cleared) != null
+                    || !string.IsNullOrEmpty(onlineSourceField.GetValue(cleared) as string))
+                {
+                    Fail("1.5.7 lyric timeline: a reused SMTC snapshot must clear stale online lyric rows/source");
+                    return;
+                }
+                Pass("1.5.7 lyric timeline: cues, fast flags, source, smtc_album and smtc_cue are pinned");
+            }
+            finally
+            {
+                transportField.SetValue(null, savedTransport);
+                uiMatch.SetValue(null, savedMatch);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.7's calibration file carries local= / netease= / smtc= and the mod edits
+        /// all three. The plugin must preserve every line when it writes, pick the active
+        /// source's offset (local playback -> local, online -> netease) for lyric_offset and the
+        /// snapshot, and keep the legacy netease parser intact.</summary>
+        static void Check157LyricOffsets(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo publish = engineType.GetMethod("Publish", f);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            MethodInfo setOffset = engineType.GetMethod("SetLyricOffsetMs", new[] { typeof(int) });
+            MethodInfo setOffsetSource = engineType.GetMethod("SetLyricOffsetForSource", new[] { typeof(string), typeof(int) });
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            FieldInfo queue = engineType.GetField("_queueTracks", f);
+            FieldInfo index = engineType.GetField("_index", f);
+            FieldInfo listId = engineType.GetField("_currentListId", f);
+            FieldInfo offsetsField = engineType.GetField("_lyricOffsets", f);
+            if (publish == null || command == null || setOffset == null || setOffsetSource == null
+                || snapshot == null || queue == null || index == null || listId == null
+                || offsetsField == null || trackType == null || playerType == null)
+            {
+                Fail("1.5.7 lyric offsets: Engine seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-offsets157-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public).SetValue(engine,
+                    Activator.CreateInstance(playerType,
+                        Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt")));
+                engineType.GetField("_stopped", f).SetValue(engine, true);
+                command.Invoke(engine, new object[] { "ui_view 1", 0.0 });
+                ((System.Collections.IList)queue.GetValue(engine))
+                    .Add(CreateRow(trackType, "Id", "s1", "Title", "歌", "Artist", "歌手"));
+                index.SetValue(engine, 0);
+                listId.SetValue(engine, "list-online");
+                string stateFile = Path.Combine(root, "ncm_state.txt");
+                string offsetsFile = Path.Combine(root, "ncm_lyric_offsets.txt");
+                File.WriteAllText(offsetsFile, "local=120\nnetease=-50\nsmtc=30\n");
+                publish.Invoke(engine, null);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(stateFile), "(?m)^lyric_offset=-50$"))
+                {
+                    Fail("1.5.7 lyric offsets: online playback must publish lyric_offset from netease=-50");
+                    return;
+                }
+                // Switching to local playback must immediately select local=120, not netease.
+                listId.SetValue(engine, "local");
+                publish.Invoke(engine, null);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(stateFile), "(?m)^lyric_offset=120$"))
+                {
+                    Fail("1.5.7 lyric offsets: local playback must publish lyric_offset from local=120");
+                    return;
+                }
+                // Writing while local is active changes only local= and preserves netease/smtc.
+                int written = (int)setOffset.Invoke(engine, new object[] { 70 });
+                string body = File.ReadAllText(offsetsFile);
+                if (written != 70 || !body.Contains("local=70") || !body.Contains("netease=-50")
+                    || !body.Contains("smtc=30"))
+                {
+                    Fail("1.5.7 lyric offsets: SetLyricOffsetMs(70) on local must change local= and preserve the other lines:\n" + body);
+                    return;
+                }
+                publish.Invoke(engine, null);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(stateFile), "(?m)^lyric_offset=70$"))
+                {
+                    Fail("1.5.7 lyric offsets: lyric_offset did not follow the local write");
+                    return;
+                }
+                // Writing while online is active changes netease= and keeps local/smtc.
+                listId.SetValue(engine, "list-online");
+                written = (int)setOffset.Invoke(engine, new object[] { -20 });
+                body = File.ReadAllText(offsetsFile);
+                if (written != -20 || !body.Contains("netease=-20") || !body.Contains("local=70")
+                    || !body.Contains("smtc=30"))
+                {
+                    Fail("1.5.7 lyric offsets: SetLyricOffsetMs(-20) on online must keep local=70 and smtc=30:\n" + body);
+                    return;
+                }
+                publish.Invoke(engine, null);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(stateFile), "(?m)^lyric_offset=-20$"))
+                {
+                    Fail("1.5.7 lyric offsets: lyric_offset did not follow the netease write");
+                    return;
+                }
+                object state = snapshot.Invoke(engine, null);
+                int shown = (int)state.GetType().GetField("LyricOffsetMs").GetValue(state);
+                if (shown != -20)
+                {
+                    Fail("1.5.7 lyric offsets: the snapshot must show the active source's offset, got " + shown);
+                    return;
+                }
+                listId.SetValue(engine, "local");
+                state = snapshot.Invoke(engine, null);
+                shown = (int)state.GetType().GetField("LyricOffsetMs").GetValue(state);
+                if (shown != 70)
+                {
+                    Fail("1.5.7 lyric offsets: the snapshot must switch to local=70 under local playback, got " + shown);
+                    return;
+                }
+                // Explicit source overload writes that source without disturbing the rest.
+                int smtcWritten = (int)setOffsetSource.Invoke(engine, new object[] { "smtc", 44 });
+                body = File.ReadAllText(offsetsFile);
+                if (smtcWritten != 44 || !body.Contains("smtc=44") || !body.Contains("local=70")
+                    || !body.Contains("netease=-20"))
+                {
+                    Fail("1.5.7 lyric offsets: SetLyricOffsetForSource(\"smtc\", 44) must keep local/netease:\n" + body);
+                    return;
+                }
+                Pass("1.5.7 lyric offsets: three-source file preserved and active-source offset published");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>1.5.7 local library: extension list matches the helper's (23 formats), new
+        /// formats index through AddFound, multi-selected files enter _localFolders through
+        /// AddLocalFiles/PickLocalFiles with the 16-entry cap and a notice, and the local header
+        /// offers the bilingual 选择文件 entry.</summary>
+        static void Check157LocalLibrary(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type localTrackType = engineType.GetNestedType("LocalTrack", BindingFlags.NonPublic);
+            const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            FieldInfo extField = engineType.GetField("LocalExtensions", sf);
+            MethodInfo addFound = engineType.GetMethod("AddFound", sf);
+            MethodInfo addFiles = engineType.GetMethod("AddLocalFiles", f);
+            MethodInfo pickFiles = engineType.GetMethod("PickLocalFiles", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo foldersField = engineType.GetField("_localFolders", f);
+            FieldInfo noticeField = engineType.GetField("_localNotice", f);
+            if (extField == null || addFound == null || addFiles == null || pickFiles == null
+                || foldersField == null || noticeField == null || localTrackType == null)
+            {
+                Fail("1.5.7 local library: Engine seams (LocalExtensions/AddFound/AddLocalFiles/PickLocalFiles) are missing");
+                return;
+            }
+            string[] upstream =
+            {
+                ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".oga", ".aif", ".aiff",
+                ".aifc", ".caf", ".mp1", ".mp2", ".m4b", ".mp4", ".webm", ".mka", ".ape", ".wv",
+                ".wma", ".wave", ".adts"
+            };
+            var extensions = new HashSet<string>(
+                ((System.Collections.IEnumerable)extField.GetValue(null)).Cast<string>(), StringComparer.OrdinalIgnoreCase);
+            if (extensions.Count != upstream.Length || upstream.Any(x => !extensions.Contains(x)))
+            {
+                Fail("1.5.7 local library: LocalExtensions must match the helper's 23 formats, got "
+                    + string.Join(" ", extensions.OrderBy(x => x)));
+                return;
+            }
+            string ui = File.ReadAllText(SourceOf("src", "PlayerView.cs"));
+            if (!ui.Contains("UiComponents.ActionButton(\"选择文件\"") || !ui.Contains("PickLocalFiles()"))
+            {
+                Fail("1.5.7 local library: the local card header must offer a 选择文件 button wired to PickLocalFiles()");
+                return;
+            }
+            foreach (string key in new[] { "选择文件", "选择本地音乐文件", "音频文件", "所有文件", "本地曲库最多添加 16 个文件夹或文件" })
+            {
+                if (!WordsHas(key))
+                {
+                    Fail("1.5.7 local library: bilingual key is missing: " + key);
+                    return;
+                }
+            }
+            object engine = engineOf(asm);
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-local157-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                engineType.GetField("Root").SetValue(engine, root);
+                // AddFound indexes new extensions and rejects non-audio files.
+                var found = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(localTrackType));
+                foreach (string name in new[] { "a.ape", "b.wv", "c.wma", "d.m4b", "e.adts", "f.txt" })
+                {
+                    string path = Path.Combine(root, name);
+                    File.WriteAllBytes(path, Encoding.ASCII.GetBytes("0123456789abcdef" + name));
+                    addFound.Invoke(null, new object[] { path, found });
+                }
+                if (found.Count != 5)
+                {
+                    Fail("1.5.7 local library: AddFound must accept ape/wv/wma/m4b/adts and ignore txt, got " + found.Count);
+                    return;
+                }
+                // Multi-selected files enter _localFolders and persist; missing/duplicate skipped.
+                string fileA = Path.Combine(root, "a.ape");
+                string fileB = Path.Combine(root, "b.wv");
+                int added = (int)addFiles.Invoke(engine, new object[] { new[] { fileA, fileB, fileB, Path.Combine(root, "gone.mp3") } });
+                var folders = (System.Collections.IList)foldersField.GetValue(engine);
+                string saved = File.Exists(Path.Combine(root, "ncm_local_folders.json"))
+                    ? File.ReadAllText(Path.Combine(root, "ncm_local_folders.json")) : "";
+                if (added != 2 || folders.Count != 2 || !saved.Contains("a.ape") || !saved.Contains("b.wv"))
+                {
+                    Fail("1.5.7 local library: AddLocalFiles must add and persist the picked files once each (added=" + added
+                        + ", folders=" + folders.Count + ")\n" + saved);
+                    return;
+                }
+                // Cap: at 16 entries another file is rejected and the notice explains why.
+                folders.Clear();
+                for (int i = 0; i < 16; i++)
+                {
+                    folders.Add(Path.Combine(root, "slot-" + i));
+                }
+                noticeField.SetValue(engine, "");
+                added = (int)addFiles.Invoke(engine, new object[] { new[] { fileA } });
+                string notice = noticeField.GetValue(engine) as string ?? "";
+                if (added != 0 || folders.Count != 16 || notice.Length == 0 || !notice.Contains("16"))
+                {
+                    Fail("1.5.7 local library: the 16-entry cap must reject extra files and publish a notice (added=" + added
+                        + ", notice='" + notice + "')");
+                    return;
+                }
+                Pass("1.5.7 local library: upstream formats, file multiselect storage, cap notice and UI entry are pinned");
             }
             finally
             {
@@ -28330,7 +29084,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
 
-            Pass("mania coupling final gate: six seams, version 2.8.5 and research verdicts are in place");
+            Pass("mania coupling final gate: six seams, version " + expected + " and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
@@ -29387,6 +30141,209 @@ namespace Hd2Qd.HD2Music.Verify
                 try { Directory.Delete(temp, true); } catch { }
             }
             Pass("1.5.6 handshake row, import persistence, built-in unlock and channel-key receipt are pinned");
+        }
+
+        static void Check157Handshake(Assembly asm)
+        {
+            const string session = "ecad73a94ead3e0b8a438f78";
+            const string streamDigest = "6bd8e92e0e776ef3ed63b114545dae1acb56a99c8cda1048bf12ce1f74fc636f";
+            const string unlockDigest = "d5853582b550f2908a6266d2c09cc183e36bb5be1fb4338e4db1458d9597e89f";
+            const string unlockHex = "26846b0bf211ad60d90e3ffda6b5058dc49c1cdfa6b9840422ac7643d53a4099";
+            const string key157 = "785e7d7ddfdb8f24216aed0f6e056cd3daa39b3f53c91e3244719eb593c2aea6";
+            const string key156 = "6dee12288fa18601b638c5e67871084f02d3d949ca41d15f68fd3f1f94d9cef5";
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            Array rows = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array;
+            object row = null;
+            if (rows != null)
+            {
+                foreach (object candidate in rows)
+                {
+                    if (Same((string)candidate.GetType().GetField("Session").GetValue(candidate), session))
+                    {
+                        row = candidate;
+                        break;
+                    }
+                }
+            }
+            if (row == null)
+            {
+                Fail("DataHub does not pin the 1.5.7 handshake payload");
+                return;
+            }
+            Type payload = row.GetType();
+            string version = (string)payload.GetField("Version").GetValue(row);
+            long size = (long)payload.GetField("Size").GetValue(row);
+            string digest = (string)payload.GetField("Digest").GetValue(row);
+            string unlockDigestRow = (string)payload.GetField("UnlockDigest").GetValue(row);
+            byte[] unlock = payload.GetField("Unlock").GetValue(row) as byte[];
+            FieldInfo channelField = payload.GetField("ChannelKeyHex");
+            string channelKey = channelField == null ? null : channelField.GetValue(row) as string;
+            Func<byte[], string> hexOf = bytes => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+            Func<byte[], string> shaOf = bytes => hexOf(
+                System.Security.Cryptography.SHA256.Create().ComputeHash(bytes));
+            if (version != "1.5.7" || size != 443207L
+                || !Same(digest, streamDigest)
+                || !Same(unlockDigestRow, unlockDigest)
+                || !(bool)payload.GetField("Rust2").GetValue(row)
+                || !(bool)payload.GetField("Extended").GetValue(row)
+                || unlock == null || unlock.Length != 32
+                || !Same(hexOf(unlock), unlockHex)
+                || !Same(shaOf(unlock), unlockDigest)
+                || !Same(channelKey, key157))
+            {
+                Fail("DataHub's 1.5.7 row must pin its exact session, size, digest, unlock, unlock_digest and channel key");
+                return;
+            }
+            Type receiptType = asm.GetType("Hd2Qd.HD2Music.Rust2Receipt", true);
+            MethodInfo isKnown = receiptType.GetMethod("IsKnownChannelKey", BindingFlags.Public | BindingFlags.Static);
+            if (isKnown == null || !(bool)isKnown.Invoke(null, new object[] { key157 })
+                || !(bool)isKnown.Invoke(null, new object[] { key156 }))
+            {
+                Fail("Rust2Receipt must accept the 1.5.7 channel key beside the older keys");
+                return;
+            }
+            string receiptSource = File.ReadAllText(SourceOf("src", "Rust2Receipt.cs"));
+            if (!receiptSource.Contains(key157) || !receiptSource.Contains(key156))
+            {
+                Fail("Rust2Receipt.cs must keep both the 1.5.6 and 1.5.7 channel-key literals");
+                return;
+            }
+
+            MethodInfo create = hubType.GetMethod("CreateRustRow", BindingFlags.NonPublic | BindingFlags.Static);
+            Type manifestType = asm.GetType("Hd2Qd.HD2Music.RustManifest", true);
+            MethodInfo fromStored = hubType.GetMethod("FromStored", BindingFlags.NonPublic | BindingFlags.Static);
+            if (create == null || manifestType == null || fromStored == null)
+            {
+                Fail("1.5.7 handshake: CreateRustRow, RustManifest or FromStored is missing");
+                return;
+            }
+            object manifest = Activator.CreateInstance(manifestType, true);
+            manifestType.GetField("Session").SetValue(manifest, session);
+            manifestType.GetField("Size").SetValue(manifest, 443207L);
+            manifestType.GetField("Digest").SetValue(manifest, streamDigest);
+            manifestType.GetField("UnlockDigest").SetValue(manifest, unlockDigest);
+            manifestType.GetField("Unlock").SetValue(manifest, unlock);
+            object imported = create.Invoke(null, new object[] { manifest, "1.5.7" });
+            if (imported == null
+                || !(bool)payload.GetField("Extended").GetValue(imported)
+                || !Same((string)payload.GetField("ChannelKeyHex")?.GetValue(imported), key157))
+            {
+                Fail("an imported 1.5.7 release row must keep Extended = true and its channel key");
+                return;
+            }
+            Type storedType = hubType.GetNestedType("StoredRow", BindingFlags.NonPublic);
+            PropertyInfo storedKey = storedType?.GetProperty("ChannelKeyHex");
+            if (storedType == null || storedKey == null)
+            {
+                Fail("DataHub.StoredRow is missing the ChannelKeyHex persistence field");
+                return;
+            }
+            object stored = Activator.CreateInstance(storedType, true);
+            storedType.GetProperty("Session").SetValue(stored, session);
+            storedType.GetProperty("Version").SetValue(stored, "1.5.7");
+            storedType.GetProperty("Size").SetValue(stored, 443207L);
+            storedType.GetProperty("Digest").SetValue(stored, streamDigest);
+            storedType.GetProperty("Unlock").SetValue(stored, unlockHex);
+            storedType.GetProperty("UnlockDigest").SetValue(stored, unlockDigest);
+            storedType.GetProperty("Rust2").SetValue(stored, true);
+            storedType.GetProperty("Extended").SetValue(stored, true);
+            storedKey.SetValue(stored, key157);
+            object restored = fromStored.Invoke(null, new object[] { stored });
+            if (restored == null || !Same((string)payload.GetField("ChannelKeyHex")?.GetValue(restored), key157))
+            {
+                Fail("a persisted 1.5.7 row must restore its receipt channel key");
+                return;
+            }
+
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo seal = receiptType.GetMethod("Seal", BindingFlags.Public | BindingFlags.Static, null,
+                new[] { typeof(byte[]), typeof(byte[]), typeof(byte[]), typeof(string) }, null);
+            if (ctor == null || tick == null || seal == null)
+            {
+                Fail("1.5.7 handshake: DataHub constructor/Tick or Rust2Receipt.Seal is missing");
+                return;
+            }
+            FieldInfo digestField = payload.GetField("Digest");
+            string savedDigest = (string)digestField.GetValue(row);
+            FieldInfo importedField = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            object savedImported = importedField?.GetValue(null);
+            string temp = Path.Combine(Path.GetTempPath(), "hd2qd-verify-156-" + Guid.NewGuid().ToString("N"));
+            string legacy = Path.Combine(temp, "legacy");
+            string rust = Path.Combine(temp, "rust");
+            string mod = Path.Combine(temp, "mod");
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rust);
+            Directory.CreateDirectory(mod);
+            try
+            {
+                if (importedField != null)
+                {
+                    importedField.SetValue(null, Activator.CreateInstance(typeof(List<>).MakeGenericType(payload)));
+                }
+                byte[] stream = new byte[443207];
+                for (int i = 0; i < stream.Length; i++)
+                {
+                    stream[i] = (byte)(i * 29 + 7);
+                }
+                digestField.SetValue(row, shaOf(stream));
+                File.WriteAllBytes(Path.Combine(legacy, "hd2_music_stream.bin"), stream);
+                string request = session + ":1765800000:0x55aa\n";
+                File.WriteAllText(Path.Combine(rust, "hd2_music_start.dat"), request, Encoding.ASCII);
+                object hub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), (Action<string>)(s => { }) });
+                hubType.GetField("_nextScan", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .SetValue(hub, DateTime.MinValue);
+                tick.Invoke(hub, null);
+                string note = (string)hubType.GetProperty("Note").GetValue(hub);
+                string visible = (string)hubType.GetProperty("ModVersion").GetValue(hub);
+                string data = Path.Combine(rust, "hd2_music_data.dat");
+                string ready = Path.Combine(rust, "hd2_music_ready.dat");
+                if (note == "未知版本，需要导入发布 ZIP" || visible != "1.5.7"
+                    || !(bool)hubType.GetProperty("Handshaked").GetValue(hub)
+                    || !File.Exists(ready) || !File.Exists(data))
+                {
+                    Fail("1.5.7 handshake must deliver without an import: note=" + note + " version=" + visible);
+                    return;
+                }
+                byte[] delivered = File.ReadAllBytes(data);
+                bool zeroed = true;
+                for (int i = 8; i < 40; i++)
+                {
+                    zeroed &= delivered[i] == 0;
+                }
+                bool sameOutside = delivered.Length == stream.Length;
+                if (sameOutside)
+                {
+                    for (int i = 0; i < stream.Length; i++)
+                    {
+                        if (i >= 8 && i < 40) continue;
+                        if (delivered[i] != stream[i]) { sameOutside = false; break; }
+                    }
+                }
+                byte[] receipt = File.ReadAllBytes(ready);
+                byte[] nonce = new byte[12];
+                if (receipt.Length >= 65)
+                {
+                    Buffer.BlockCopy(receipt, 5, nonce, 0, 12);
+                }
+                byte[] expected = (byte[])seal.Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce, key157 });
+                byte[] wrong = (byte[])seal.Invoke(null, new object[] { unlock, Encoding.ASCII.GetBytes(request), nonce, key156 });
+                if (!zeroed || !sameOutside || receipt.Length != 65
+                    || !Same(Encoding.ASCII.GetString(receipt, 0, 5), "HD2R2")
+                    || !Same(BitConverter.ToString(receipt), BitConverter.ToString(expected))
+                    || Same(BitConverter.ToString(receipt), BitConverter.ToString(wrong)))
+                {
+                    Fail("1.5.7 data.dat must zero the unlock slot and ready.dat must be sealed with the 1.5.7 channel key");
+                    return;
+                }
+            }
+            finally
+            {
+                digestField.SetValue(row, savedDigest);
+                if (importedField != null) importedField.SetValue(null, savedImported);
+                try { Directory.Delete(temp, true); } catch { }
+            }
+            Pass("1.5.7 handshake row, import persistence, built-in unlock and channel-key receipt are pinned");
         }
 
         /// <summary>A persisted unlock row for a pinned 1.5.3/1.5.4 session must not replace the

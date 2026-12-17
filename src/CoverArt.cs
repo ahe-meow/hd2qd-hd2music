@@ -13,6 +13,10 @@ public sealed class CoverArt
 
 	public byte[] Mini = new byte[0];
 
+	// 1.5.7 island cover: same 4x4 tile packet as Mini but with the circular alpha
+	// pre-clipped into the tiles (the mod skips its own round corner mask for island files).
+	public byte[] Island = new byte[0];
+
 	public static CoverArt Empty => new CoverArt();
 }
 

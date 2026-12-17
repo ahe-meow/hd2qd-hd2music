@@ -621,7 +621,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.8.5",
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.9.0",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 12.0,
                 Foreground = Theme.Muted,
@@ -2569,6 +2569,8 @@ namespace Hd2Qd.HD2Music
             localActions.Children.Add(UiComponents.SplitActionButton("选择目录",
                 delegate { _engine.PickLocalDirectory(); }, "粘贴目录",
                 delegate { LocalCmd("local_music paste_folder"); }));
+            localActions.Children.Add(UiComponents.ActionButton("选择文件",
+                delegate { _engine.PickLocalFiles(); }));
             localActions.Children.Add(UiComponents.ActionButton("扫描", delegate { LocalCmd("local_music scan"); }));
             localActions.Children.Add(UiComponents.ActionButton("打开目录", delegate { LocalCmd("local_music open"); }));
             localActions.Children.Add(UiComponents.ActionButton("移除当前",

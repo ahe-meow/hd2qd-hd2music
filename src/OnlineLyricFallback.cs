@@ -32,6 +32,12 @@ internal static class OnlineLyricFallback
         return ResolveGated(title, artist, album, durationSec, send, null);
     }
 
+    /// <summary>Provider of the rows the last ResolveGated call returned on this thread:
+    /// "qq", "lrclib" or "" (miss). 1.5.7 publishes it as lyric_source; a thread-static keeps
+    /// the public ResolveGated signature (and its Verify fixtures) unchanged.</summary>
+    [ThreadStatic]
+    internal static string LastProvider;
+
     /// <summary>Same chain as <see cref="Resolve"/>, but re-checks <paramref name="stillCurrent"/>
     /// before every network step. The opt-in can issue up to three sequential HTTP calls here;
     /// on the command worker a newer play request or Stop must be able to cut the chain short
@@ -39,6 +45,7 @@ internal static class OnlineLyricFallback
     internal static List<LyricLine> ResolveGated(string title, string artist, string album, int durationSec,
         Func<string, string> send, Func<bool> stillCurrent)
     {
+        LastProvider = "";
         var empty = new List<LyricLine>();
         if (send == null)
         {
@@ -121,6 +128,7 @@ internal static class OnlineLyricFallback
                         List<LyricLine> rows = Lyrics.Build("", lyric, translation);
                         if (rows.Count > 0)
                         {
+                            LastProvider = "qq";
                             return rows;
                         }
                     }
@@ -159,6 +167,7 @@ internal static class OnlineLyricFallback
                     List<LyricLine> rows = Lyrics.Build("", synced, "");
                     if (rows.Count > 0)
                     {
+                        LastProvider = "lrclib";
                         return rows;
                     }
                 }
