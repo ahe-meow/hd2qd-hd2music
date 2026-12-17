@@ -1574,6 +1574,25 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			_mania.Scan();
 		}
 		NotebookBump();
+		StartKugouDeviceRegister();
+	}
+
+	void StartKugouDeviceRegister()
+	{
+		try
+		{
+			if (_lockedOut)
+			{
+				return;
+			}
+			if (string.IsNullOrEmpty(Kugou.Device.Slot(Kugou.Lite).Dfid))
+			{
+				Kugou.RegisterDev();
+			}
+		}
+		catch
+		{
+		}
 	}
 
 	public void Dispose()
@@ -5978,7 +5997,26 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		{
 			nickname = FetchKugouNickname(slot);
 		}
-		List<Playlist> lists = loggedIn ? KugouUserPlaylists() : null;
+		List<Playlist> lists = null;
+		if (loggedIn)
+		{
+			try
+			{
+				lists = KugouUserPlaylists();
+			}
+			catch (Exception ex)
+			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _authGeneration; }, () => RefreshAccount()))
+				{
+					lock (_lock)
+					{
+						_accountLoading = false;
+					}
+					return;
+				}
+				lists = null;
+			}
+		}
 		lock (_lock)
 		{
 			if (generation != _authGeneration)
@@ -6573,6 +6611,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return _previewId == id; }, () => PreviewPlaylist(playlist)))
+				{
+					return;
+				}
 				lock (_lock)
 				{
 					if (_previewId != id)
@@ -6773,6 +6815,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						if (PlayEpochCurrent(epoch))
 						{
 							_state = "idle";
+						}
+					}
+					if (HandleKugouRisk(ex, () => PlayEpochCurrent(epoch), () => LoadPlaylist(playlist, play)))
+					{
+						return;
+					}
+					lock (_lock)
+					{
+						if (PlayEpochCurrent(epoch))
+						{
 							_notice = "歌单读取失败，请重新选择（" + ex.Message + "）";
 						}
 					}
@@ -7353,8 +7405,12 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			return lists;
 		}
-		catch
+		catch (Exception ex)
 		{
+			if (!string.IsNullOrEmpty(KugouRiskEventId(ex)))
+			{
+				throw;
+			}
 			return null;
 		}
 	}
@@ -7432,6 +7488,20 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex,
+					() => { lock (_lock) return _searchSerial == serial && _searchKeyword == keyword && _searchSource == source; },
+					() => Search(keyword)))
+				{
+					lock (_lock)
+					{
+						if (_searchSerial == serial)
+						{
+							_searchState = "error";
+							_searchMore = "error";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (_searchSerial == serial && _searchKeyword == keyword && _searchSource == source)
@@ -7490,6 +7560,19 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex,
+					() => { lock (_lock) return _searchSerial == currentSerial && _searchKeyword == keyword && _searchSource == source; },
+					() => SearchMore(currentSerial.ToString(CultureInfo.InvariantCulture))))
+				{
+					lock (_lock)
+					{
+						if (_searchSerial == currentSerial)
+						{
+							_searchMore = "error";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (_searchKeyword == keyword && _searchSerial == currentSerial && _searchSource == source)
@@ -7838,6 +7921,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 				catch (Exception ex)
 				{
+					if (HandleKugouRisk(ex, () => PlayEpochCurrent(epoch), () => StartKugouStation(kind)))
+					{
+						lock (_lock)
+						{
+							if (PlayEpochCurrent(epoch))
+							{
+								_state = "idle";
+							}
+						}
+						return;
+					}
 					lock (_lock)
 					{
 						if (PlayEpochCurrent(epoch))
@@ -7890,6 +7984,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgGeneration; }, () => BeginKugouQrLogin()))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgGeneration)
+						{
+							_kgQrNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (generation != _kgGeneration)
@@ -7998,6 +8103,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouSendSms(phone)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (generation == _kgAuthGeneration)
@@ -8040,6 +8156,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouLoginBySms(value)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
 				List<KugouAccountChoice> choices = ParseKugouAccounts(ex);
 				lock (_lock)
 				{
@@ -8090,6 +8217,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouChooseAccount(userId)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (generation == _kgAuthGeneration)
@@ -8118,6 +8256,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouLoginByPassword(username, password)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (generation == _kgAuthGeneration)
@@ -8169,6 +8318,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgAuthGeneration; }, () => KugouTokenLogin(user, tok)))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgAuthGeneration)
+						{
+							_kgLoginNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (generation == _kgAuthGeneration)
@@ -8300,6 +8460,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return generation == _kgGeneration && key == _kgKey; }, () => PollKugouLogin()))
+				{
+					lock (_lock)
+					{
+						if (generation == _kgGeneration)
+						{
+							_kgQrNotice = "酷狗要求安全验证，请完成验证后重试";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (generation == _kgGeneration)
@@ -9111,6 +9282,18 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			catch (Exception ex)
 			{
+				if (HandleKugouRisk(ex, () => { lock (_lock) return _recommendSerial == serial; }, () => LoadRecommendations(more)))
+				{
+					lock (_lock)
+					{
+						if (_recommendSerial == serial)
+						{
+							_recommendState = "error";
+							_recommendMore = "error";
+						}
+					}
+					return;
+				}
 				lock (_lock)
 				{
 					if (_recommendSerial != serial
@@ -9615,6 +9798,17 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		catch (Exception ex)
 		{
+			if (HandleKugouRisk(ex, () => PlayEpochCurrent(epoch), () => StartPlayAt(index, position, keepResumeAttempts)))
+			{
+				lock (_lock)
+				{
+					if (PlayEpochCurrent(epoch))
+					{
+						_state = "idle";
+					}
+				}
+				return;
+			}
 			lock (_lock)
 			{
 				if (!PlayEpochCurrent(epoch))

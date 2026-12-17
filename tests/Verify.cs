@@ -2121,6 +2121,12 @@ namespace Hd2Qd.HD2Music.Verify
             {
                 if (!engine.Contains(anchor)) { Fail("risk engine wiring missing anchor: " + anchor); return; }
             }
+            int hookCalls = Regex.Matches(engine, "HandleKugouRisk\\(").Count;
+            if (hookCalls < 15) { Fail("expected HandleKugouRisk at the definition and 14 call sites, found " + hookCalls); return; }
+            if (!engine.Contains("() => StartPlayAt(index, position, keepResumeAttempts)") || !engine.Contains("() => Search(keyword)")
+                || !engine.Contains("StartKugouDeviceRegister()") || !engine.Contains("Kugou.RegisterDev()")
+                || !engine.Contains("KugouRiskEventId(ex)"))
+            { Fail("risk hooks or startup device registration are missing"); return; }
             Pass("kugou wiring: source-aware history ids, checkpoint source, search/stream/lyrics/cover dispatch and UI toggle are pinned");
         }
 
