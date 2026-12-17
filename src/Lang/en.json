@@ -744,5 +744,9 @@
   "正在提交验证…": "Submitting verification…",
   "酷狗验证成功，正在重试…": "Kugou verification passed. Retrying…",
   "酷狗验证失败：": "Kugou verification failed: ",
-  "无法获取酷狗验证信息：": "Could not load Kugou verification info: "
+  "无法获取酷狗验证信息：": "Could not load Kugou verification info: ",
+  "安全验证": "Security verification",
+  "提交验证": "Submit verification",
+  "重新打开验证页": "Reopen verification page",
+  "取消": "Cancel"
 }

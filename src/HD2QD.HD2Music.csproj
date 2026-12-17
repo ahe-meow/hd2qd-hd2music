@@ -66,6 +66,7 @@
     <Compile Include="QueueSnapshot.cs" />
     <Compile Include="RadioChannel.cs" />
     <Compile Include="RadioEpisode.cs" />
+    <Compile Include="RiskWindow.cs" />
     <Compile Include="Room.cs" />
     <Compile Include="RoomView.cs" />
     <Compile Include="RoomCrypto.cs" />

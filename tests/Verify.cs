@@ -840,6 +840,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("login window i18n check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckRiskWindowI18n(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("risk window i18n check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
 
             try { CheckLoginGenerationGuard(asm); }
             catch (Exception e)
@@ -25984,6 +25990,50 @@ namespace Hd2Qd.HD2Music.Verify
                 modeField.SetValue(null, saved);
             }
             Pass("login window: verification button and every status string follow English mode");
+        }
+
+        static void CheckRiskWindowI18n(Assembly asm)
+        {
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type riskType = asm.GetType("Hd2Qd.HD2Music.RiskWindow", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words", true);
+            FieldInfo modeField = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo get = words.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo update = riskType.GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic);
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            if (modeField == null || get == null || update == null)
+            { Fail("risk window i18n: Update, I18n._mode or Words.Get is missing"); return; }
+            object engine = engineOf(asm);
+            engineType.GetField("_kgRiskEventId", nf).SetValue(engine, "evt1");
+            engineType.GetField("_kgRiskStage", nf).SetValue(engine, "need_code");
+            engineType.GetField("_kgRiskNotice", nf).SetValue(engine, "请输入短信验证码");
+            engineType.GetField("_kgRiskType", nf).SetValue(engine, 32);
+            object win = Activator.CreateInstance(riskType, engine);
+            var message = (TextBlock)riskType.GetField("_message", nf).GetValue(win);
+            var input = (TextBox)riskType.GetField("_input", nf).GetValue(win);
+            var openPage = (Button)riskType.GetField("_openPage", nf).GetValue(win);
+            string saved = (string)modeField.GetValue(null);
+            try
+            {
+                modeField.SetValue(null, "en");
+                update.Invoke(win, null);
+                if (message.Text != (string)get.Invoke(null, new object[] { "en", "请输入短信验证码" }))
+                { Fail("risk window message did not follow English mode: " + message.Text); return; }
+                if (input.Visibility != Visibility.Visible || openPage.Visibility != Visibility.Collapsed)
+                { Fail("risk window v_type 32 must show the input and hide the page button"); return; }
+                engineType.GetField("_kgRiskStage", nf).SetValue(engine, "need_captcha");
+                engineType.GetField("_kgRiskNotice", nf).SetValue(engine, "请在浏览器完成验证，然后把显示的验证字符串粘贴到这里");
+                engineType.GetField("_kgRiskType", nf).SetValue(engine, 23);
+                update.Invoke(win, null);
+                if (openPage.Visibility != Visibility.Visible) { Fail("risk window v_type 23 must show the reopen-page button"); return; }
+            }
+            finally
+            {
+                modeField.SetValue(null, saved);
+                try { ((Window)win).Close(); } catch { }
+            }
+            Pass("risk window: SMS/captcha stages switch controls and follow English mode");
         }
 
         static void BuildWindows(Assembly asm)

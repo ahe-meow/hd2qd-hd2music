@@ -278,6 +278,7 @@ namespace Hd2Qd.HD2Music
         bool _initialized;
         string _coverUrl = "";
         LoginWindow _login;
+        RiskWindow _risk;
         Window _window;
 
         public PlayerView(Engine engine) : this(engine, (string)null)
@@ -4233,6 +4234,7 @@ namespace Hd2Qd.HD2Music
             RefreshRadio(state);
             RefreshTogether(state);
             RefreshLyricSheet(state);
+            RefreshRiskWindow(state);
 
             _statusAccount.Text = I18n.Text("ACCOUNT ") + (string.IsNullOrEmpty(state.Account) ? "—" : state.Account);
             string reason = state.Notice;
@@ -5251,6 +5253,24 @@ namespace Hd2Qd.HD2Music
                 _coverUrl = "";
                 _cover.Source = null;
                 _dockCover.Source = null;
+            }
+        }
+
+        void RefreshRiskWindow(UiState state)
+        {
+            if (!string.IsNullOrEmpty(state.KugouRiskEventId))
+            {
+                if (_risk == null || !_risk.IsVisible)
+                {
+                    _risk = new RiskWindow(_engine) { Owner = Window.GetWindow(this) };
+                    _risk.Closed += delegate { _risk = null; };
+                    _risk.Show();
+                }
+            }
+            else if (_risk != null)
+            {
+                _risk.Close();
+                _risk = null;
             }
         }
 
