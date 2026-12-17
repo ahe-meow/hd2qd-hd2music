@@ -619,7 +619,7 @@ namespace Hd2Qd.HD2Music
             DockPanel dock = new DockPanel { Margin = new Thickness(14.0, 0.0, 14.0, 0.0), LastChildFill = false };
             TextBlock version = new TextBlock
             {
-                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.8.5",
+                Text = "HD2 MOD QUICK DEPLOY · API 2 · v2.9.0",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 12.0,
                 Foreground = Theme.Muted,

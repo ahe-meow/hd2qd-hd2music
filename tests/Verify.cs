@@ -28042,7 +28042,7 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
 
-            Pass("mania coupling final gate: six seams, version 2.8.5 and research verdicts are in place");
+            Pass("mania coupling final gate: six seams, version " + expected + " and research verdicts are in place");
         }
 
         static void CheckRustLockRoots(Assembly asm)
