@@ -144,7 +144,7 @@ public sealed class KugouClient
 		}
 		var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
 		{
-			{ "dfid", KugouCrypto.Format(parameters.ContainsKey("dfid") ? parameters["dfid"] : "-") },
+			{ "dfid", string.IsNullOrEmpty(slot.Dfid) ? "-" : slot.Dfid },
 			{ "clienttime", clientTime },
 			{ "mid", Device.Mid },
 			{ "kg-rc", "1" },
@@ -551,7 +551,7 @@ public sealed class KugouClient
 			{ "ppage_id", Lite ? "356753938,823673182,967485191" : "463467626,350369493,788954147" },
 			{ "clientver", 11561 }, { "pidversion", 3001 }, { "cdnBackup", 1 }
 		};
-		KugouRequest request = BuildRequest(GatewayHttps, "/tracker/v5/url", "GET", query, null, "android", null, null, true, true, false, out _);
+		KugouRequest request = BuildRequest(GatewayHttps, "/tracker/v5/url", "GET", query, null, "android", null, null, true, false, false, out _);
 		return Send(request, "/tracker/v5/url").Body;
 	}
 
@@ -646,7 +646,7 @@ public sealed class KugouClient
 			{ "module", "" },
 			{ "clientver", 11430 }
 		};
-		KugouRequest request = BuildRequest(GatewayHttps, "/v5/url", "GET", query, null, "android", "trackercdn.kugou.com", null, true, true, false, out _);
+		KugouRequest request = BuildRequest(GatewayHttps, "/v5/url", "GET", query, null, "android", "trackercdn.kugou.com", null, true, false, false, out _);
 		return Send(request, "/v5/url").Body;
 	}
 
@@ -663,7 +663,7 @@ public sealed class KugouClient
 			{ "lrctxt", 1 },
 			{ "man", "no" }
 		};
-		KugouRequest request = BuildRequest("https://lyrics.kugou.com", "/v1/search", "GET", query, null, "android", null, null, false, true, true, out _);
+		KugouRequest request = BuildRequest("https://lyrics.kugou.com", "/v1/search", "GET", query, null, "android", null, null, false, false, true, out _);
 		return Send(request, "/v1/search").Body;
 	}
 
