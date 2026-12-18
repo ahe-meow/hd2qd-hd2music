@@ -595,7 +595,7 @@ public sealed partial class Engine
 	List<KeyValuePair<string, string>> HelperRows()
 	{
 		var rows = new List<KeyValuePair<string, string>>();
-		string text = Util.ReadText(Path.Combine(Root, "ncm_state.txt"));
+		string text = Util.ReadText(Path.Combine(StateRootWithFreshFile(), "ncm_state.txt"));
 		if (string.IsNullOrEmpty(text))
 		{
 			return rows;

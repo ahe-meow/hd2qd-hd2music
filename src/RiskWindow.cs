@@ -22,7 +22,7 @@ public sealed class RiskWindow : Window
 	public RiskWindow(Engine engine)
 	{
 		_engine = engine;
-		Title = "安全验证";
+		Title = I18n.Text("安全验证");
 		Width = 400.0;
 		SizeToContent = SizeToContent.Height;
 		ResizeMode = ResizeMode.NoResize;
@@ -107,6 +107,8 @@ public sealed class RiskWindow : Window
 		if (!string.Equals(lang, _appliedLang, StringComparison.Ordinal))
 		{
 			I18n.Apply(this);
+			// Window.Title is not part of the tree Apply walks
+			Title = I18n.Text("安全验证");
 			_appliedLang = lang;
 		}
 		if (_closing)

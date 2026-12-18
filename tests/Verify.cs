@@ -129,6 +129,18 @@ namespace Hd2Qd.HD2Music.Verify
             verifyEngine.GetField("RustDataRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, rustDataRoot);
             verifyEngine.GetField("RustModRootOverride", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, rustModRoot);
 
+            // No check may read the host machine's real mod library (%USERPROFILE%\.hd2-mod-cli
+            // config.json, Documents\Helldivers2): a legacy-sized stream there would flip the
+            // marker-only root assertions. Checks that need library folders save, set and
+            // restore this seam themselves.
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            FieldInfo librariesField = hubType.GetField("LibrariesOverride", BindingFlags.Static | BindingFlags.NonPublic);
+            if (librariesField == null)
+            {
+                return Fail("DataHub is missing the LibrariesOverride isolation seam");
+            }
+            librariesField.SetValue(null, new string[0]);
+
             if (ciOnly)
             {
                 RunCiSubset(asm);
@@ -654,6 +666,18 @@ namespace Hd2Qd.HD2Music.Verify
             CheckRoomProtocol(asm);
             CheckRoomAcceptConcurrency(asm);
             CheckRoomLockOrder(asm);
+            try { CheckRoomMirrorFreshRoot(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room mirror fresh root check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckRoomPublishVoteLock(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room publish vote lock check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             try { CheckRoomCopyUnderGate(asm); }
             catch (Exception e)
             {
@@ -846,6 +870,18 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("risk window i18n check threw " + cause.GetType().FullName + ": " + cause.Message);
             }
+            try { CheckDialogWindowTitlesFollowLanguage(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("dialog window title check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+            try { CheckRoomQueueAndLyricTextIsRaw(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room queue / lyric raw text check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
 
             try { CheckLoginGenerationGuard(asm); }
             catch (Exception e)
@@ -945,6 +981,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("play-next mix check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckManiaBlocksAutomixPrefetch(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("mania automix check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckUiStateWriteLock(asm);
             CheckCoverFailureRetry(asm);
             Check156F7Contract(asm);
@@ -966,6 +1008,84 @@ namespace Hd2Qd.HD2Music.Verify
             CheckAuditStateGuards(asm);
             CheckPlayCancelsLyricLookup(asm);
             CheckSeekSerialOnPlay(asm);
+            try { CheckLockedOutBrowsingGuards(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("locked-out browse check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckLockedOutSettingsWrites(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("locked-out settings check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckStartupPickSyncResolvesModRoot(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("startup pick sync check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckClosedGameRust2ModRoot(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("closed-game mod root check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckHelperHandshakedRust2ModRoot(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("helper-handshaked mod root check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckDowngradeLegacyModRoot(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("downgrade rust2 evidence check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckStartupResolvesModRootBeforeLocalState(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("startup root check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckLockedOutTranslationFallback(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("locked translation fallback check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckLockedOutLocalIndexWrite(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("locked local index check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckLockedOutLyricOffsetFallback(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("locked lyric fallback check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckLockedOutLoginGuards(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("locked-out login check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckLockedOutTakeoverRunsStartupWork(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("lock takeover check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
+            try { CheckSeekEchoUnderLock(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("seek echo check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckFmRefillRecordsNewSong(asm);
             CheckPlayAckSessionPersist(asm);
             CheckReleaseWorkflowGate(asm);
@@ -1025,6 +1145,7 @@ namespace Hd2Qd.HD2Music.Verify
             gate("shuffle history on queue insert", () => CheckShuffleHistoryRemapOnInsert(asm));
             gate("priority next on queue switch", () => CheckPriorityNextResetOnQueueSwitch(asm));
             gate("play-next resets automix prefetch", () => CheckPlayNextResetsMixPrefetch(asm));
+            gate("mania blocks automix prefetch", () => CheckManiaBlocksAutomixPrefetch(asm));
             gate("UI state write lock", () => CheckUiStateWriteLock(asm));
             gate("local root probe outside lock", () => CheckLocalRootProbeOutsideLock(asm));
             gate("cover failure retry", () => CheckCoverFailureRetry(asm));
@@ -1069,6 +1190,19 @@ namespace Hd2Qd.HD2Music.Verify
             gate("room host local ballot", () => CheckRoomHostLocalTrackBallot(asm));
             gate("play cancels lyrics", () => CheckPlayCancelsLyricLookup(asm));
             gate("seek serial per play", () => CheckSeekSerialOnPlay(asm));
+            gate("locked-out browsing guards", () => CheckLockedOutBrowsingGuards(asm));
+            gate("locked-out settings writes", () => CheckLockedOutSettingsWrites(asm));
+            gate("startup pick sync resolves mod root", () => CheckStartupPickSyncResolvesModRoot(asm));
+            gate("closed-game 1.5.x mod root", () => CheckClosedGameRust2ModRoot(asm));
+            gate("helper-handshaked 1.5.x mod root", () => CheckHelperHandshakedRust2ModRoot(asm));
+            gate("downgrade rust2 evidence", () => CheckDowngradeLegacyModRoot(asm));
+            gate("startup root before local state", () => CheckStartupResolvesModRootBeforeLocalState(asm));
+            gate("locked-out translation fallback", () => CheckLockedOutTranslationFallback(asm));
+            gate("locked-out local index write", () => CheckLockedOutLocalIndexWrite(asm));
+            gate("locked-out lyric offset fallback", () => CheckLockedOutLyricOffsetFallback(asm));
+            gate("locked-out login guards", () => CheckLockedOutLoginGuards(asm));
+            gate("lock takeover startup work", () => CheckLockedOutTakeoverRunsStartupWork(asm));
+            gate("seek echo under lock", () => CheckSeekEchoUnderLock(asm));
             gate("fm refill stats", () => CheckFmRefillRecordsNewSong(asm));
             gate("play ack session", () => CheckPlayAckSessionPersist(asm));
             gate("release gate", () => CheckReleaseWorkflowGate(asm));
@@ -24297,25 +24431,25 @@ namespace Hd2Qd.HD2Music.Verify
             }
         }
 
-        /// <summary>A library mod is a *HD2 Music* directory, never a file. Point the manager
-        /// config at a temp library and prove the disk probe sees the deployed patch there.</summary>
+        /// <summary>A library mod is a *HD2 Music* directory, never a file. Point the library
+        /// seam at a temp library and prove the disk probe sees the deployed patch there.</summary>
         static void CheckModInstalledProbe(Assembly asm)
         {
             Type hub = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
             ConstructorInfo ctor = hub.GetConstructor(new[] { typeof(string), typeof(Func<int>) });
             PropertyInfo installed = hub.GetProperty("ModInstalled");
             MethodInfo directories = hub.GetMethod("Directories", BindingFlags.Static | BindingFlags.NonPublic);
-            if (ctor == null || installed == null || installed.PropertyType != typeof(bool) || directories == null)
+            FieldInfo librariesField = hub.GetField("LibrariesOverride", BindingFlags.NonPublic | BindingFlags.Static);
+            if (ctor == null || installed == null || installed.PropertyType != typeof(bool) || directories == null
+                || librariesField == null)
             {
                 Fail("DataHub.ModInstalled / Directories disk probe is missing");
                 return;
             }
-            string config = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".hd2-mod-cli", "config.json");
             string root = Path.Combine(Path.GetTempPath(), "hd2qd-modinstalled-" + Guid.NewGuid().ToString("N"));
             string library = Path.Combine(root, "library");
             Directory.CreateDirectory(library);
-            byte[] original = null;
+            object savedLibraries = librariesField.GetValue(null);
             try
             {
                 string mod = Path.Combine(library, "HD2 Music - Arsenal");
@@ -24329,8 +24463,7 @@ namespace Hd2Qd.HD2Music.Verify
                     Fail("DataHub.Directories did not return the temp *HD2 Music* library folder");
                     return;
                 }
-                original = File.Exists(config) ? File.ReadAllBytes(config) : null;
-                File.WriteAllText(config, "{\"library_folders\":[\"" + library.Replace("\\", "/") + "\"]}");
+                librariesField.SetValue(null, new[] { library });
                 object live = ctor.Invoke(new object[] { root, (Func<int>)(() => 0) });
                 if (!(bool)installed.GetValue(live))
                 {
@@ -24341,14 +24474,7 @@ namespace Hd2Qd.HD2Music.Verify
             }
             finally
             {
-                if (original == null)
-                {
-                    try { File.Delete(config); } catch { }
-                }
-                else
-                {
-                    try { File.WriteAllBytes(config, original); } catch { }
-                }
+                try { librariesField.SetValue(null, savedLibraries); } catch { }
                 try { Directory.Delete(root, true); } catch { }
             }
         }
@@ -26953,6 +27079,166 @@ namespace Hd2Qd.HD2Music.Verify
             Pass("risk window: SMS/captcha stages switch controls and follow English mode");
         }
 
+        /// <summary>Window.Title is not part of the tree I18n.Apply walks, so both dialogs must
+        /// resolve the title through I18n.Text when built and reassign it when the language
+        /// changes while the window is open.</summary>
+        static void CheckDialogWindowTitlesFollowLanguage(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type loginType = asm.GetType("Hd2Qd.HD2Music.LoginWindow", true);
+            Type riskType = asm.GetType("Hd2Qd.HD2Music.RiskWindow", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            Type words = asm.GetType("Hd2Qd.HD2Music.Words", true);
+            FieldInfo modeField = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo get = words.GetMethod("Get", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo loginUpdate = loginType.GetMethod("Update", nf);
+            MethodInfo riskUpdate = riskType.GetMethod("Update", nf);
+            if (modeField == null || get == null || loginUpdate == null || riskUpdate == null)
+            {
+                Fail("dialog titles: I18n._mode, Words.Get or a window Update is missing");
+                return;
+            }
+            string saved = (string)modeField.GetValue(null);
+            Window login = null;
+            Window risk = null;
+            try
+            {
+                modeField.SetValue(null, "en");
+                login = (Window)Activator.CreateInstance(loginType, engineOf(asm));
+                string loginEn = (string)get.Invoke(null, new object[] { "en", "登录 · HD2 音乐" });
+                if (!string.Equals(login.Title, loginEn, StringComparison.Ordinal))
+                {
+                    Fail("login window title did not follow English mode: \"" + login.Title + "\"");
+                    return;
+                }
+                modeField.SetValue(null, "zh-CN");
+                loginUpdate.Invoke(login, null);
+                if (!string.Equals(login.Title, "登录 · HD2 音乐", StringComparison.Ordinal))
+                {
+                    Fail("login window title did not return to Chinese while open: \"" + login.Title + "\"");
+                    return;
+                }
+
+                modeField.SetValue(null, "en");
+                object engine = engineOf(asm);
+                engineType.GetField("_kgRiskEventId", nf).SetValue(engine, "evt-title");
+                engineType.GetField("_kgRiskStage", nf).SetValue(engine, "need_code");
+                engineType.GetField("_kgRiskNotice", nf).SetValue(engine, "请输入短信验证码");
+                risk = (Window)Activator.CreateInstance(riskType, engine);
+                string riskEn = (string)get.Invoke(null, new object[] { "en", "安全验证" });
+                if (!string.Equals(risk.Title, riskEn, StringComparison.Ordinal))
+                {
+                    Fail("risk window title did not follow English mode: \"" + risk.Title + "\"");
+                    return;
+                }
+                modeField.SetValue(null, "zh-CN");
+                riskUpdate.Invoke(risk, null);
+                if (!string.Equals(risk.Title, "安全验证", StringComparison.Ordinal))
+                {
+                    Fail("risk window title did not return to Chinese while open: \"" + risk.Title + "\"");
+                    return;
+                }
+            }
+            finally
+            {
+                modeField.SetValue(null, saved);
+                try { if (risk != null) risk.Close(); } catch { }
+                try { if (login != null) login.Close(); } catch { }
+            }
+            Pass("login and risk window titles follow the language at construction and on switch");
+        }
+
+        /// <summary>Room queue titles and lyric sheet lines are data: a song or lyric line that
+        /// happens to equal a dictionary key ("播放", "暂停", "搜索") must not be rewritten into
+        /// the UI translation when the row is built through ReadyRow.</summary>
+        static void CheckRoomQueueAndLyricTextIsRaw(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type lineType = asm.GetType("Hd2Qd.HD2Music.LyricLine", true);
+            Type roomType = asm.GetType("Hd2Qd.HD2Music.RoomView", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            MethodInfo refreshLyric = playerType.GetMethod("RefreshLyricSheet", nf);
+            MethodInfo refreshQueue = playerType.GetMethod("RefreshRoomQueue", nf);
+            FieldInfo sheetField = playerType.GetField("_lyricSheet", nf);
+            FieldInfo queueField = playerType.GetField("_roomQueueList", nf);
+            FieldInfo modeField = i18n.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            if (refreshLyric == null || refreshQueue == null || sheetField == null
+                || queueField == null || modeField == null)
+            {
+                Fail("room queue / lyric raw text: the refresh or list seams are missing");
+                return;
+            }
+            string saved = (string)modeField.GetValue(null);
+            try
+            {
+                modeField.SetValue(null, "en");
+                var view = (FrameworkElement)Activator.CreateInstance(playerType, engineOf(asm));
+                Layout(view);
+                object state = Activator.CreateInstance(stateType);
+                stateType.GetField("Title").SetValue(state, "raw text test");
+                stateType.GetField("State").SetValue(state, "playing");
+                stateType.GetField("LyricIndex").SetValue(state, 0);
+                var rows = (System.Collections.IList)stateType.GetField("LyricRows").GetValue(state);
+                object line = Activator.CreateInstance(lineType);
+                lineType.GetField("At").SetValue(line, 0.0);
+                lineType.GetField("Text").SetValue(line, "播放");
+                lineType.GetField("Translation").SetValue(line, "暂停");
+                lineType.GetField("Romanization").SetValue(line, "搜索");
+                rows.Add(line);
+                refreshLyric.Invoke(view, new object[] { state });
+                var sheet = (ListBox)sheetField.GetValue(view);
+                if (sheet.Items.Count == 0 || !(sheet.Items[0] is ListBoxItem item)
+                    || !(item.Content is Grid lyricRow) || !(lyricRow.Tag is TextBlock[] blocks) || blocks.Length < 4)
+                {
+                    Fail("lyric sheet row layout changed; cannot inspect the line blocks");
+                    return;
+                }
+                if (blocks[1].Text != "播放" || blocks[2].Text != "暂停" || blocks[3].Text != "搜索")
+                {
+                    Fail("lyric sheet data lines were translated in English mode: \""
+                        + blocks[1].Text + "\", \"" + blocks[2].Text + "\", \"" + blocks[3].Text + "\"");
+                    return;
+                }
+
+                object room = Activator.CreateInstance(roomType);
+                roomType.GetField("Role").SetValue(room, "host");
+                roomType.GetField("QueueRows").SetValue(room, new List<string> { "播放" });
+                roomType.GetField("QueueFirst").SetValue(room, 1);
+                roomType.GetField("QueueTotal").SetValue(room, 1);
+                roomType.GetField("QueueCurrent").SetValue(room, 0);
+                refreshQueue.Invoke(view, new object[] { room });
+                var queue = (ListBox)queueField.GetValue(view);
+                if (queue.Items.Count != 1 || !(queue.Items[0] is ListBoxItem qrow) || !(qrow.Content is Grid qgrid))
+                {
+                    Fail("room queue row layout changed; cannot inspect the title block");
+                    return;
+                }
+                TextBlock title = null;
+                foreach (UIElement child in qgrid.Children)
+                {
+                    if (child is TextBlock tb && Grid.GetColumn(tb) == 1)
+                    {
+                        title = tb;
+                    }
+                }
+                if (title == null)
+                {
+                    Fail("room queue row title block was not found");
+                    return;
+                }
+                if (title.Text != "播放")
+                {
+                    Fail("room queue title was translated in English mode: \"" + title.Text + "\"");
+                    return;
+                }
+            }
+            finally { modeField.SetValue(null, saved); }
+            Pass("room queue titles and lyric sheet lines stay raw in English mode");
+        }
+
         static void BuildWindows(Assembly asm)
         {
             Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine");
@@ -27411,6 +27697,121 @@ namespace Hd2Qd.HD2Music.Verify
                 mirrorModOverride.SetValue(null, savedMirrorMod);
                 try { Directory.Delete(mirrorRoot, true); } catch { }
             }
+        }
+
+        /// <summary>The room mirror must read the same helper state root as HelperState()/HelperLines():
+        /// a 1.5.x helper writes ncm_state.txt under its rust data root, so a fresh file there must win
+        /// over a stale legacy HD2Phone file in Root.</summary>
+        static void CheckRoomMirrorFreshRoot(Assembly asm)
+        {
+            try
+            {
+                Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+                const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+                MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+                if (snapshot == null)
+                {
+                    Fail("room mirror fresh root: Engine.Snapshot() is missing");
+                    return;
+                }
+                string temp = Path.Combine(Path.GetTempPath(), "hd2qd-mirror-root-" + Guid.NewGuid().ToString("N"));
+                string legacy = Path.Combine(temp, "legacy");
+                string rustData = Path.Combine(temp, "rust-data");
+                string rustMod = Path.Combine(temp, "rust-mod");
+                Directory.CreateDirectory(legacy);
+                Directory.CreateDirectory(rustData);
+                Directory.CreateDirectory(rustMod);
+                FieldInfo dataOverride = engineType.GetField("RustDataRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+                FieldInfo modOverride = engineType.GetField("RustModRootOverride", BindingFlags.Static | BindingFlags.NonPublic);
+                string savedData = dataOverride.GetValue(null) as string;
+                string savedMod = modOverride.GetValue(null) as string;
+                try
+                {
+                    dataOverride.SetValue(null, rustData);
+                    modOverride.SetValue(null, rustMod);
+                    long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    File.WriteAllText(Path.Combine(legacy, "ncm_state.txt"),
+                        "time=" + (now - 3600) + "\nroom_role=guest\nroom_notice=stale\n");
+                    File.WriteAllText(Path.Combine(rustData, "ncm_state.txt"),
+                        "time=" + now + "\nroom_role=host\nroom_notice=镜像\nroom_member=host\t1\t\n");
+                    object mirrorEngine = engineOf(asm);
+                    engineType.GetField("Root").SetValue(mirrorEngine, legacy);
+                    engineType.GetField("_lockedOut", priv).SetValue(mirrorEngine, true);
+                    object mirrored = snapshot.Invoke(mirrorEngine, null);
+                    object room = mirrored.GetType().GetField("Room").GetValue(mirrored);
+                    string role = room == null ? null : (string)room.GetType().GetField("Role").GetValue(room);
+                    if (role != "host")
+                    {
+                        Fail("room mirror read the stale legacy Root instead of the fresh helper state root (role=" + (role ?? "null") + ", expected host)");
+                    }
+                    else
+                    {
+                        Pass("room mirror reads the fresh helper state root, not a stale legacy Root");
+                    }
+                }
+                finally
+                {
+                    dataOverride.SetValue(null, savedData);
+                    modOverride.SetValue(null, savedMod);
+                    try { Directory.Delete(temp, true); } catch { }
+                }
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("room mirror fresh root check threw " + cause.GetType().FullName + ": " + cause.Message);
+            }
+        }
+
+        /// <summary>PublishRoom runs on the room worker: its host vote bookkeeping (UpdateVote
+        /// clears/adds _votes and enqueues vote_status) must hold _gate like PublishLocked and
+        /// Snapshot do when they read _votes, or the HashSet is mutated concurrently with those
+        /// reads. CurrentBallot stays outside the gate because a host reads the engine cue, which
+        /// takes the engine lock in the worker order.</summary>
+        static void CheckRoomPublishVoteLock(Assembly asm)
+        {
+            string body = MethodBody(File.ReadAllText(SourceOf("src", "Room.cs")),
+                "void PublishRoom(long mono, long wall)");
+            if (body == null)
+            {
+                Fail("RoomSession.PublishRoom is missing");
+                return;
+            }
+            List<int[]> gates = LockSpans(body, "_gate");
+            int voteAt = body.IndexOf("UpdateVote(", StringComparison.Ordinal);
+            if (voteAt < 0)
+            {
+                Fail("room publish vote lock: PublishRoom no longer updates the host ballot");
+                return;
+            }
+            bool voteLocked = false;
+            foreach (int[] span in gates)
+            {
+                if (voteAt > span[0] && voteAt < span[1])
+                {
+                    voteLocked = true;
+                }
+            }
+            if (!voteLocked)
+            {
+                Fail("RoomSession.PublishRoom calls UpdateVote outside lock (_gate): the worker mutates _votes and _outbox while PublishLocked/Snapshot read them under the gate");
+                return;
+            }
+            int ballotAt = body.IndexOf("CurrentBallot(", StringComparison.Ordinal);
+            if (ballotAt < 0)
+            {
+                Fail("room publish vote lock: PublishRoom no longer reads CurrentBallot");
+                return;
+            }
+            foreach (int[] span in gates)
+            {
+                if (ballotAt > span[0] && ballotAt < span[1])
+                {
+                    Fail("RoomSession.PublishRoom calls CurrentBallot under lock (_gate): a host reads the engine cue, taking the engine lock in the worker order");
+                    return;
+                }
+            }
+            Pass("room publish vote lock: UpdateVote runs under _gate and CurrentBallot stays outside it");
         }
 
         /// <summary>Offsets of every <c>lock (token)</c> body in a piece of source, by brace
@@ -29302,9 +29703,10 @@ namespace Hd2Qd.HD2Music.Verify
             ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
             MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
             MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
-            if (ctor == null || peek == null || tick == null)
+            FieldInfo librariesField = hubType.GetField("LibrariesOverride", BindingFlags.NonPublic | BindingFlags.Static);
+            if (ctor == null || peek == null || tick == null || librariesField == null)
             {
-                Fail("DataHub is missing the dual-root constructor, Peek or Tick");
+                Fail("DataHub is missing the dual-root constructor, Peek, Tick or LibrariesOverride");
                 return;
             }
             string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-verify-r2-legacy-" + Guid.NewGuid().ToString("N"));
@@ -29318,8 +29720,12 @@ namespace Hd2Qd.HD2Music.Verify
             string savedUnlocked = (string)unlockedField.GetValue(row);
             FieldInfo importedField = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
             object savedImported = importedField.GetValue(null);
+            object savedLibraries = librariesField.GetValue(null);
             try
             {
+                // Peeks with no request scan the host's real manager library; isolate the scan
+                // so a legacy-sized stream there cannot flip the closed-game root assertions.
+                librariesField.SetValue(null, new string[0]);
                 byte[] stream = new byte[348069];
                 for (int i = 0; i < stream.Length; i++)
                 {
@@ -29441,9 +29847,9 @@ namespace Hd2Qd.HD2Music.Verify
                 }
                 object otherGame = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 999), (Action<string>)(s => { }) });
                 peek.Invoke(otherGame, null);
-                if ((string)hubType.GetProperty("ModRoot").GetValue(otherGame) != legacy)
+                if ((string)hubType.GetProperty("ModRoot").GetValue(otherGame) != mod)
                 {
-                    Fail("a new game pid must not inherit the previous 1.5.0 state root");
+                    Fail("a rejected stale marker must not hide the shell handshake evidence from a new game pid");
                     return;
                 }
             }
@@ -29453,6 +29859,7 @@ namespace Hd2Qd.HD2Music.Verify
                 unlockField.SetValue(row, savedUnlock);
                 unlockedField.SetValue(row, savedUnlocked);
                 importedField.SetValue(null, savedImported);
+                librariesField.SetValue(null, savedLibraries);
                 foreach (string dir in new[] { legacy, rust, mod })
                 {
                     try { Directory.Delete(dir, true); } catch { }
@@ -33667,6 +34074,1831 @@ namespace Hd2Qd.HD2Music.Verify
                 try { if (second != null) ((IDisposable)second).Dispose(); } catch { }
                 try { Directory.Delete(root, true); } catch { }
                 flag.SetValue(null, saved);
+            }
+        }
+
+        /// <summary>Automix prefetch runs on every state tick. During a mania chart the player
+        /// belongs to the chart: UpdateMix must return on ManiaOwnsPlayback before taking a
+        /// transition or arming the queue's next-song prefetch, or PlayPcm crossfades the chart's
+        /// EOF into the queue song, the chart never completes and its published timeline is wrong.</summary>
+        static void CheckManiaBlocksAutomixPrefetch(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string body = MethodBody(engine, "private void UpdateMix()");
+            if (body == null)
+            {
+                Fail("mania automix: Engine.UpdateMix is missing");
+                return;
+            }
+            string code = WithoutComments(body);
+            int guard = code.IndexOf("if (ManiaOwnsPlayback && _mania.Session.PlayerOwned)", StringComparison.Ordinal);
+            if (guard < 0
+                || !Regex.IsMatch(code.Substring(guard), @"^if\s*\(\s*ManiaOwnsPlayback\s*&&\s*_mania\.Session\.PlayerOwned\s*\)\s*\{?\s*return;")
+                || Regex.IsMatch(code.Substring(0, guard), @"TakeTransition|_mixTask|_mixMarker|_mixAttempt|Task\.Run|Api\."))
+            {
+                Fail("mania automix: UpdateMix must return on ManiaOwnsPlayback && _mania.Session.PlayerOwned before TakeTransition or any prefetch work");
+                return;
+            }
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type catalogType = asm.GetType("Hd2Qd.HD2Music.ManiaCatalog", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.ManiaSession", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo updateMix = engineType.GetMethod("UpdateMix", nf);
+            FieldInfo sessionField = catalogType?.GetField("Session");
+            FieldInfo phaseField = sessionType?.GetField("Phase");
+            FieldInfo maniaField = engineType.GetField("_mania", nf);
+            FieldInfo playerField = engineType.GetField("Player", BindingFlags.Instance | BindingFlags.Public);
+            FieldInfo queueField = engineType.GetField("_queueTracks", nf);
+            FieldInfo indexField = engineType.GetField("_index", nf);
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo mixTaskField = engineType.GetField("_mixTask", nf);
+            FieldInfo mixMarkerField = engineType.GetField("_mixMarker", nf);
+            FieldInfo mixAttemptField = engineType.GetField("_mixAttempt", nf);
+            FieldInfo activeField = playerType?.GetField("Active");
+            FieldInfo ownedField = sessionType?.GetField("PlayerOwned");
+            FieldInfo seekSerialField = engineType.GetField("_seekSerial", nf);
+            FieldInfo listIdField = engineType.GetField("_currentListId", nf);
+            FieldInfo automixField = engineType.GetField("_automix", nf);
+            FieldInfo changedField = playerType?.GetField("_changedTrack", nf);
+            Type markerType = engineType.GetNestedType("MixMarker", BindingFlags.NonPublic);
+            if (updateMix == null || sessionField == null || phaseField == null || maniaField == null
+                || playerField == null || queueField == null || indexField == null || stateField == null
+                || mixTaskField == null || mixMarkerField == null || mixAttemptField == null || activeField == null
+                || ownedField == null || seekSerialField == null || listIdField == null || automixField == null
+                || changedField == null || markerType == null
+                || catalogType == null || sessionType == null || trackType == null || playerType == null)
+            {
+                Fail("mania automix: Engine/ManiaCatalog/StreamPlayer seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-mania-mix-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object probe = engineOf(asm);
+            object player = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(probe, root);
+                player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                playerField.SetValue(probe, player);
+                activeField.SetValue(player, true);
+                object catalog = Activator.CreateInstance(catalogType, root);
+                maniaField.SetValue(probe, catalog);
+                object session = sessionField.GetValue(catalog);
+                phaseField.SetValue(session, "playing");
+                ownedField.SetValue(session, true);
+                var rows = (System.Collections.IList)queueField.GetValue(probe);
+                rows.Clear();
+                for (int i = 0; i < 2; i++)
+                {
+                    object row = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(row, "m" + i);
+                    trackType.GetField("Title").SetValue(row, "M" + i);
+                    trackType.GetField("Artist").SetValue(row, "A");
+                    trackType.GetField("Duration").SetValue(row, i == 0 ? 120.0 : 20.0);
+                    rows.Add(row);
+                }
+                indexField.SetValue(probe, 0);
+                stateField.SetValue(probe, "playing");
+                // Without the guard this tick reaches Api.PreferredStream (Api is null in a probe)
+                // or arms _mixTask/_mixMarker/_mixAttempt for the queue's next row.
+                updateMix.Invoke(probe, null);
+                if (mixTaskField.GetValue(probe) != null || mixMarkerField.GetValue(probe) != null
+                    || !string.IsNullOrEmpty((string)mixAttemptField.GetValue(probe)))
+                {
+                    Fail("mania automix: UpdateMix armed a queue prefetch while the chart owned playback");
+                    return;
+                }
+                // Loading/ready: the chart does not own StreamPlayer yet, so the queue's own
+                // transition marker must still be consumed and advance _index.
+                ownedField.SetValue(session, false);
+                phaseField.SetValue(session, "loading");
+                indexField.SetValue(probe, 0);
+                seekSerialField.SetValue(probe, 5);
+                listIdField.SetValue(probe, "mix-list");
+                automixField.SetValue(probe, false);
+                object marker = Activator.CreateInstance(markerType, true);
+                markerType.GetField("Serial").SetValue(marker, 5);
+                markerType.GetField("List").SetValue(marker, "mix-list");
+                markerType.GetField("Index").SetValue(marker, 1);
+                markerType.GetField("TrackId").SetValue(marker, "m1");
+                changedField.SetValue(player, marker);
+                updateMix.Invoke(probe, null);
+                if ((int)indexField.GetValue(probe) != 1 || changedField.GetValue(player) != null)
+                {
+                    Fail("mania automix: during loading/ready the queue still owns the player, so UpdateMix must consume its transition marker and advance _index");
+                    return;
+                }
+                Pass("mania automix: UpdateMix leaves the chart's playback alone and still handles the queue while a chart only loads");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("mania automix: UpdateMix threw while the chart owned playback (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                engineType.GetField("_lockedOut", nf).SetValue(probe, true);
+                playerField.SetValue(probe, null);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                if (player != null) { try { playerType.GetMethod("CancelNext").Invoke(player, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>While the official helper holds ncm_helper.lock the plugin is read-only: no
+        /// network and no queue/state edits. The browsing, account and playlist entry points must
+        /// refuse before touching the worker queue, the request serials or the queue rows.</summary>
+        static void CheckLockedOutBrowsingGuards(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags pub = BindingFlags.Instance | BindingFlags.Public;
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string[] entryPoints =
+            {
+                "public void Search(string keyword)",
+                "public void SearchMore(string serial)",
+                "public void RadioDirectory()",
+                "public void RadioSearch(string keyword)",
+                "public void RadioMore(string offset)",
+                "public void Podcast(string channelId)",
+                "public void PodcastMore(string channel, string offset)",
+                "public void LoadRecommendations(bool more)",
+                "public void RefreshAccount()",
+                "public void PreviewPlaylist(Playlist playlist)",
+                "void LoadPlaylist(Playlist playlist, bool play)",
+                "public void PlayPreviewTrack(Track track)",
+                "public void PlayNextTrack(Track track)",
+                "public void AddTrackToQueue(Track track)"
+            };
+            foreach (string signature in entryPoints)
+            {
+                string body = MethodBody(engine, signature);
+                if (body == null)
+                {
+                    Fail("locked-out browse: Engine." + signature + " is missing");
+                    return;
+                }
+                if (!Regex.IsMatch(WithoutComments(body), @"^\s*if\s*\(\s*_lockedOut\s*\)\s*\{?\s*return;"))
+                {
+                    Fail("locked-out browse: " + signature + " has no leading `if (_lockedOut) return;` guard: with the helper holding the lock it still posts HTTP work and edits the plugin queue");
+                    return;
+                }
+            }
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo queueField = engineType.GetField("_queueTracks", nf);
+            FieldInfo indexField = engineType.GetField("_index", nf);
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo noticeField = engineType.GetField("_notice", nf);
+            FieldInfo listIdField = engineType.GetField("_currentListId", nf);
+            FieldInfo listNameField = engineType.GetField("_currentList", nf);
+            FieldInfo revisionField = engineType.GetField("_queueRevision", nf);
+            FieldInfo epochField = engineType.GetField("_playEpoch", nf);
+            FieldInfo searchSerialField = engineType.GetField("_searchSerial", nf);
+            FieldInfo searchStateField = engineType.GetField("_searchState", nf);
+            FieldInfo searchMoreField = engineType.GetField("_searchMore", nf);
+            FieldInfo searchKeywordField = engineType.GetField("_searchKeyword", nf);
+            FieldInfo radioSerialField = engineType.GetField("_radioSerial", nf);
+            FieldInfo radioStateField = engineType.GetField("_radioState", nf);
+            FieldInfo radioMoreField = engineType.GetField("_radioMore", nf);
+            FieldInfo podcastSerialField = engineType.GetField("_podcastSerial", nf);
+            FieldInfo podcastStateField = engineType.GetField("_podcastState", nf);
+            FieldInfo podcastMoreField = engineType.GetField("_podcastMore", nf);
+            FieldInfo podcastChannelField = engineType.GetField("_podcastChannel", nf);
+            FieldInfo recommendSerialField = engineType.GetField("_recommendSerial", nf);
+            FieldInfo recommendStateField = engineType.GetField("_recommendState", nf);
+            FieldInfo recommendMoreField = engineType.GetField("_recommendMore", nf);
+            FieldInfo previewIdField = engineType.GetField("_previewId", nf);
+            FieldInfo previewNameField = engineType.GetField("_previewName", nf);
+            FieldInfo accountLoadingField = engineType.GetField("_accountLoading", nf);
+            FieldInfo workerField = engineType.GetField("_queue", nf);
+            MethodInfo search = engineType.GetMethod("Search", pub, null, new[] { typeof(string) }, null);
+            MethodInfo searchMore = engineType.GetMethod("SearchMore", pub, null, new[] { typeof(string) }, null);
+            MethodInfo radioDirectory = engineType.GetMethod("RadioDirectory", pub, null, Type.EmptyTypes, null);
+            MethodInfo radioSearch = engineType.GetMethod("RadioSearch", pub, null, new[] { typeof(string) }, null);
+            MethodInfo radioMore = engineType.GetMethod("RadioMore", pub, null, new[] { typeof(string) }, null);
+            MethodInfo podcast = engineType.GetMethod("Podcast", pub, null, new[] { typeof(string) }, null);
+            MethodInfo podcastMore = engineType.GetMethod("PodcastMore", pub, null, new[] { typeof(string), typeof(string) }, null);
+            MethodInfo recommendations = engineType.GetMethod("LoadRecommendations", pub, null, Type.EmptyTypes, null);
+            MethodInfo recommendationsMore = engineType.GetMethod("LoadRecommendations", pub, null, new[] { typeof(bool) }, null);
+            MethodInfo refreshAccount = engineType.GetMethod("RefreshAccount", pub, null, Type.EmptyTypes, null);
+            MethodInfo previewPlaylist = engineType.GetMethod("PreviewPlaylist", pub, null, new[] { playlistType }, null);
+            MethodInfo loadPlaylist = engineType.GetMethod("LoadPlaylist", nf, null, new[] { playlistType, typeof(bool) }, null);
+            MethodInfo playPreviewTrack = engineType.GetMethod("PlayPreviewTrack", pub, null, new[] { trackType }, null);
+            MethodInfo playNextTrack = engineType.GetMethod("PlayNextTrack", pub, null, new[] { trackType }, null);
+            MethodInfo addToQueue = engineType.GetMethod("AddTrackToQueue", pub, null, new[] { trackType }, null);
+            if (lockedOut == null || queueField == null || indexField == null || stateField == null
+                || noticeField == null || listIdField == null || listNameField == null || revisionField == null
+                || epochField == null || searchSerialField == null || searchStateField == null || searchMoreField == null
+                || searchKeywordField == null || radioSerialField == null || radioStateField == null || radioMoreField == null
+                || podcastSerialField == null || podcastStateField == null || podcastMoreField == null
+                || podcastChannelField == null || recommendSerialField == null || recommendStateField == null
+                || recommendMoreField == null || previewIdField == null || previewNameField == null
+                || accountLoadingField == null || workerField == null
+                || search == null || searchMore == null || radioDirectory == null || radioSearch == null
+                || radioMore == null || podcast == null || podcastMore == null || recommendations == null
+                || recommendationsMore == null || refreshAccount == null || previewPlaylist == null
+                || loadPlaylist == null || playPreviewTrack == null || playNextTrack == null || addToQueue == null
+                || trackType == null || playlistType == null)
+            {
+                Fail("locked-out browse: Engine reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-locked-browse-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object probe = engineOf(asm);
+            try
+            {
+                engineType.GetField("Root").SetValue(probe, root);
+                var rows = (System.Collections.IList)queueField.GetValue(probe);
+                rows.Clear();
+                object sentinel = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(sentinel, "sentinel");
+                trackType.GetField("Title").SetValue(sentinel, "Sentinel");
+                trackType.GetField("Artist").SetValue(sentinel, "Artist");
+                trackType.GetField("Duration").SetValue(sentinel, 100.0);
+                rows.Add(sentinel);
+                object extra = Activator.CreateInstance(trackType);
+                trackType.GetField("Id").SetValue(extra, "extra");
+                trackType.GetField("Title").SetValue(extra, "Extra");
+                trackType.GetField("Artist").SetValue(extra, "Artist");
+                trackType.GetField("Duration").SetValue(extra, 90.0);
+                object playlist = Activator.CreateInstance(playlistType);
+                playlistType.GetField("Id").SetValue(playlist, "pl-locked");
+                playlistType.GetField("Name").SetValue(playlist, "Locked List");
+                lockedOut.SetValue(probe, true);
+                indexField.SetValue(probe, 0);
+                stateField.SetValue(probe, "playing");
+                noticeField.SetValue(probe, "sentinel-notice");
+                listIdField.SetValue(probe, "list-sentinel");
+                listNameField.SetValue(probe, "List Sentinel");
+                revisionField.SetValue(probe, 3);
+                searchSerialField.SetValue(probe, 11);
+                searchStateField.SetValue(probe, "ready");
+                searchMoreField.SetValue(probe, "ready");
+                searchKeywordField.SetValue(probe, "kept");
+                radioSerialField.SetValue(probe, 12);
+                radioStateField.SetValue(probe, "ready");
+                radioMoreField.SetValue(probe, "ready");
+                podcastSerialField.SetValue(probe, 13);
+                podcastStateField.SetValue(probe, "ready");
+                podcastMoreField.SetValue(probe, "ready");
+                podcastChannelField.SetValue(probe, "ch-kept");
+                recommendSerialField.SetValue(probe, 14);
+                recommendStateField.SetValue(probe, "ready");
+                recommendMoreField.SetValue(probe, "ready");
+                previewIdField.SetValue(probe, "pl-kept");
+                previewNameField.SetValue(probe, "Kept List");
+                accountLoadingField.SetValue(probe, false);
+                int epochBefore = (int)epochField.GetValue(probe);
+                object worker = workerField.GetValue(probe);
+                PropertyInfo postedCount = worker.GetType().GetProperty("Count");
+                int postsBefore = (int)postedCount.GetValue(worker);
+                var calls = new List<KeyValuePair<string, Action>>
+                {
+                    new KeyValuePair<string, Action>("Search", () => search.Invoke(probe, new object[] { "query" })),
+                    new KeyValuePair<string, Action>("SearchMore", () => searchMore.Invoke(probe, new object[] { "" })),
+                    new KeyValuePair<string, Action>("RadioDirectory", () => radioDirectory.Invoke(probe, null)),
+                    new KeyValuePair<string, Action>("RadioSearch", () => radioSearch.Invoke(probe, new object[] { "query" })),
+                    new KeyValuePair<string, Action>("RadioMore", () => radioMore.Invoke(probe, new object[] { "" })),
+                    new KeyValuePair<string, Action>("Podcast", () => podcast.Invoke(probe, new object[] { "ch" })),
+                    new KeyValuePair<string, Action>("PodcastMore", () => podcastMore.Invoke(probe, new object[] { "", "" })),
+                    new KeyValuePair<string, Action>("LoadRecommendations", () => recommendations.Invoke(probe, null)),
+                    new KeyValuePair<string, Action>("LoadRecommendations(more)", () => recommendationsMore.Invoke(probe, new object[] { true })),
+                    new KeyValuePair<string, Action>("RefreshAccount", () => refreshAccount.Invoke(probe, null)),
+                    new KeyValuePair<string, Action>("PreviewPlaylist", () => previewPlaylist.Invoke(probe, new object[] { playlist })),
+                    new KeyValuePair<string, Action>("LoadPlaylist(play)", () => loadPlaylist.Invoke(probe, new object[] { playlist, true })),
+                    new KeyValuePair<string, Action>("LoadPlaylist(browse)", () => loadPlaylist.Invoke(probe, new object[] { playlist, false })),
+                    new KeyValuePair<string, Action>("PlayPreviewTrack", () => playPreviewTrack.Invoke(probe, new object[] { extra })),
+                    new KeyValuePair<string, Action>("PlayNextTrack", () => playNextTrack.Invoke(probe, new object[] { extra })),
+                    new KeyValuePair<string, Action>("AddTrackToQueue", () => addToQueue.Invoke(probe, new object[] { extra }))
+                };
+                foreach (var call in calls)
+                {
+                    try
+                    {
+                        call.Value();
+                    }
+                    catch (TargetInvocationException tie)
+                    {
+                        Exception cause = tie.InnerException ?? tie;
+                        Fail("locked-out browse: " + call.Key + " threw while the helper held the lock ("
+                            + cause.GetType().Name + ": " + cause.Message + ")");
+                        return;
+                    }
+                }
+                if (rows.Count != 1 || (string)trackType.GetField("Id").GetValue(rows[0]) != "sentinel"
+                    || (string)listIdField.GetValue(probe) != "list-sentinel"
+                    || (string)listNameField.GetValue(probe) != "List Sentinel"
+                    || (int)revisionField.GetValue(probe) != 3
+                    || (int)epochField.GetValue(probe) != epochBefore
+                    || (int)indexField.GetValue(probe) != 0
+                    || (string)stateField.GetValue(probe) != "playing"
+                    || (string)noticeField.GetValue(probe) != "sentinel-notice"
+                    || (int)postedCount.GetValue(worker) != postsBefore)
+                {
+                    Fail("locked-out browse: a locked-out action edited the queue/state or posted worker work");
+                    return;
+                }
+                if ((int)searchSerialField.GetValue(probe) != 11 || (string)searchStateField.GetValue(probe) != "ready"
+                    || (string)searchMoreField.GetValue(probe) != "ready"
+                    || (int)radioSerialField.GetValue(probe) != 12 || (string)radioStateField.GetValue(probe) != "ready"
+                    || (string)radioMoreField.GetValue(probe) != "ready"
+                    || (int)podcastSerialField.GetValue(probe) != 13 || (string)podcastStateField.GetValue(probe) != "ready"
+                    || (string)podcastMoreField.GetValue(probe) != "ready"
+                    || (int)recommendSerialField.GetValue(probe) != 14 || (string)recommendStateField.GetValue(probe) != "ready"
+                    || (string)recommendMoreField.GetValue(probe) != "ready"
+                    || (string)previewIdField.GetValue(probe) != "pl-kept"
+                    || (string)previewNameField.GetValue(probe) != "Kept List"
+                    || (bool)accountLoadingField.GetValue(probe))
+                {
+                    Fail("locked-out browse: a locked-out action changed the search/radio/podcast/recommend/account/preview state");
+                    return;
+                }
+                Pass("locked-out browse: search, radio, podcast, recommendations, account and playlist actions refuse without network or queue edits");
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The settings toggles keep their own pick files in the plugin root while the
+        /// helper holds the lock; the helper-owned mod files (ncm_player_appearance.txt and
+        /// ncm_lyric_offsets.txt) are never written while locked out, and the pending picks are
+        /// applied once the plugin takes the lock back.</summary>
+        static void CheckLockedOutSettingsWrites(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags pub = BindingFlags.Instance | BindingFlags.Public;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            MethodInfo setTranslation = engineType.GetMethod("SetTranslation", pub | nf, null, new[] { typeof(bool) }, null);
+            MethodInfo setOffsetSource = engineType.GetMethod("SetLyricOffsetForSource", pub, null, new[] { typeof(string), typeof(int) }, null);
+            MethodInfo loadSettings = engineType.GetMethod("LoadSettings", nf);
+            PropertyInfo translationEnabled = engineType.GetProperty("TranslationEnabled", pub);
+            MethodInfo snapshot = engineType.GetMethod("Snapshot", Type.EmptyTypes);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo playerField = engineType.GetField("Player", pub);
+            if (setTranslation == null || setOffsetSource == null || loadSettings == null || translationEnabled == null
+                || snapshot == null || lockedOut == null || rootField == null || playerField == null || playerType == null)
+            {
+                Fail("locked settings: Engine reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-locked-settings-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string appearance = Path.Combine(root, "ncm_player_appearance.txt");
+            string offsets = Path.Combine(root, "ncm_lyric_offsets.txt");
+            string translationPick = Path.Combine(root, "ncm_translation_pick.txt");
+            string offsetsPick = Path.Combine(root, "ncm_lyric_offsets_pick.txt");
+            File.WriteAllText(appearance, "theme=dark\nopacity=0.700\nhue=0.500\n");
+            File.WriteAllText(offsets, "local=120\nnetease=-50\nsmtc=30\n");
+            object probe = engineOf(asm);
+            object player = null;
+            try
+            {
+                rootField.SetValue(probe, root);
+                lockedOut.SetValue(probe, true);
+                setTranslation.Invoke(probe, new object[] { false });
+                if (!File.Exists(translationPick) || File.ReadAllText(translationPick).Trim() != "0")
+                {
+                    Fail("locked settings: SetTranslation(false) while locked out must save ncm_translation_pick.txt=0");
+                    return;
+                }
+                if (File.ReadAllText(appearance) != "theme=dark\nopacity=0.700\nhue=0.500\n")
+                {
+                    Fail("locked settings: SetTranslation wrote the helper-owned ncm_player_appearance.txt while locked out:\n"
+                        + File.ReadAllText(appearance).Replace("\n", "|"));
+                    return;
+                }
+                if ((bool)translationEnabled.GetValue(probe, null))
+                {
+                    Fail("locked settings: TranslationEnabled must report the locked-out translation pick");
+                    return;
+                }
+                int written = (int)setOffsetSource.Invoke(probe, new object[] { "netease", 75 });
+                string pickText = File.Exists(offsetsPick) ? File.ReadAllText(offsetsPick) : "";
+                if (written != 75 || !pickText.Contains("netease=75") || !pickText.Contains("local=120")
+                    || !pickText.Contains("smtc=30"))
+                {
+                    Fail("locked settings: SetLyricOffsetForSource(\"netease\", 75) while locked out must save the pick preserving the other sources:\n" + pickText);
+                    return;
+                }
+                if (File.ReadAllText(offsets) != "local=120\nnetease=-50\nsmtc=30\n")
+                {
+                    Fail("locked settings: SetLyricOffsetForSource wrote the helper-owned ncm_lyric_offsets.txt while locked out:\n"
+                        + File.ReadAllText(offsets).Replace("\n", "|"));
+                    return;
+                }
+                object state = snapshot.Invoke(probe, null);
+                int shown = (int)state.GetType().GetField("LyricOffsetMs").GetValue(state);
+                if (shown != 75)
+                {
+                    Fail("locked settings: the snapshot must follow the locked-out offset pick, got " + shown);
+                    return;
+                }
+                player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                playerField.SetValue(probe, player);
+                lockedOut.SetValue(probe, false);
+                loadSettings.Invoke(probe, null);
+                string appliedAppearance = File.ReadAllText(appearance);
+                if (!appliedAppearance.Contains("translation=0") || !appliedAppearance.Contains("theme=dark")
+                    || !appliedAppearance.Contains("opacity=0.700") || !appliedAppearance.Contains("hue=0.500"))
+                {
+                    Fail("locked settings: taking the lock back must apply the translation pick preserving the appearance keys:\n"
+                        + appliedAppearance.Replace("\n", "|"));
+                    return;
+                }
+                string appliedOffsets = File.ReadAllText(offsets);
+                if (!appliedOffsets.Contains("netease=75") || !appliedOffsets.Contains("local=120")
+                    || !appliedOffsets.Contains("smtc=30"))
+                {
+                    Fail("locked settings: taking the lock back must apply the lyric-offset pick:\n"
+                        + appliedOffsets.Replace("\n", "|"));
+                    return;
+                }
+                if (File.Exists(translationPick) || File.Exists(offsetsPick))
+                {
+                    Fail("locked settings: an applied pick must be removed so a later game-side change is not shadowed");
+                    return;
+                }
+                Pass("locked settings: translation and lyric-offset picks stay in the plugin root while locked out and apply on take-over");
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                playerField.SetValue(probe, null);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                if (player != null) { try { playerType.GetMethod("Close").Invoke(player, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Start() must resolve the active mod root (DataHub.Peek) before LoadSettings
+        /// runs the pick syncs: with a 1.5.x mod handshake pending, the translation and
+        /// lyric-offset picks saved while a helper held the lock belong in the rust mod root,
+        /// not the legacy HD2Phone root.</summary>
+        static void CheckStartupPickSyncResolvesModRoot(Assembly asm)
+        {
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo start = engineType.GetMethod("Start", Type.EmptyTypes);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo rustDataOverride = engineType.GetField("RustDataRootOverride", sf);
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", sf);
+            if (start == null || rootField == null || rustDataOverride == null || rustModOverride == null)
+            {
+                Fail("startup pick sync: Engine seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-startpick-" + Guid.NewGuid().ToString("N"));
+            string rustData = Path.Combine(root, "rust-data");
+            string rustMod = Path.Combine(root, "rust-mod");
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(rustData);
+            Directory.CreateDirectory(rustMod);
+            string savedData = rustDataOverride.GetValue(null) as string;
+            string savedMod = rustModOverride.GetValue(null) as string;
+            object engine = null;
+            try
+            {
+                rustDataOverride.SetValue(null, rustData);
+                rustModOverride.SetValue(null, rustMod);
+                // A live 1.5.x start.dat in the rust data root resolves DataHub.ModRoot to rust-mod.
+                File.WriteAllText(Path.Combine(rustData, "hd2_music_start.dat"),
+                    "ecad73a94ead3e0b8a438f78:1765600000:0x1\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(root, "ncm_translation_pick.txt"), "0");
+                File.WriteAllText(Path.Combine(root, "ncm_lyric_offsets_pick.txt"), "local=120\nnetease=75\nsmtc=30\n");
+                string legacyAppearance = Path.Combine(root, "ncm_player_appearance.txt");
+                string legacyOffsets = Path.Combine(root, "ncm_lyric_offsets.txt");
+                File.WriteAllText(legacyAppearance, "theme=dark\ntranslation=1\n");
+                File.WriteAllText(legacyOffsets, "local=0\nnetease=0\nsmtc=0\n");
+                File.WriteAllText(Path.Combine(rustMod, "ncm_player_appearance.txt"), "theme=dark\n");
+                engine = engineOf(asm);
+                rootField.SetValue(engine, root);
+                start.Invoke(engine, null);
+                string appearance = File.Exists(Path.Combine(rustMod, "ncm_player_appearance.txt"))
+                    ? File.ReadAllText(Path.Combine(rustMod, "ncm_player_appearance.txt")) : "";
+                string offsets = File.Exists(Path.Combine(rustMod, "ncm_lyric_offsets.txt"))
+                    ? File.ReadAllText(Path.Combine(rustMod, "ncm_lyric_offsets.txt")) : "";
+                if (!appearance.Contains("translation=0") || !appearance.Contains("theme=dark"))
+                {
+                    Fail("startup pick sync: Start() must apply the translation pick to the resolved mod root (rust-mod):\n"
+                        + appearance.Replace("\n", "|"));
+                    return;
+                }
+                if (!offsets.Contains("local=120") || !offsets.Contains("netease=75") || !offsets.Contains("smtc=30"))
+                {
+                    Fail("startup pick sync: Start() must apply the lyric-offset pick to the resolved mod root (rust-mod):\n"
+                        + offsets.Replace("\n", "|"));
+                    return;
+                }
+                if (File.ReadAllText(legacyAppearance) != "theme=dark\ntranslation=1\n"
+                    || File.ReadAllText(legacyOffsets) != "local=0\nnetease=0\nsmtc=0\n")
+                {
+                    Fail("startup pick sync: Start() wrote the pick into the legacy root before resolving the mod root");
+                    return;
+                }
+                if (File.Exists(Path.Combine(root, "ncm_translation_pick.txt"))
+                    || File.Exists(Path.Combine(root, "ncm_lyric_offsets_pick.txt")))
+                {
+                    Fail("startup pick sync: applied picks must be removed from the plugin root");
+                    return;
+                }
+                Pass("startup pick sync: picks apply to the resolved mod root, not the legacy root");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("startup pick sync: Start() threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                try { if (engine != null) ((IDisposable)engine).Dispose(); } catch { }
+                rustDataOverride.SetValue(null, savedData);
+                rustModOverride.SetValue(null, savedMod);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The 1.5.x protocol marker is only written by a real rust2 handshake, so it
+        /// still names the mod root while the game is closed (pid 0): picks, settings and the
+        /// local library written between sessions must land in the root the mod reads. A stale
+        /// marker whose pid does not match a running game still stays on the legacy root, and a
+        /// legacy handshake drops the marker so switching back to the 1.2.x mod returns to
+        /// HD2Phone even after the shell stops rewriting start.dat.</summary>
+        static void CheckClosedGameRust2ModRoot(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+            PropertyInfo modRoot = hubType.GetProperty("ModRoot", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo librariesField = hubType.GetField("LibrariesOverride", BindingFlags.NonPublic | BindingFlags.Static);
+            if (ctor == null || peek == null || tick == null || modRoot == null || librariesField == null)
+            {
+                Fail("closed-game mod root: DataHub seams are missing");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-closedroot-legacy-" + Guid.NewGuid().ToString("N"));
+            string rust = Path.Combine(Path.GetTempPath(), "hd2qd-closedroot-rust-" + Guid.NewGuid().ToString("N"));
+            string mod = Path.Combine(Path.GetTempPath(), "hd2qd-closedroot-mod-" + Guid.NewGuid().ToString("N"));
+            string library = Path.Combine(Path.GetTempPath(), "hd2qd-closedroot-lib-" + Guid.NewGuid().ToString("N"));
+            string otherLibrary = Path.Combine(Path.GetTempPath(), "hd2qd-closedroot-lib2-" + Guid.NewGuid().ToString("N"));
+            string streamFolder = Path.Combine(library, "HD2 Music", "data");
+            string otherStreamFolder = Path.Combine(otherLibrary, "HD2 Music", "data");
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rust);
+            Directory.CreateDirectory(mod);
+            Directory.CreateDirectory(streamFolder);
+            Directory.CreateDirectory(otherStreamFolder);
+            string marker = Path.Combine(legacy, "hd2qd_mod_protocol.txt");
+            string stream = Path.Combine(streamFolder, "9ba626afa44a3aa3.patch_0.stream");
+            object savedLibraries = librariesField.GetValue(null);
+            try
+            {
+                // Isolate the deployed-build scan from the host's real mod library so a
+                // legacy-sized stream there cannot flip the closed-game root assertions;
+                // a subset of the cases below supplies its own libraries.
+                librariesField.SetValue(null, new string[0]);
+                string markerBody = "protocol=rust2\npid=1234\nsession=ecad73a94ead3e0b8a438f78\n";
+                File.WriteAllText(marker, markerBody);
+                // Game closed: the marker recorded for the previous pid still identifies the
+                // installed 1.5.x mod, so state must not fall back to HD2Phone.
+                object closed = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(closed, null);
+                if (!Same((string)modRoot.GetValue(closed), mod))
+                {
+                    Fail("closed-game mod root: a rust2 protocol marker must keep the 1.5.x root while the game is closed, got "
+                        + modRoot.GetValue(closed));
+                    return;
+                }
+                // A running game with a different pid is a new session and must handshake first.
+                object otherGame = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 999), null });
+                peek.Invoke(otherGame, null);
+                if (!Same((string)modRoot.GetValue(otherGame), legacy))
+                {
+                    Fail("closed-game mod root: a marker from a different pid must not be inherited by a running game, got "
+                        + modRoot.GetValue(otherGame));
+                    return;
+                }
+                // Same running pid: the marker still applies.
+                object samePid = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 1234), null });
+                peek.Invoke(samePid, null);
+                if (!Same((string)modRoot.GetValue(samePid), mod))
+                {
+                    Fail("closed-game mod root: a marker matching the running pid must keep the 1.5.x root, got "
+                        + modRoot.GetValue(samePid));
+                    return;
+                }
+
+                // Switching back to the 1.2.x mod: the legacy handshake clears the rust2 marker
+                // and the root returns to HD2Phone even after start.dat goes away.
+                File.WriteAllText(marker, "protocol=rust2\npid=4242\nsession=ecad73a94ead3e0b8a438f78\n");
+                object switched = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 4242), null });
+                peek.Invoke(switched, null);
+                if (!Same((string)modRoot.GetValue(switched), mod))
+                {
+                    Fail("closed-game mod root: setup did not resolve the 1.5.x root before the legacy handshake, got "
+                        + modRoot.GetValue(switched));
+                    return;
+                }
+                string start = Path.Combine(legacy, "hd2_music_start.dat");
+                File.WriteAllText(start, "15116804c3fe493b73ce96db:1765600000:table: 0x1\n", Encoding.ASCII);
+                tick.Invoke(switched, null);
+                File.Delete(start);
+                peek.Invoke(switched, null);
+                if (File.Exists(marker))
+                {
+                    Fail("closed-game mod root: a legacy handshake must clear hd2qd_mod_protocol.txt, still present:\n"
+                        + File.ReadAllText(marker));
+                    return;
+                }
+                if (!Same((string)modRoot.GetValue(switched), legacy))
+                {
+                    Fail("closed-game mod root: after a legacy handshake the root must return to HD2Phone, got "
+                        + modRoot.GetValue(switched));
+                    return;
+                }
+
+                // A stale rust2 marker with the game closed must not keep HD2Music when the deployed
+                // stream proves a legacy build (a 299444-byte 1.4.0 row) is installed.
+                File.WriteAllText(marker, markerBody);
+                File.WriteAllBytes(stream, new byte[299444]);
+                librariesField.SetValue(null, new[] { library });
+                object legacyDeploy = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(legacyDeploy, null);
+                if (!Same((string)modRoot.GetValue(legacyDeploy), legacy))
+                {
+                    Fail("closed-game mod root: a stale rust2 marker must resolve HD2Phone when a legacy stream is deployed, got "
+                        + modRoot.GetValue(legacyDeploy));
+                    return;
+                }
+                // The same stale marker with a deployed Rust2-sized stream keeps HD2Music.
+                File.WriteAllBytes(stream, new byte[443207]);
+                object rustDeploy = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(rustDeploy, null);
+                if (!Same((string)modRoot.GetValue(rustDeploy), mod))
+                {
+                    Fail("closed-game mod root: a stale rust2 marker must keep HD2Music when a Rust2 stream is deployed, got "
+                        + modRoot.GetValue(rustDeploy));
+                    return;
+                }
+                // A legacy stream in the first library is the deployed downgrade even when a
+                // later library still holds an old Rust2 copy; a Rust2 stream first still wins.
+                File.WriteAllBytes(stream, new byte[299444]);
+                File.WriteAllBytes(Path.Combine(otherStreamFolder, "9ba626afa44a3aa3.patch_0.stream"), new byte[443207]);
+                librariesField.SetValue(null, new[] { library, otherLibrary });
+                object legacyFirst = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(legacyFirst, null);
+                if (!Same((string)modRoot.GetValue(legacyFirst), legacy))
+                {
+                    Fail("closed-game mod root: a legacy stream in the first library must win over a Rust2 copy in a later library, got "
+                        + modRoot.GetValue(legacyFirst));
+                    return;
+                }
+                librariesField.SetValue(null, new[] { otherLibrary, library });
+                object rustFirst = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(rustFirst, null);
+                if (!Same((string)modRoot.GetValue(rustFirst), mod))
+                {
+                    Fail("closed-game mod root: a Rust2 stream in the first library must classify Rust2, got "
+                        + modRoot.GetValue(rustFirst));
+                    return;
+                }
+                Pass("closed-game mod root: rust2 marker keeps HD2Music while closed, rejects a new pid, rejects a legacy deploy and legacy handshake returns to HD2Phone");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("closed-game mod root: check threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                try { librariesField.SetValue(null, savedLibraries); } catch { }
+                foreach (string dir in new[] { legacy, rust, mod, library, otherLibrary })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+        }
+
+        /// <summary>The official helper can answer the 1.5.x handshake without writing
+        /// hd2qd_mod_protocol.txt. When the shell has already stopped rewriting start.dat, the
+        /// rust data root still holds a stale start.dat naming a Rust2 session or an HD2R2
+        /// ready.dat receipt; that evidence must keep the 1.5.x mod root instead of falling back
+        /// to HD2Phone. A stale legacy session is not evidence, and a legacy handshake clears
+        /// the rust2 evidence again.</summary>
+        static void CheckHelperHandshakedRust2ModRoot(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo tick = hubType.GetMethod("Tick", BindingFlags.Public | BindingFlags.Instance);
+            PropertyInfo modRoot = hubType.GetProperty("ModRoot", BindingFlags.Public | BindingFlags.Instance);
+            PropertyInfo modVersion = hubType.GetProperty("ModVersion", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo knownField = hubType.GetField("Known", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo importedField = hubType.GetField("_imported", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo librariesField = hubType.GetField("LibrariesOverride", BindingFlags.NonPublic | BindingFlags.Static);
+            Type payload = knownField == null ? null : knownField.FieldType.GetElementType();
+            if (ctor == null || peek == null || tick == null || modRoot == null || modVersion == null
+                || payload == null || importedField == null || librariesField == null)
+            {
+                Fail("helper-handshaked mod root: DataHub seams are missing");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-helperroot-legacy-" + Guid.NewGuid().ToString("N"));
+            string rust = Path.Combine(Path.GetTempPath(), "hd2qd-helperroot-rust-" + Guid.NewGuid().ToString("N"));
+            string mod = Path.Combine(Path.GetTempPath(), "hd2qd-helperroot-mod-" + Guid.NewGuid().ToString("N"));
+            string library = Path.Combine(Path.GetTempPath(), "hd2qd-helperroot-lib-" + Guid.NewGuid().ToString("N"));
+            string streamFolder = Path.Combine(library, "HD2 Music", "data");
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rust);
+            Directory.CreateDirectory(mod);
+            Directory.CreateDirectory(streamFolder);
+            string rustStart = Path.Combine(rust, "hd2_music_start.dat");
+            string rustReady = Path.Combine(rust, "hd2_music_ready.dat");
+            object savedImported = importedField.GetValue(null);
+            object savedLibraries = librariesField.GetValue(null);
+            try
+            {
+                // A deployed Rust2-sized stream is what makes the stale helper evidence count.
+                string deployedStream = Path.Combine(streamFolder, "9ba626afa44a3aa3.patch_0.stream");
+                File.WriteAllBytes(deployedStream, new byte[443207]);
+                librariesField.SetValue(null, new[] { library });
+                // Stale start.dat naming a 1.5.3 session (per-run suffix on the pinned 16-hex prefix).
+                File.WriteAllText(rustStart, "f3e2d492cac28f23a1b2:1765600000:0x55aa\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(rustStart, DateTime.UtcNow.AddMinutes(-5));
+                object hub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(hub, null);
+                if (!Same((string)modRoot.GetValue(hub), mod)
+                    || (string)modVersion.GetValue(hub) != "1.5.3")
+                {
+                    Fail("helper-handshaked mod root: a stale 1.5.x start.dat must keep the 1.5.x root and its version after the shell stops rewriting it, got "
+                        + modRoot.GetValue(hub) + " version=" + modVersion.GetValue(hub));
+                    return;
+                }
+
+                // The upstream 1.5.7 helper session keeps its version after start.dat expires.
+                File.WriteAllText(rustStart, "ecad73a94ead3e0b8a438f78:1765600000:0x55aa\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(rustStart, DateTime.UtcNow.AddMinutes(-5));
+                object versionHub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(versionHub, null);
+                if (!Same((string)modRoot.GetValue(versionHub), mod)
+                    || (string)modVersion.GetValue(versionHub) != "1.5.7")
+                {
+                    Fail("helper-handshaked mod root: a stale 1.5.7 start.dat must restore ModVersion 1.5.7, got "
+                        + modRoot.GetValue(versionHub) + " version=" + modVersion.GetValue(versionHub));
+                    return;
+                }
+
+                // An imported Rust2 row is evidence too.
+                object importedRow = Activator.CreateInstance(payload, true);
+                payload.GetField("Session").SetValue(importedRow, "aaaaaaaaaaaaaaaaaaaaaaaa");
+                payload.GetField("Version").SetValue(importedRow, "1.5.9");
+                payload.GetField("Rust2").SetValue(importedRow, true);
+                var importedRows = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(payload));
+                importedRows.Add(importedRow);
+                importedField.SetValue(null, importedRows);
+                File.WriteAllText(rustStart, "aaaaaaaaaaaaaaaaaaaaaaaa:1765600000:0x55aa\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(rustStart, DateTime.UtcNow.AddMinutes(-5));
+                object importedHub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(importedHub, null);
+                if (!Same((string)modRoot.GetValue(importedHub), mod))
+                {
+                    Fail("helper-handshaked mod root: a stale start.dat naming an imported Rust2 row must keep the 1.5.x root, got "
+                        + modRoot.GetValue(importedHub));
+                    return;
+                }
+                importedField.SetValue(null, savedImported);
+
+                // An official-helper HD2R2 receipt without any start.dat.
+                File.Delete(rustStart);
+                byte[] receipt = new byte[65];
+                Encoding.ASCII.GetBytes("HD2R2").CopyTo(receipt, 0);
+                File.WriteAllBytes(rustReady, receipt);
+                object receiptHub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(receiptHub, null);
+                if (!Same((string)modRoot.GetValue(receiptHub), mod))
+                {
+                    Fail("helper-handshaked mod root: an HD2R2 ready.dat must keep the 1.5.x root, got "
+                        + modRoot.GetValue(receiptHub));
+                    return;
+                }
+
+                // A stale rust2 marker from another pid must not hide helper evidence from a
+                // running game: marker pid 1234, live pid 999, stale Rust2 start.dat, HD2R2
+                // receipt and a deployed Rust2 stream still resolve the 1.5.x root and version.
+                File.WriteAllText(Path.Combine(legacy, "hd2qd_mod_protocol.txt"),
+                    "protocol=rust2\npid=1234\nsession=f3e2d492cac28f23a1b2\n");
+                File.WriteAllText(rustStart, "ecad73a94ead3e0b8a438f78:1765600000:0x55aa\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(rustStart, DateTime.UtcNow.AddMinutes(-5));
+                object staleMarkerHub = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 999), null });
+                peek.Invoke(staleMarkerHub, null);
+                if (!Same((string)modRoot.GetValue(staleMarkerHub), mod)
+                    || (string)modVersion.GetValue(staleMarkerHub) != "1.5.7")
+                {
+                    Fail("helper-handshaked mod root: a rejected stale marker must not hide helper evidence on the 1.5.x root, got "
+                        + modRoot.GetValue(staleMarkerHub) + " version=" + modVersion.GetValue(staleMarkerHub));
+                    return;
+                }
+
+                // A manual game-folder-only 1.5.x deploy is invisible while the game is closed:
+                // with no visible stream the stale receipt and start.dat stay trusted, so the
+                // root and version do not flip back to HD2Phone after the game exits.
+                File.Delete(Path.Combine(legacy, "hd2qd_mod_protocol.txt"));
+                File.Delete(deployedStream);
+                object hiddenDeploy = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(hiddenDeploy, null);
+                if (!Same((string)modRoot.GetValue(hiddenDeploy), mod)
+                    || (string)modVersion.GetValue(hiddenDeploy) != "1.5.7")
+                {
+                    Fail("helper-handshaked mod root: helper evidence with no visible stream must keep the 1.5.x root and version, got "
+                        + modRoot.GetValue(hiddenDeploy) + " version=" + modVersion.GetValue(hiddenDeploy));
+                    return;
+                }
+                File.WriteAllBytes(deployedStream, new byte[443207]);
+
+                // A stale legacy session is not rust2 evidence.
+                File.Delete(rustReady);
+                File.WriteAllText(rustStart, "15116804c3fe493b73ce96db:1765600000:0x1\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(rustStart, DateTime.UtcNow.AddMinutes(-5));
+                object legacyStale = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(legacyStale, null);
+                if (!Same((string)modRoot.GetValue(legacyStale), legacy))
+                {
+                    Fail("helper-handshaked mod root: a stale legacy start.dat must not keep the 1.5.x root, got "
+                        + modRoot.GetValue(legacyStale));
+                    return;
+                }
+
+                // Switching back to 1.2.x: a legacy handshake clears the rust2 evidence so the root
+                // still returns to HD2Phone after the shell stops rewriting start.dat.
+                File.WriteAllBytes(rustReady, receipt);
+                string legacyStart = Path.Combine(legacy, "hd2_music_start.dat");
+                File.WriteAllText(legacyStart, "15116804c3fe493b73ce96db:1765600000:0x1\n", Encoding.ASCII);
+                object switched = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                tick.Invoke(switched, null);
+                File.Delete(legacyStart);
+                peek.Invoke(switched, null);
+                if (!Same((string)modRoot.GetValue(switched), legacy))
+                {
+                    Fail("helper-handshaked mod root: a legacy handshake must clear the rust2 evidence and return to HD2Phone, got "
+                        + modRoot.GetValue(switched));
+                    return;
+                }
+                Pass("helper-handshaked mod root: stale Rust2 start.dat and HD2R2 receipt keep HD2Music and its version, legacy session and legacy handshake return to HD2Phone");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("helper-handshaked mod root: check threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                importedField.SetValue(null, savedImported);
+                librariesField.SetValue(null, savedLibraries);
+                foreach (string dir in new[] { legacy, rust, mod, library })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+        }
+
+        /// <summary>After a helper-handshaked 1.5.x session the rust evidence files remain in
+        /// HD2Music-RustPreview\Data. Installing a 1.2.x/1.4.0 mod while the game is closed must
+        /// resolve HD2Phone again: the stale rust evidence only counts while a deployed
+        /// 9ba626afa44a3aa3.patch_*.stream is sized like a Rust2 build.</summary>
+        static void CheckDowngradeLegacyModRoot(Assembly asm)
+        {
+            Type hubType = asm.GetType("Hd2Qd.HD2Music.DataHub", true);
+            ConstructorInfo ctor = hubType.GetConstructor(new[] { typeof(string), typeof(string), typeof(string), typeof(Func<int>), typeof(Action<string>) });
+            MethodInfo peek = hubType.GetMethod("Peek", BindingFlags.Public | BindingFlags.Instance);
+            PropertyInfo modRoot = hubType.GetProperty("ModRoot", BindingFlags.Public | BindingFlags.Instance);
+            PropertyInfo modVersion = hubType.GetProperty("ModVersion", BindingFlags.Public | BindingFlags.Instance);
+            FieldInfo librariesField = hubType.GetField("LibrariesOverride", BindingFlags.NonPublic | BindingFlags.Static);
+            if (ctor == null || peek == null || modRoot == null || modVersion == null || librariesField == null)
+            {
+                Fail("downgrade rust2 evidence: DataHub seams are missing");
+                return;
+            }
+            string legacy = Path.Combine(Path.GetTempPath(), "hd2qd-downgrade-legacy-" + Guid.NewGuid().ToString("N"));
+            string rust = Path.Combine(Path.GetTempPath(), "hd2qd-downgrade-rust-" + Guid.NewGuid().ToString("N"));
+            string mod = Path.Combine(Path.GetTempPath(), "hd2qd-downgrade-mod-" + Guid.NewGuid().ToString("N"));
+            string library = Path.Combine(Path.GetTempPath(), "hd2qd-downgrade-lib-" + Guid.NewGuid().ToString("N"));
+            string streamFolder = Path.Combine(library, "HD2 Music", "data");
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(rust);
+            Directory.CreateDirectory(mod);
+            Directory.CreateDirectory(streamFolder);
+            string stream = Path.Combine(streamFolder, "9ba626afa44a3aa3.patch_0.stream");
+            string rustStart = Path.Combine(rust, "hd2_music_start.dat");
+            string rustReady = Path.Combine(rust, "hd2_music_ready.dat");
+            object savedLibraries = librariesField.GetValue(null);
+            try
+            {
+                librariesField.SetValue(null, new[] { library });
+                byte[] receipt = new byte[65];
+                Encoding.ASCII.GetBytes("HD2R2").CopyTo(receipt, 0);
+                File.WriteAllBytes(rustReady, receipt);
+                File.WriteAllText(rustStart, "ecad73a94ead3e0b8a438f78:1765600000:0x55aa\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(rustStart, DateTime.UtcNow.AddMinutes(-5));
+
+                // Deployed 1.4.0 stream (299444 bytes): stale rust2 evidence must not keep HD2Music.
+                File.WriteAllBytes(stream, new byte[299444]);
+                object downgraded = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(downgraded, null);
+                if (!Same((string)modRoot.GetValue(downgraded), legacy)
+                    || (string)modVersion.GetValue(downgraded) != "")
+                {
+                    Fail("downgrade rust2 evidence: a 1.4.0 deployed stream must resolve HD2Phone with no claimed version, got root="
+                        + modRoot.GetValue(downgraded) + " version=" + modVersion.GetValue(downgraded));
+                    return;
+                }
+
+                // Receipt-only evidence (start.dat removed) is still rejected on the legacy stream.
+                File.Delete(rustStart);
+                object receiptOnly = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(receiptOnly, null);
+                if (!Same((string)modRoot.GetValue(receiptOnly), legacy))
+                {
+                    Fail("downgrade rust2 evidence: an HD2R2 receipt with a legacy deployed stream must resolve HD2Phone, got "
+                        + modRoot.GetValue(receiptOnly));
+                    return;
+                }
+
+                // The same stale evidence with a deployed 1.5.7-sized stream keeps HD2Music and its version.
+                File.WriteAllBytes(stream, new byte[443207]);
+                File.WriteAllText(rustStart, "ecad73a94ead3e0b8a438f78:1765600000:0x55aa\n", Encoding.ASCII);
+                File.SetLastWriteTimeUtc(rustStart, DateTime.UtcNow.AddMinutes(-5));
+                object upgraded = ctor.Invoke(new object[] { legacy, rust, mod, (Func<int>)(() => 0), null });
+                peek.Invoke(upgraded, null);
+                if (!Same((string)modRoot.GetValue(upgraded), mod)
+                    || (string)modVersion.GetValue(upgraded) != "1.5.7")
+                {
+                    Fail("downgrade rust2 evidence: a 1.5.7-sized deployed stream must keep HD2Music and its version, got root="
+                        + modRoot.GetValue(upgraded) + " version=" + modVersion.GetValue(upgraded));
+                    return;
+                }
+                Pass("downgrade rust2 evidence: stale rust evidence only keeps HD2Music while a Rust2 stream is deployed");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? e) : e;
+                Fail("downgrade rust2 evidence: check threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                try { librariesField.SetValue(null, savedLibraries); } catch { }
+                foreach (string dir in new[] { legacy, rust, mod, library })
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+        }
+
+        /// <summary>While the helper holds the lock, a lyric-offset pick must preserve the other
+        /// sources from the offsets file the helper actually reads (StateRootWithFreshFile), not
+        /// the legacy plugin root: otherwise taking the lock back zeroes the game-side
+        /// calibration for the other two sources.</summary>
+        static void CheckLockedOutLyricOffsetFallback(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            const BindingFlags pub = BindingFlags.Instance | BindingFlags.Public;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo setOffsetSource = engineType.GetMethod("SetLyricOffsetForSource", pub, null, new[] { typeof(string), typeof(int) }, null);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo rustDataOverride = engineType.GetField("RustDataRootOverride", sf);
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", sf);
+            if (setOffsetSource == null || lockedOut == null || rootField == null
+                || rustDataOverride == null || rustModOverride == null)
+            {
+                Fail("locked lyric fallback: Engine seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-locked-offset-" + Guid.NewGuid().ToString("N"));
+            string rustData = Path.Combine(root, "rust-data");
+            string rustMod = Path.Combine(root, "rust-mod");
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(rustData);
+            Directory.CreateDirectory(rustMod);
+            string savedData = rustDataOverride.GetValue(null) as string;
+            string savedMod = rustModOverride.GetValue(null) as string;
+            object probe = engineOf(asm);
+            try
+            {
+                rustDataOverride.SetValue(null, rustData);
+                rustModOverride.SetValue(null, rustMod);
+                // The 1.5.x helper publishes a fresh state file in its data root and reads the
+                // offsets from there; the legacy plugin root only holds a stale zeroed copy.
+                File.WriteAllText(Path.Combine(rustData, "ncm_state.txt"),
+                    "time=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) + "\n");
+                string helperOffsets = Path.Combine(rustData, "ncm_lyric_offsets.txt");
+                File.WriteAllText(helperOffsets, "local=120\nnetease=-50\nsmtc=30\n");
+                string legacyOffsets = Path.Combine(root, "ncm_lyric_offsets.txt");
+                File.WriteAllText(legacyOffsets, "local=0\nnetease=0\nsmtc=0\n");
+                rootField.SetValue(probe, root);
+                lockedOut.SetValue(probe, true);
+                int written = (int)setOffsetSource.Invoke(probe, new object[] { "netease", 75 });
+                string pick = File.Exists(Path.Combine(root, "ncm_lyric_offsets_pick.txt"))
+                    ? File.ReadAllText(Path.Combine(root, "ncm_lyric_offsets_pick.txt")) : "";
+                if (written != 75 || !pick.Contains("local=120") || !pick.Contains("netease=75") || !pick.Contains("smtc=30"))
+                {
+                    Fail("locked lyric fallback: the pick must preserve the helper's other sources read from the fresh state root:\n" + pick);
+                    return;
+                }
+                if (File.ReadAllText(helperOffsets) != "local=120\nnetease=-50\nsmtc=30\n"
+                    || File.ReadAllText(legacyOffsets) != "local=0\nnetease=0\nsmtc=0\n")
+                {
+                    Fail("locked lyric fallback: SetLyricOffsetForSource wrote an offsets file while locked out");
+                    return;
+                }
+                Pass("locked lyric fallback: picks preserve the helper's offsets read from the fresh state root");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("locked lyric fallback: SetLyricOffsetForSource threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                rustDataOverride.SetValue(null, savedData);
+                rustModOverride.SetValue(null, savedMod);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>While the official helper holds ncm_helper.lock the plugin is read-only for
+        /// the account too: every login entry point must refuse before touching the worker queue
+        /// or the auth/notice fields, and Start() must not post the saved-session account
+        /// refresh.</summary>
+        static void CheckLockedOutLoginGuards(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags pub = BindingFlags.Instance | BindingFlags.Public;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string[] entryPoints =
+            {
+                "public void BeginQrLogin()",
+                "public void CookieLogin(string raw)",
+                "public void NeteasePasswordLogin(string account, string password)",
+                "public void SendSms(string entered)",
+                "public void SubmitSms(string code)",
+                "public void BeginKugouQrLogin()",
+                "public void KugouSendSms(string phone)",
+                "public void KugouLoginBySms(string code)",
+                "public void KugouChooseAccount(string userId)",
+                "public void KugouLoginByPassword(string username, string password)",
+                "public void KugouTokenLogin(string userId, string token)"
+            };
+            foreach (string signature in entryPoints)
+            {
+                string body = MethodBody(engine, signature);
+                if (body == null)
+                {
+                    Fail("locked-out login: Engine." + signature + " is missing");
+                    return;
+                }
+                if (!Regex.IsMatch(WithoutComments(body), @"^\s*if\s*\(\s*_lockedOut\s*\)\s*\{?\s*return;"))
+                {
+                    Fail("locked-out login: " + signature + " has no leading `if (_lockedOut) return;` guard: with the helper holding the lock it still posts network work and edits auth state");
+                    return;
+                }
+            }
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type sessionType = asm.GetType("Hd2Qd.HD2Music.Session", true);
+            Type accountType = asm.GetType("Hd2Qd.HD2Music.AccountInfo", true);
+            Type credentialsType = engineType.GetNestedType("PasswordCredentials", BindingFlags.NonPublic);
+            MethodInfo start = engineType.GetMethod("Start", Type.EmptyTypes);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo workerField = engineType.GetField("_queue", nf);
+            FieldInfo authGen = engineType.GetField("_authGeneration", nf);
+            FieldInfo kgGen = engineType.GetField("_kgGeneration", nf);
+            FieldInfo kgAuthGen = engineType.GetField("_kgAuthGeneration", nf);
+            FieldInfo keyField = engineType.GetField("_key", nf);
+            FieldInfo matrixField = engineType.GetField("_matrix", nf);
+            FieldInfo qrResultField = engineType.GetField("_qrResult", nf);
+            FieldInfo noticeField = engineType.GetField("_notice", nf);
+            FieldInfo cookieNoticeField = engineType.GetField("_cookieNotice", nf);
+            FieldInfo passwordNoticeField = engineType.GetField("_passwordNotice", nf);
+            FieldInfo smsNoticeField = engineType.GetField("_smsNotice", nf);
+            FieldInfo smsStageField = engineType.GetField("_smsStage", nf);
+            FieldInfo smsField = engineType.GetField("_sms", nf);
+            FieldInfo kgSmsPhoneField = engineType.GetField("_kgSmsPhone", nf);
+            FieldInfo kgSmsCodeField = engineType.GetField("_kgSmsCode", nf);
+            FieldInfo kgQrNoticeField = engineType.GetField("_kgQrNotice", nf);
+            FieldInfo kgLoginNoticeField = engineType.GetField("_kgLoginNotice", nf);
+            FieldInfo kgKeyField = engineType.GetField("_kgKey", nf);
+            FieldInfo kgMatrixField = engineType.GetField("_kgMatrix", nf);
+            FieldInfo kgQrResultField = engineType.GetField("_kgQrResult", nf);
+            FieldInfo accountField = engineType.GetField("_account", nf);
+            FieldInfo lockOverride = engineType.GetField("LockRootOverride", sf);
+            FieldInfo rustLockOverride = engineType.GetField("RustLockRootOverride", sf);
+            FieldInfo rustDataOverride = engineType.GetField("RustDataRootOverride", sf);
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", sf);
+            FieldInfo refreshSource = engineType.GetField("AccountRefreshSource", sf);
+            if (engineType == null || sessionType == null || accountType == null || credentialsType == null
+                || start == null || lockedOut == null || rootField == null || workerField == null
+                || authGen == null || kgGen == null || kgAuthGen == null || keyField == null || matrixField == null
+                || qrResultField == null || noticeField == null || cookieNoticeField == null || passwordNoticeField == null
+                || smsNoticeField == null || smsStageField == null || smsField == null || kgSmsPhoneField == null
+                || kgSmsCodeField == null || kgQrNoticeField == null || kgLoginNoticeField == null
+                || kgKeyField == null || kgMatrixField == null || kgQrResultField == null || accountField == null
+                || lockOverride == null || rustLockOverride == null || rustDataOverride == null
+                || rustModOverride == null || refreshSource == null)
+            {
+                Fail("locked-out login: Engine reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-locked-login-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string lockRoot = Path.Combine(root, "blocked-lock");
+            Directory.CreateDirectory(lockRoot);
+            // A directory named ncm_helper.lock makes TryLockOne fail, so Start() stays locked out.
+            Directory.CreateDirectory(Path.Combine(lockRoot, "ncm_helper.lock"));
+            string rustLockRoot = Path.Combine(root, "rust-lock");
+            string rustDataRoot = Path.Combine(root, "rust-data");
+            string rustModRoot = Path.Combine(root, "rust-mod");
+            Directory.CreateDirectory(rustLockRoot);
+            Directory.CreateDirectory(rustDataRoot);
+            Directory.CreateDirectory(rustModRoot);
+            object savedLock = lockOverride.GetValue(null);
+            object savedRustLock = rustLockOverride.GetValue(null);
+            object savedRustData = rustDataOverride.GetValue(null);
+            object savedRustMod = rustModOverride.GetValue(null);
+            object savedRefresh = refreshSource.GetValue(null);
+            object probe = engineOf(asm);
+            object starter = null;
+            int[] refreshCalls = new int[1];
+            try
+            {
+                rootField.SetValue(probe, root);
+                lockedOut.SetValue(probe, true);
+                authGen.SetValue(probe, 11L);
+                kgGen.SetValue(probe, 12L);
+                kgAuthGen.SetValue(probe, 13L);
+                keyField.SetValue(probe, "qr-key");
+                matrixField.SetValue(probe, "qr-matrix");
+                qrResultField.SetValue(probe, "kept-qr-result");
+                noticeField.SetValue(probe, "kept-notice");
+                cookieNoticeField.SetValue(probe, "kept-cookie");
+                passwordNoticeField.SetValue(probe, "kept-password");
+                smsNoticeField.SetValue(probe, "kept-sms");
+                smsStageField.SetValue(probe, "code");
+                object credentials = Activator.CreateInstance(credentialsType, true);
+                credentialsType.GetField("Country").SetValue(credentials, "86");
+                credentialsType.GetField("Phone").SetValue(credentials, "13800000000");
+                credentialsType.GetField("Session").SetValue(credentials,
+                    Activator.CreateInstance(sessionType, new object[] { Path.Combine(root, "ncm_session.json"), null }));
+                smsField.SetValue(probe, credentials);
+                kgSmsPhoneField.SetValue(probe, "13800000000");
+                kgSmsCodeField.SetValue(probe, "123456");
+                kgQrNoticeField.SetValue(probe, "kept-kgqr");
+                kgLoginNoticeField.SetValue(probe, "kept-kglogin");
+                kgKeyField.SetValue(probe, "kg-key");
+                kgMatrixField.SetValue(probe, "kg-matrix");
+                kgQrResultField.SetValue(probe, "kept-kg-result");
+                accountField.SetValue(probe, "kept-account");
+                object worker = workerField.GetValue(probe);
+                PropertyInfo postedCount = worker.GetType().GetProperty("Count");
+                int postsBefore = (int)postedCount.GetValue(worker);
+                var calls = new List<KeyValuePair<string, Action>>
+                {
+                    new KeyValuePair<string, Action>("BeginQrLogin", () => engineType.GetMethod("BeginQrLogin", pub).Invoke(probe, null)),
+                    new KeyValuePair<string, Action>("CookieLogin", () => engineType.GetMethod("CookieLogin", pub).Invoke(probe, new object[] { "MUSIC_U=abc" })),
+                    new KeyValuePair<string, Action>("NeteasePasswordLogin", () => engineType.GetMethod("NeteasePasswordLogin", pub).Invoke(probe, new object[] { "user", "pass" })),
+                    new KeyValuePair<string, Action>("SendSms", () => engineType.GetMethod("SendSms", pub).Invoke(probe, new object[] { "13800000000" })),
+                    new KeyValuePair<string, Action>("SubmitSms", () => engineType.GetMethod("SubmitSms", pub).Invoke(probe, new object[] { "123456" })),
+                    new KeyValuePair<string, Action>("BeginKugouQrLogin", () => engineType.GetMethod("BeginKugouQrLogin", pub).Invoke(probe, null)),
+                    new KeyValuePair<string, Action>("KugouSendSms", () => engineType.GetMethod("KugouSendSms", pub).Invoke(probe, new object[] { "13800000000" })),
+                    new KeyValuePair<string, Action>("KugouLoginBySms", () => engineType.GetMethod("KugouLoginBySms", pub).Invoke(probe, new object[] { "123456" })),
+                    new KeyValuePair<string, Action>("KugouChooseAccount", () => engineType.GetMethod("KugouChooseAccount", pub).Invoke(probe, new object[] { "10001" })),
+                    new KeyValuePair<string, Action>("KugouLoginByPassword", () => engineType.GetMethod("KugouLoginByPassword", pub).Invoke(probe, new object[] { "user", "pass" })),
+                    new KeyValuePair<string, Action>("KugouTokenLogin", () => engineType.GetMethod("KugouTokenLogin", pub).Invoke(probe, new object[] { "10001", "token" }))
+                };
+                foreach (var call in calls)
+                {
+                    try
+                    {
+                        call.Value();
+                    }
+                    catch (TargetInvocationException tie)
+                    {
+                        Exception cause = tie.InnerException ?? tie;
+                        Fail("locked-out login: " + call.Key + " threw while the helper held the lock ("
+                            + cause.GetType().Name + ": " + cause.Message + ")");
+                        return;
+                    }
+                }
+                if ((int)postedCount.GetValue(worker) != postsBefore
+                    || (long)authGen.GetValue(probe) != 11L || (long)kgGen.GetValue(probe) != 12L
+                    || (long)kgAuthGen.GetValue(probe) != 13L
+                    || (string)keyField.GetValue(probe) != "qr-key" || (string)matrixField.GetValue(probe) != "qr-matrix"
+                    || (string)qrResultField.GetValue(probe) != "kept-qr-result"
+                    || (string)noticeField.GetValue(probe) != "kept-notice"
+                    || (string)cookieNoticeField.GetValue(probe) != "kept-cookie"
+                    || (string)passwordNoticeField.GetValue(probe) != "kept-password"
+                    || (string)smsNoticeField.GetValue(probe) != "kept-sms"
+                    || (string)smsStageField.GetValue(probe) != "code"
+                    || (string)kgQrNoticeField.GetValue(probe) != "kept-kgqr"
+                    || (string)kgLoginNoticeField.GetValue(probe) != "kept-kglogin"
+                    || (string)kgKeyField.GetValue(probe) != "kg-key"
+                    || (string)kgMatrixField.GetValue(probe) != "kg-matrix"
+                    || (string)kgQrResultField.GetValue(probe) != "kept-kg-result"
+                    || (string)accountField.GetValue(probe) != "kept-account")
+                {
+                    Fail("locked-out login: a login entry point edited auth state or posted worker work while the helper held the lock");
+                    return;
+                }
+
+                // Start() while locked out with a saved session must not post the account refresh.
+                lockOverride.SetValue(null, lockRoot);
+                rustLockOverride.SetValue(null, rustLockRoot);
+                rustDataOverride.SetValue(null, rustDataRoot);
+                rustModOverride.SetValue(null, rustModRoot);
+                refreshSource.SetValue(null, (Func<object>)delegate
+                {
+                    Interlocked.Increment(ref refreshCalls[0]);
+                    object info = Activator.CreateInstance(accountType);
+                    accountType.GetField("Uid").SetValue(info, "u-refreshed");
+                    accountType.GetField("Nickname").SetValue(info, "refreshed");
+                    return info;
+                });
+                File.WriteAllText(Path.Combine(root, "ncm_session.json"), "{\"cookies\":{\"MUSIC_U\":\"token\"}}");
+                starter = engineOf(asm);
+                rootField.SetValue(starter, root);
+                accountField.SetValue(starter, "kept-account");
+                start.Invoke(starter, null);
+                string startNotice = (string)noticeField.GetValue(starter);
+                if (startNotice != "网易云在线助手已经在运行（另一个进程持有锁）")
+                {
+                    Fail("locked-out login: Start() must not announce the saved-session account refresh while the helper holds the lock (notice=\"" + startNotice + "\")");
+                    return;
+                }
+                for (int i = 0; i < 15 && Volatile.Read(ref refreshCalls[0]) == 0; i++)
+                {
+                    Thread.Sleep(20);
+                }
+                if (Volatile.Read(ref refreshCalls[0]) != 0 || (string)accountField.GetValue(starter) != "kept-account")
+                {
+                    Fail("locked-out login: Start() posted the saved-session account refresh while the helper held the lock");
+                    return;
+                }
+                Pass("locked-out login: login entry points refuse and Start() posts no account refresh while the helper holds the lock");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("locked-out login: check threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                lockOverride.SetValue(null, savedLock);
+                rustLockOverride.SetValue(null, savedRustLock);
+                rustDataOverride.SetValue(null, savedRustData);
+                rustModOverride.SetValue(null, savedRustMod);
+                refreshSource.SetValue(null, savedRefresh);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                try { if (starter != null) ((IDisposable)starter).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>Start() must sample the game pid right after GameWatch.Start and resolve the
+        /// active mod root (DataHub.Peek) before it reads the local folders, favorites and the
+        /// spatial flag: with a 1.5.x root those files live in the rust mod root, and reading the
+        /// legacy HD2Phone copies loses saved folders/favorites and turns spatial audio off.</summary>
+        static void CheckStartupResolvesModRootBeforeLocalState(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo start = engineType.GetMethod("Start", Type.EmptyTypes);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo foldersField = engineType.GetField("_localFolders", nf);
+            FieldInfo favoritesField = engineType.GetField("_localFavorites", nf);
+            FieldInfo spatialField = engineType.GetField("_spatialEnabled", nf);
+            FieldInfo rustDataOverride = engineType.GetField("RustDataRootOverride", sf);
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", sf);
+            FieldInfo musicOverride = engineType.GetField("UpstreamMusicRootOverride", sf);
+            FieldInfo queueFileField = engineType.GetField("QueueFile", BindingFlags.Static | BindingFlags.NonPublic);
+            if (start == null || rootField == null || foldersField == null || favoritesField == null
+                || spatialField == null || rustDataOverride == null || rustModOverride == null
+                || musicOverride == null || queueFileField == null)
+            {
+                Fail("startup root: Engine seams are missing");
+                return;
+            }
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string body = WithoutComments(MethodBody(engine, "public void Start()") ?? "");
+            int watchStart = body.IndexOf("Player.GameWatch.Start();", StringComparison.Ordinal);
+            int watchSample = body.IndexOf("Player.GameWatch.Sample();", StringComparison.Ordinal);
+            int peek = body.IndexOf("_dataHub.Peek();", StringComparison.Ordinal);
+            int folders = body.IndexOf("LoadLocalFolders();", StringComparison.Ordinal);
+            int favorites = body.IndexOf("LoadLocalFavorites();", StringComparison.Ordinal);
+            int spatial = body.IndexOf("ModPath(\"ncm_spatial.txt\")", StringComparison.Ordinal);
+            if (watchStart < 0 || watchSample < watchStart || peek < watchSample
+                || folders < peek || favorites < peek || spatial < peek)
+            {
+                Fail("startup root: Start() must sample the game pid after GameWatch.Start and before _dataHub.Peek(), and read local folders, favorites and the spatial flag after Peek resolves the mod root");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-startroot-" + Guid.NewGuid().ToString("N"));
+            string rustData = Path.Combine(root, "rust-data");
+            string rustMod = Path.Combine(root, "rust-mod");
+            string music = Path.Combine(root, "upstream-music");
+            string savedFolder = Path.Combine(root, "saved-music");
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(rustData);
+            Directory.CreateDirectory(rustMod);
+            Directory.CreateDirectory(music);
+            Directory.CreateDirectory(savedFolder);
+            string savedData = rustDataOverride.GetValue(null) as string;
+            string savedMod = rustModOverride.GetValue(null) as string;
+            string savedMusic = musicOverride.GetValue(null) as string;
+            object savedQueue = queueFileField.GetValue(null);
+            object instance = null;
+            try
+            {
+                rustDataOverride.SetValue(null, rustData);
+                rustModOverride.SetValue(null, rustMod);
+                musicOverride.SetValue(null, music);
+                queueFileField.SetValue(null, Path.Combine(root, "ncm_queue.json"));
+                // A live 1.5.x start.dat in the rust data root resolves DataHub.ModRoot to rust-mod.
+                File.WriteAllText(Path.Combine(rustData, "hd2_music_start.dat"),
+                    "ecad73a94ead3e0b8a438f78:1765600000:0x1\n", Encoding.ASCII);
+                var serializer = new JavaScriptSerializer();
+                File.WriteAllText(Path.Combine(rustMod, "ncm_local_folders.json"), serializer.Serialize(
+                    new Dictionary<string, object> { { "version", 1 }, { "folders", new[] { savedFolder } } }));
+                File.WriteAllText(Path.Combine(rustMod, "ncm_local_favorites.json"), serializer.Serialize(
+                    new Dictionary<string, object>
+                    {
+                        { "version", 1 },
+                        { "tracks", new Dictionary<string, object>
+                            {
+                                { "0123456789abcdef01234567", new Dictionary<string, object> { { "title", "Fav" }, { "artist", "Art" } } }
+                            }
+                        }
+                    }));
+                File.WriteAllText(Path.Combine(rustMod, "ncm_spatial.txt"), "1\n");
+                instance = engineOf(asm);
+                rootField.SetValue(instance, root);
+                start.Invoke(instance, null);
+                var foldersList = ((System.Collections.IEnumerable)foldersField.GetValue(instance)).Cast<string>().ToList();
+                if (!foldersList.Any(x => string.Equals(x, savedFolder, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail("startup root: Start() loaded local folders from the legacy root instead of the resolved mod root ("
+                        + string.Join("|", foldersList) + ")");
+                    return;
+                }
+                var favoriteRows = (System.Collections.IDictionary)favoritesField.GetValue(instance);
+                if (!favoriteRows.Contains("0123456789abcdef01234567"))
+                {
+                    Fail("startup root: Start() loaded local favorites from the legacy root instead of the resolved mod root");
+                    return;
+                }
+                if (!(bool)spatialField.GetValue(instance))
+                {
+                    Fail("startup root: Start() read ncm_spatial.txt from the legacy root instead of the resolved mod root");
+                    return;
+                }
+                Pass("startup root: local folders, favorites and the spatial flag follow the resolved mod root");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("startup root: Start() threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                try { if (instance != null) ((IDisposable)instance).Dispose(); } catch { }
+                rustDataOverride.SetValue(null, savedData);
+                rustModOverride.SetValue(null, savedMod);
+                musicOverride.SetValue(null, savedMusic);
+                queueFileField.SetValue(null, savedQueue);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>When the plugin starts while the helper holds the lock, the queue restore and
+        /// the saved-session account read are skipped. Taking the lock over later must run both
+        /// once, or the settings sheet and playlists stay empty until a manual refresh/restart.</summary>
+        static void CheckLockedOutTakeoverRunsStartupWork(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type accountType = asm.GetType("Hd2Qd.HD2Music.AccountInfo", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
+            Type playlistListType = playlistType == null ? null : typeof(List<>).MakeGenericType(playlistType);
+            MethodInfo start = engineType.GetMethod("Start", Type.EmptyTypes);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo lockOverride = engineType.GetField("LockRootOverride", sf);
+            FieldInfo rustLockOverride = engineType.GetField("RustLockRootOverride", sf);
+            FieldInfo rustDataOverride = engineType.GetField("RustDataRootOverride", sf);
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", sf);
+            FieldInfo queueFileField = engineType.GetField("QueueFile", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo nextLockTry = engineType.GetField("_nextLockTry", nf);
+            FieldInfo noticeField = engineType.GetField("_notice", nf);
+            FieldInfo accountField = engineType.GetField("_account", nf);
+            FieldInfo queueField = engineType.GetField("_queueTracks", nf);
+            FieldInfo refreshSource = engineType.GetField("AccountRefreshSource", sf);
+            FieldInfo playlistsSource = engineType.GetField("PlaylistsRefreshSource", sf);
+            PropertyInfo smtcEnabled = engineType.GetProperty("SmtcFollowEnabled");
+            if (start == null || rootField == null || lockOverride == null || rustLockOverride == null
+                || rustDataOverride == null || rustModOverride == null || queueFileField == null
+                || lockedOut == null || nextLockTry == null || noticeField == null || accountField == null
+                || queueField == null || refreshSource == null || playlistsSource == null
+                || smtcEnabled == null
+                || accountType == null || trackType == null || playlistListType == null)
+            {
+                Fail("lock takeover: Engine seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-takeover-" + Guid.NewGuid().ToString("N"));
+            string lockLegacy = Path.Combine(root, "lock-legacy");
+            string lockRust = Path.Combine(root, "lock-rust");
+            string rustData = Path.Combine(root, "rust-data");
+            string rustMod = Path.Combine(root, "rust-mod");
+            string queueFile = Path.Combine(root, "ncm_queue.json");
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(lockLegacy);
+            Directory.CreateDirectory(lockRust);
+            Directory.CreateDirectory(rustData);
+            Directory.CreateDirectory(rustMod);
+            // A directory named ncm_helper.lock makes TryLockOne fail on that root.
+            string blocker = Path.Combine(lockLegacy, "ncm_helper.lock");
+            Directory.CreateDirectory(blocker);
+            object savedLock = lockOverride.GetValue(null);
+            object savedRustLock = rustLockOverride.GetValue(null);
+            object savedRustData = rustDataOverride.GetValue(null);
+            object savedRustMod = rustModOverride.GetValue(null);
+            object savedQueue = queueFileField.GetValue(null);
+            object savedRefresh = refreshSource.GetValue(null);
+            object savedPlaylists = playlistsSource.GetValue(null);
+            int[] refreshCalls = new int[1];
+            object instance = null;
+            try
+            {
+                lockOverride.SetValue(null, lockLegacy);
+                rustLockOverride.SetValue(null, lockRust);
+                rustDataOverride.SetValue(null, rustData);
+                rustModOverride.SetValue(null, rustMod);
+                queueFileField.SetValue(null, queueFile);
+                File.WriteAllText(Path.Combine(root, "ncm_session.json"), "{\"cookies\":{\"MUSIC_U\":\"token\"}}");
+                var serializer = new JavaScriptSerializer();
+                File.WriteAllText(queueFile, serializer.Serialize(new Dictionary<string, object>
+                {
+                    { "Version", 2 }, { "AccountUid", "" }, { "ListId", "list-1" }, { "ListName", "Saved" },
+                    { "Index", 0 }, { "TrackFirst", 1 }, { "Pos", 0.0 }, { "Volume", 65 },
+                    { "Tracks", new[]
+                        {
+                            new Dictionary<string, object>
+                            {
+                                { "Id", "t1" }, { "Title", "T1" }, { "Artist", "A1" }, { "Duration", 120.0 }
+                            }
+                        }
+                    }
+                }));
+                refreshSource.SetValue(null, (Func<object>)delegate
+                {
+                    Interlocked.Increment(ref refreshCalls[0]);
+                    object info = Activator.CreateInstance(accountType);
+                    accountType.GetField("Uid").SetValue(info, "u-refreshed");
+                    accountType.GetField("Nickname").SetValue(info, "refreshed");
+                    return info;
+                });
+                playlistsSource.SetValue(null, (Func<string, object>)delegate { return Activator.CreateInstance(playlistListType); });
+                // The saved SMTC follow setting is ON, but it must stay off while the helper
+                // owns the state file and come back when this window takes the lock over.
+                File.WriteAllText(Path.Combine(root, "ncm_plugin_smtc.txt"), "1");
+                instance = engineOf(asm);
+                rootField.SetValue(instance, root);
+                start.Invoke(instance, null);
+                if (!(bool)lockedOut.GetValue(instance)
+                    || (string)noticeField.GetValue(instance) != "网易云在线助手已经在运行（另一个进程持有锁）"
+                    || (string)accountField.GetValue(instance) != ""
+                    || ((System.Collections.IList)queueField.GetValue(instance)).Count != 0
+                    || Volatile.Read(ref refreshCalls[0]) != 0
+                    || (bool)smtcEnabled.GetValue(instance, null))
+                {
+                    Fail("lock takeover: Start() must stay locked out, skip the account read and queue restore, and keep SMTC follow off while the helper holds the lock");
+                    return;
+                }
+                // The helper exits: release the lock and let the retry run on the next loop tick.
+                Directory.Delete(blocker);
+                nextLockTry.SetValue(instance, DateTime.MinValue);
+                for (int i = 0; i < 250; i++)
+                {
+                    if ((string)accountField.GetValue(instance) == "refreshed"
+                        && ((System.Collections.IList)queueField.GetValue(instance)).Count == 1)
+                    {
+                        break;
+                    }
+                    Thread.Sleep(20);
+                }
+                var restored = (System.Collections.IList)queueField.GetValue(instance);
+                if ((bool)lockedOut.GetValue(instance)
+                    || (string)accountField.GetValue(instance) != "refreshed"
+                    || Volatile.Read(ref refreshCalls[0]) != 1
+                    || restored.Count != 1
+                    || !(bool)smtcEnabled.GetValue(instance, null)
+                    || !string.Equals((string)trackType.GetField("Id").GetValue(restored[0]), "t1", StringComparison.Ordinal))
+                {
+                    Fail("lock takeover: taking the lock over must restore the saved queue, the saved SMTC follow setting and post the saved-session account refresh once (locked="
+                        + lockedOut.GetValue(instance) + " account=\"" + accountField.GetValue(instance)
+                        + "\" refreshes=" + Volatile.Read(ref refreshCalls[0]) + " rows=" + restored.Count
+                        + " smtc=" + smtcEnabled.GetValue(instance, null) + ")");
+                    return;
+                }
+                Thread.Sleep(300);
+                if (Volatile.Read(ref refreshCalls[0]) != 1)
+                {
+                    Fail("lock takeover: the saved-session account refresh must run once, not on every retry");
+                    return;
+                }
+                Pass("lock takeover: taking the lock over restores the queue and reads the saved account once");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("lock takeover: check threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                try { if (instance != null) ((IDisposable)instance).Dispose(); } catch { }
+                lockOverride.SetValue(null, savedLock);
+                rustLockOverride.SetValue(null, savedRustLock);
+                rustDataOverride.SetValue(null, savedRustData);
+                rustModOverride.SetValue(null, savedRustMod);
+                queueFileField.SetValue(null, savedQueue);
+                refreshSource.SetValue(null, savedRefresh);
+                playlistsSource.SetValue(null, savedPlaylists);
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>While the helper holds the lock and no pick exists, TranslationEnabled must
+        /// read the 1.5.x mod root's appearance file when it exists instead of falling back to
+        /// the legacy root's default (true).</summary>
+        static void CheckLockedOutTranslationFallback(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
+            const BindingFlags pub = BindingFlags.Instance | BindingFlags.Public;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            PropertyInfo translationEnabled = engineType.GetProperty("TranslationEnabled", pub);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo rootField = engineType.GetField("Root");
+            FieldInfo rustModOverride = engineType.GetField("RustModRootOverride", sf);
+            if (translationEnabled == null || lockedOut == null || rootField == null || rustModOverride == null)
+            {
+                Fail("locked translation fallback: Engine seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-locked-translation-" + Guid.NewGuid().ToString("N"));
+            string rustMod = Path.Combine(root, "rust-mod");
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(rustMod);
+            string savedMod = rustModOverride.GetValue(null) as string;
+            object probe = engineOf(asm);
+            try
+            {
+                rustModOverride.SetValue(null, rustMod);
+                rootField.SetValue(probe, root);
+                lockedOut.SetValue(probe, true);
+                // The legacy copy is stale (translation ON); the 1.5.x mod root has it OFF.
+                File.WriteAllText(Path.Combine(root, "ncm_player_appearance.txt"), "theme=dark\ntranslation=1\n");
+                File.WriteAllText(Path.Combine(rustMod, "ncm_player_appearance.txt"), "theme=dark\ntranslation=0\n");
+                if ((bool)translationEnabled.GetValue(probe, null))
+                {
+                    Fail("locked translation fallback: TranslationEnabled must read the 1.5.x mod root's appearance file when no pick exists");
+                    return;
+                }
+                // An explicit locked-out pick still wins over both appearance files.
+                File.WriteAllText(Path.Combine(root, "ncm_translation_pick.txt"), "1");
+                if (!(bool)translationEnabled.GetValue(probe, null))
+                {
+                    Fail("locked translation fallback: TranslationEnabled must keep honoring the locked-out pick");
+                    return;
+                }
+                Pass("locked translation fallback: TranslationEnabled reads the 1.5.x appearance file when no pick exists");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("locked translation fallback: check threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                rustModOverride.SetValue(null, savedMod);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>StartupLoad runs on the worker even while the helper holds the lock; upgrading
+        /// an old local index must not write ncm_local_index.json into the shared mod root then.</summary>
+        static void CheckLockedOutLocalIndexWrite(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            MethodInfo loadIndex = engineType.GetMethod("LoadLocalIndex", nf);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo rootField = engineType.GetField("Root");
+            if (loadIndex == null || lockedOut == null || rootField == null)
+            {
+                Fail("locked local index: Engine seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-locked-index-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string song = Path.Combine(root, "old.mp3");
+            File.WriteAllText(song, "not audio");
+            string indexFile = Path.Combine(root, "ncm_local_index.json");
+            var serializer = new JavaScriptSerializer();
+            string original = serializer.Serialize(new Dictionary<string, object>
+            {
+                { "version", 1 },
+                { "tracks", new[]
+                    {
+                        new Dictionary<string, object>
+                        {
+                            { "id", "old" }, { "path", song }, { "title", "Old" },
+                            { "artist", "" }, { "album", "" }, { "duration", 0.0 }
+                        }
+                    }
+                }
+            });
+            File.WriteAllText(indexFile, original);
+            object probe = engineOf(asm);
+            try
+            {
+                rootField.SetValue(probe, root);
+                lockedOut.SetValue(probe, true);
+                loadIndex.Invoke(probe, null);
+                if (File.ReadAllText(indexFile) != original)
+                {
+                    Fail("locked local index: LoadLocalIndex wrote ncm_local_index.json while the helper held the lock");
+                    return;
+                }
+                lockedOut.SetValue(probe, false);
+                loadIndex.Invoke(probe, null);
+                var stored = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(indexFile));
+                if (stored == null || !stored.ContainsKey("version")
+                    || Convert.ToInt32(stored["version"], CultureInfo.InvariantCulture) != 3)
+                {
+                    Fail("locked local index: LoadLocalIndex must still persist the upgraded index when the plugin owns the lock");
+                    return;
+                }
+                Pass("locked local index: upgrading the local index writes nothing while the helper holds the lock");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("locked local index: check threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        /// <summary>The mod echoes the list, row and seek serial it was shown. Command validates
+        /// them without the lock and Seek acts later; the worker can start the next row in
+        /// between. Seek must re-check the echoed fields inside the same lock (_lock) block as
+        /// Player.Seek so a stale echo is dropped without touching the new song.</summary>
+        static void CheckSeekEchoUnderLock(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags pub = BindingFlags.Instance | BindingFlags.Public;
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type trackType = asm.GetType("Hd2Qd.HD2Music.Track", true);
+            Type playerType = asm.GetType("Hd2Qd.HD2Music.StreamPlayer", true);
+            string engine = File.ReadAllText(SourceOf("src", "Engine.cs"));
+            string seek = MethodBody(engine, "private void Seek(double position, bool carriedEpoch, string[] echo)");
+            if (seek == null)
+            {
+                Fail("seek echo: Seek(double, bool, string[]) is missing — the echoed list/row/serial must be re-checked inside _lock in Seek");
+                return;
+            }
+            int seekAt = seek.IndexOf("Player.Seek(position)", StringComparison.Ordinal);
+            bool atomic = false;
+            foreach (int[] span in LockSpans(seek, "_lock"))
+            {
+                if (seekAt <= span[0] || seekAt >= span[1])
+                {
+                    continue;
+                }
+                int checkAt = seek.IndexOf("SeekFieldsMatch(", span[0], StringComparison.Ordinal);
+                if (checkAt > span[0] && checkAt < seekAt)
+                {
+                    atomic = true;
+                }
+            }
+            if (!atomic)
+            {
+                Fail("seek echo: the echoed list/row/serial check and Player.Seek must run in the same lock (_lock) block so a track change cannot land between them");
+                return;
+            }
+            MethodInfo seek3 = engineType.GetMethod("Seek", nf, null, new[] { typeof(double), typeof(bool), typeof(string[]) }, null);
+            MethodInfo command = engineType.GetMethod("Command", new[] { typeof(string), typeof(double) });
+            FieldInfo stateField = engineType.GetField("_state", nf);
+            FieldInfo indexField = engineType.GetField("_index", nf);
+            FieldInfo listField = engineType.GetField("_currentListId", nf);
+            FieldInfo seekSerialField = engineType.GetField("_seekSerial", nf);
+            FieldInfo queueField = engineType.GetField("_queueTracks", nf);
+            FieldInfo auditionField = engineType.GetField("_audition", nf);
+            FieldInfo mixAttemptField = engineType.GetField("_mixAttempt", nf);
+            FieldInfo lockedOut = engineType.GetField("_lockedOut", nf);
+            FieldInfo playerField = engineType.GetField("Player", pub);
+            if (seek3 == null || command == null || stateField == null || indexField == null || listField == null
+                || seekSerialField == null || queueField == null || auditionField == null || mixAttemptField == null
+                || lockedOut == null || playerField == null || trackType == null || playerType == null)
+            {
+                Fail("seek echo: Engine reflection seams are missing");
+                return;
+            }
+            string root = Path.Combine(Path.GetTempPath(), "hd2qd-seekecho-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            object probe = engineOf(asm);
+            object player = null;
+            try
+            {
+                engineType.GetField("Root").SetValue(probe, root);
+                player = Activator.CreateInstance(playerType,
+                    Path.Combine(Path.GetTempPath(), "ffmpeg.exe"), Path.Combine(root, "ncm_game_alive.txt"));
+                playerField.SetValue(probe, player);
+                var rows = (System.Collections.IList)queueField.GetValue(probe);
+                rows.Clear();
+                for (int i = 0; i < 2; i++)
+                {
+                    object row = Activator.CreateInstance(trackType);
+                    trackType.GetField("Id").SetValue(row, "s" + i);
+                    trackType.GetField("Title").SetValue(row, "S" + i);
+                    trackType.GetField("Artist").SetValue(row, "A");
+                    trackType.GetField("Duration").SetValue(row, 120.0);
+                    rows.Add(row);
+                }
+                stateField.SetValue(probe, "playing");
+                listField.SetValue(probe, "list7");
+                // The worker moved on to row 2 / serial 8 between Command's echo check and Seek.
+                indexField.SetValue(probe, 1);
+                seekSerialField.SetValue(probe, 8);
+                auditionField.SetValue(probe, true);
+                mixAttemptField.SetValue(probe, "armed");
+                seek3.Invoke(probe, new object[] { 30.0, false, new[] { "list7", "1", "7", "30" } });
+                if (!(bool)auditionField.GetValue(probe) || (string)mixAttemptField.GetValue(probe) != "armed"
+                    || (int)seekSerialField.GetValue(probe) != 8)
+                {
+                    Fail("seek echo: a stale echoed list/row/serial reached the seek side effects after the worker changed the row");
+                    return;
+                }
+                // Matching echo (row 1 / serial 8) passes the same lock and reaches the seek path.
+                indexField.SetValue(probe, 0);
+                command.Invoke(probe, new object[] { "seek list7 1 8 30", 0.0 });
+                if ((bool)auditionField.GetValue(probe) || (string)mixAttemptField.GetValue(probe) != ""
+                    || (int)seekSerialField.GetValue(probe) != 8)
+                {
+                    Fail("seek echo: a matching echoed seek did not reach the seek path");
+                    return;
+                }
+                Pass("seek echo: stale echoes are dropped and the match plus Player.Seek are atomic under _lock");
+            }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? (tie.InnerException ?? tie) : e;
+                Fail("seek echo: Seek threw (" + cause.GetType().Name + ": " + cause.Message + ")");
+            }
+            finally
+            {
+                lockedOut.SetValue(probe, true);
+                playerField.SetValue(probe, null);
+                try { ((IDisposable)probe).Dispose(); } catch { }
+                if (player != null) { try { playerType.GetMethod("Close").Invoke(player, null); } catch { } }
+                try { Directory.Delete(root, true); } catch { }
             }
         }
 

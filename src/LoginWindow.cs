@@ -73,7 +73,7 @@ namespace Hd2Qd.HD2Music
         public LoginWindow(Engine engine)
         {
             _engine = engine;
-            Title = "登录 · HD2 音乐";
+            Title = I18n.Text("登录 · HD2 音乐");
             Width = Math.Max(320.0, Math.Min(560.0, SystemParameters.WorkArea.Width - 40.0));
             MinHeight = 400.0;
             MaxHeight = SystemParameters.WorkArea.Height - 80.0;
@@ -959,6 +959,8 @@ namespace Hd2Qd.HD2Music
             if (!string.Equals(lang, _appliedLang, StringComparison.Ordinal))
             {
                 I18n.Apply(this);
+                // Window.Title is not part of the tree Apply walks
+                Title = I18n.Text("登录 · HD2 音乐");
                 _appliedLang = lang;
             }
             UiState state = _engine.Snapshot();

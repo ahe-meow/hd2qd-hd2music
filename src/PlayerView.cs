@@ -3144,6 +3144,7 @@ namespace Hd2Qd.HD2Music
                     TextBlock text = new TextBlock
                     {
                         Text = line.Text,
+                        Tag = "raw",
                         FontSize = 15.0 * _lyricFontScale,
                         Foreground = Theme.Muted,
                         TextWrapping = TextWrapping.Wrap,
@@ -3155,6 +3156,7 @@ namespace Hd2Qd.HD2Music
                     TextBlock translation = new TextBlock
                     {
                         Text = line.Translation ?? "",
+                        Tag = "raw",
                         FontSize = 12.5 * _lyricFontScale,
                         Foreground = Theme.Muted,
                         Opacity = 0.78,
@@ -3168,6 +3170,7 @@ namespace Hd2Qd.HD2Music
                     TextBlock romanization = new TextBlock
                     {
                         Text = line.Romanization ?? "",
+                        Tag = "raw",
                         FontSize = 12.5 * _lyricFontScale,
                         Foreground = Theme.Muted,
                         Opacity = 0.68,

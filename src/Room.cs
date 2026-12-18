@@ -2603,8 +2603,14 @@ internal sealed class RoomSession : IDisposable
 		}
 		if (host)
 		{
+			// The ballot is read before the gate: as a host it comes from the engine cue, which
+			// takes the engine lock, and Snapshot takes that lock before the room gate. UpdateVote
+			// mutates _votes and the outbox, which PublishLocked/SendOutbox touch under _gate.
 			CurrentBallot(out string ballot, out long serial);
-			UpdateVote(null, null, 0L, false, ballot, serial);
+			lock (_gate)
+			{
+				UpdateVote(null, null, 0L, false, ballot, serial);
+			}
 			string settings = _requests + ":" + _review + ":" + _voting;
 			if (_settingsSent != settings && Enqueue("settings", new Dictionary<string, object>
 			{

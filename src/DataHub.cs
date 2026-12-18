@@ -291,6 +291,24 @@ sealed partial class DataHub
 
 	bool _modInstalled;
 
+	DateTime _nextRust2DeployScan;
+
+	// What the visible deployed 9ba626afa44a3aa3.patch_*.stream says about the installed
+	// build: a Rust2 row size, a legacy row size, or nothing recognizable. Only Legacy
+	// proves the 1.5.x mod is gone; Unknown (e.g. a manual deploy in the game folder while
+	// the game is closed) keeps trusting marker/receipt evidence.
+	DeployedBuild _deployedBuild;
+
+	enum DeployedBuild
+	{
+		Unknown,
+		Rust2,
+		Legacy
+	}
+
+	/// <summary>Test seam: when set, library scanning reads only these folders.</summary>
+	internal static string[] LibrariesOverride;
+
 	/// <summary>The manager's settings folder as its host names it; the default covers a
 	/// plugin opened outside a manager.</summary>
 	internal static string HomeOverride;
@@ -535,18 +553,31 @@ sealed partial class DataHub
 			// asks again, so falling back to HD2Phone would strand every later F7 state write.
 			string markerSession;
 			bool marked = TryRust2Marker(out markerSession);
-			_rust2 = marked || Handshaked;
+			// The official helper answers the rust2 handshake without writing our marker and the
+			// shell stops rewriting start.dat after the first receipt. Keep the 1.5.x root when
+			// the rust data root still holds rust2 evidence (a stale start.dat naming a Rust2
+			// row, or the HD2R2 ready.dat receipt) and no deployed stream proves the installed
+			// build is a legacy one. A marker whose pid no longer matches the running game is
+			// rejected by TryRust2Marker and must not hide that evidence; a deployed legacy
+			// stream also makes a stale marker inadmissible.
+			DeployedBuild deployed = Deployment();
+			bool trustedMarker = marked && deployed != DeployedBuild.Legacy;
+			string evidenceSession = null;
+			bool evidenced = !trustedMarker && deployed != DeployedBuild.Legacy && HasRust2Evidence(out evidenceSession);
+			// A legacy handshake also sets Handshaked; only keep the rust2 root when this
+			// instance was already on it, never turn a 1.2.x handshake into HD2Music.
+			_rust2 = trustedMarker || evidenced || (_rust2 && Handshaked);
 			lock (_stateLock)
 			{
 				ConsumeRedeliver();
-				_session = marked ? markerSession : null;
-				if (marked)
+				_session = trustedMarker ? markerSession : null;
+				if (trustedMarker)
 				{
 					_modVersion = ResolveVisibleVersion(markerSession);
 				}
 				else if (!Handshaked)
 				{
-					_modVersion = null;
+					_modVersion = evidenced ? ResolveVisibleVersion(evidenceSession) : null;
 				}
 			}
 			return;
@@ -598,13 +629,140 @@ sealed partial class DataHub
 			else if (key == "pid") pidText = value;
 			else if (key == "session") markedSession = value;
 		}
-		if (protocol != "rust2" || !int.TryParse(pidText, out int pid) || pid != _pid()
-			|| !IsSession(markedSession))
+		if (protocol != "rust2" || !int.TryParse(pidText, out int pid) || !IsSession(markedSession))
+		{
+			return false;
+		}
+		// The marker is only written by a real rust2 handshake, so with the game closed it
+		// still names the mod the plugin is talking to: picks and settings written between
+		// sessions must stay on the 1.5.x root. A running game with a different pid is a new
+		// session and must handshake on its own.
+		int live = _pid();
+		if (live > 0 && pid != live)
 		{
 			return false;
 		}
 		session = markedSession.ToLowerInvariant();
 		return true;
+	}
+
+	bool HasRust2Evidence(out string session)
+	{
+		session = null;
+		if (string.IsNullOrEmpty(_rustRoot) || Deployment() == DeployedBuild.Legacy)
+		{
+			return false;
+		}
+		bool evidenced = false;
+		try
+		{
+			byte[] head = new byte[5];
+			using (FileStream stream = File.OpenRead(Path.Combine(_rustRoot, "hd2_music_ready.dat")))
+			{
+				if (stream.Read(head, 0, head.Length) == head.Length)
+				{
+					string magic = Encoding.ASCII.GetString(head);
+					if (magic == "HD2R2")
+					{
+						evidenced = true;
+					}
+				}
+			}
+		}
+		catch (IOException)
+		{
+		}
+		catch (UnauthorizedAccessException)
+		{
+		}
+		try
+		{
+			FileInfo info = new FileInfo(Path.Combine(_rustRoot, "hd2_music_start.dat"));
+			if (info.Exists && info.Length > 0 && info.Length <= 128)
+			{
+				string text = File.ReadAllText(info.FullName, Encoding.ASCII);
+				int at = text.IndexOf(':');
+				if (at > 0)
+				{
+					string candidate = text.Substring(0, at);
+					foreach (Payload item in Rows())
+					{
+						if (item.Rust2 && SameSession(item.Session, candidate))
+						{
+							session = candidate;
+							return true;
+						}
+					}
+				}
+			}
+		}
+		catch (IOException)
+		{
+		}
+		catch (UnauthorizedAccessException)
+		{
+		}
+		return evidenced;
+	}
+
+	/// <summary>Classifies the visible deployed 9ba626afa44a3aa3.patch_*.stream against the
+	/// pinned rows: a Rust2 row size, a legacy row size, or nothing recognizable. The first
+	/// recognized candidate decides in Candidates order (game data folder, then libraries),
+	/// so a leftover library copy cannot outvote the stream installed in the game folder.
+	/// Stale helper evidence or a stale marker is only rejected when a legacy stream is
+	/// visibly deployed. Cached for one second like ModInstalled.</summary>
+	DeployedBuild Deployment()
+	{
+		if (DateTime.UtcNow >= _nextRust2DeployScan)
+		{
+			_deployedBuild = ScanDeployedBuild();
+			_nextRust2DeployScan = DateTime.UtcNow.AddSeconds(1.0);
+		}
+		return _deployedBuild;
+	}
+
+	DeployedBuild ScanDeployedBuild()
+	{
+		foreach (string path in Candidates(false))
+		{
+			string name = Path.GetFileName(path);
+			if (!name.StartsWith("9ba626afa44a3aa3.patch_", StringComparison.OrdinalIgnoreCase)
+				|| !name.EndsWith(".stream", StringComparison.OrdinalIgnoreCase))
+			{
+				continue;
+			}
+			long length;
+			try
+			{
+				FileInfo info = new FileInfo(path);
+				if (!info.Exists)
+				{
+					continue;
+				}
+				length = info.Length;
+			}
+			catch (IOException)
+			{
+				continue;
+			}
+			catch (UnauthorizedAccessException)
+			{
+				continue;
+			}
+			if (length <= 0 || length > MaxPayload)
+			{
+				continue;
+			}
+			foreach (Payload item in Rows())
+			{
+				if (item.Size != length)
+				{
+					continue;
+				}
+				return item.Rust2 ? DeployedBuild.Rust2 : DeployedBuild.Legacy;
+			}
+		}
+		return DeployedBuild.Unknown;
 	}
 
 	public void Tick()
@@ -834,6 +992,11 @@ sealed partial class DataHub
 	IEnumerable<string> Libraries()
 	{
 		List<string> found = new List<string>();
+		if (LibrariesOverride != null)
+		{
+			found.AddRange(LibrariesOverride);
+			return found;
+		}
 		string config = Path.Combine(Util.SettingsHome, "config.json");
 		string raw = Util.ReadText(config);
 		if (raw != null)
@@ -1046,6 +1209,23 @@ sealed partial class DataHub
 		try
 		{
 			Util.AtomicWrite(Path.Combine(_root, "hd2_music_ready.dat"), Encoding.ASCII.GetBytes(request));
+			// The legacy handshake means the installed mod is the 1.2.x one: drop the rust2
+			// marker and any rust2 evidence so a closed game and later restarts resolve HD2Phone again.
+			try
+			{
+				File.Delete(Path.Combine(_root, ProtocolMarker));
+				if (!string.IsNullOrEmpty(_rustRoot))
+				{
+					File.Delete(Path.Combine(_rustRoot, "hd2_music_start.dat"));
+					File.Delete(Path.Combine(_rustRoot, "hd2_music_ready.dat"));
+				}
+			}
+			catch (IOException)
+			{
+			}
+			catch (UnauthorizedAccessException)
+			{
+			}
 			_approved = request;
 			_handshaked = true;
 			_handshakePid = _pid();

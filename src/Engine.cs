@@ -289,6 +289,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	private DateTime _nextLockTry;
 
+	// Startup work skipped while the helper held the lock (queue restore and saved-session
+	// account read) runs once when the retry takes the lock over.
+	private bool _takeoverStartupDone;
+
 	private DateTime _nextTrace;
 
 	private int _silentTicks;
@@ -1629,8 +1633,6 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	public void Start()
 	{
 		Directory.CreateDirectory(Root);
-		LoadLocalFolders();
-		LoadLocalFavorites();
 		LoadHistory();
 		LoadAudioDevice();
 		_mania = new ManiaCatalog(Root);
@@ -1650,9 +1652,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		Player = new StreamPlayer(FfmpegPath, ModPath("ncm_game_alive.txt"));
 		Player.Spatial = _spatial;
 		ApplyAudioDevice();
-		_spatialEnabled = Util.ReadText(ModPath("ncm_spatial.txt"))?.Trim() == "1";
-		_spatial.Enabled = _spatialEnabled;
 		Player.GameWatch.Start();
+		// Sample the game pid before Peek: a 1.5.x rust2 handshake marker names the running pid,
+		// and waiting for the watch thread to sample it first leaves _rust2 false and strands
+		// the pick sync on the legacy root.
+		Player.GameWatch.Sample();
 		_dataHub = new DataHub(Root, EffectiveRustDataRoot, EffectiveRustModRoot, delegate
 		{
 			return Player.GameWatch.Pid;
@@ -1667,6 +1671,16 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				}
 			});
 		});
+		// Resolve the active mod root before LoadSettings runs the pick syncs: a 1.5.x
+		// handshake marker otherwise leaves ModPath on the legacy root and the synced
+		// translation/lyric-offset picks are written where the mod never reads them.
+		_dataHub.Peek();
+		// The local library and the spatial flag live beside the mod state too: load them
+		// after Peek so a 1.5.x root never reads (and later overwrites) the legacy copies.
+		LoadLocalFolders();
+		LoadLocalFavorites();
+		_spatialEnabled = Util.ReadText(ModPath("ncm_spatial.txt"))?.Trim() == "1";
+		_spatial.Enabled = _spatialEnabled;
 		LoadSettings();
 		RestoreQueue();
 		_worker = new Thread(WorkerRun)
@@ -1691,7 +1705,11 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// catalog opens every .osz: both are disk work and belong to the worker, so a big
 		// library cannot freeze the manager before its first frame
 		Post(StartupLoad);
-		if (Api.Session.LoggedIn)
+		if (_lockedOut)
+		{
+			// The helper owns playback and the account: never announce or start an account read.
+		}
+		else if (Api.Session.LoggedIn)
 		{
 			long generation;
 			lock (_lock)
@@ -2609,7 +2627,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				committed = true;
 			}
 		}
-		if (committed && upgraded)
+		if (!_lockedOut && committed && upgraded)
 		{
 			SaveLocalIndex();
 		}
@@ -5277,9 +5295,35 @@ public sealed partial class Engine : IDisposable, IRoomHost
 						// The helper owned the shared stop_on_game_exit.txt while locked out;
 						// re-resolve now so a change made there survives the handoff.
 						SyncStopOnGameExit();
+						SyncTranslation();
+						SyncLyricOffsets();
+						// LoadSettings ran while _lockedOut was still set and forced SMTC
+						// follow off; restore the saved setting now that we own the state.
+						_smtcFollow = ReadSetting("ncm_plugin_smtc.txt", "0") == "1";
 						lock (_lock)
 						{
 							_notice = "";
+						}
+						// Startup work skipped while the helper held the lock: restore the saved
+						// queue and read the saved-session account once now that this window owns
+						// playback again.
+						if (!_takeoverStartupDone)
+						{
+							_takeoverStartupDone = true;
+							RestoreQueue();
+							if (Api != null && Api.Session.LoggedIn)
+							{
+								long generation;
+								lock (_lock)
+								{
+									generation = _authGeneration;
+									_notice = "正在读取已保存的登录状态…";
+								}
+								Post(delegate
+								{
+									RefreshAccount(initial: true, generation: generation);
+								});
+							}
 						}
 						Util.Log("lock acquired on retry, holder was " + ((was > 0) ? was.ToString(CultureInfo.InvariantCulture) : "?"));
 					}
@@ -5738,6 +5782,8 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		// plugin's pick file holds the listener's explicit choice and wins, the shared file is
 		// the fallback (absent means ON, matching the mod default).
 		SyncStopOnGameExit();
+		SyncTranslation();
+		SyncLyricOffsets();
 		int savedVolume = 65;
 		if (int.TryParse(ReadSetting("ncm_volume.txt", null), NumberStyles.Integer,
 			CultureInfo.InvariantCulture, out int volume))
@@ -6135,6 +6181,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void RefreshAccount()
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		long generation;
 		lock (_lock)
 		{
@@ -6320,6 +6370,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void BeginQrLogin()
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		long generation;
 		lock (_lock)
 		{
@@ -6610,6 +6664,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void CookieLogin(string raw)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		raw = (raw ?? "").Trim();
 		if (raw.StartsWith("cookie:", StringComparison.OrdinalIgnoreCase))
 		{
@@ -6717,6 +6775,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void NeteasePasswordLogin(string account, string password)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		string name = (account ?? "").Trim();
 		if (name.Length == 0 || string.IsNullOrEmpty(password))
 		{
@@ -6832,6 +6894,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>Fetch a playlist for browsing only. The live queue and the song are untouched.</summary>
 	public void PreviewPlaylist(Playlist playlist)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		if (playlist == null)
 		{
 			return;
@@ -6921,6 +6987,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// replaces the whole queue with the browsed list.</summary>
 	public void PlayPreviewTrack(Track track)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		if (track == null)
 		{
 			return;
@@ -6941,6 +7011,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void AddTrackToQueue(Track track)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		if (track == null)
 		{
 			return;
@@ -6956,6 +7030,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>Insert a browsed track right after the song playing and make it the next one.</summary>
 	public void PlayNextTrack(Track track)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		if (track == null)
 		{
 			return;
@@ -6977,6 +7055,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	void LoadPlaylist(Playlist playlist, bool play)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		if (playlist == null)
 		{
 			return;
@@ -7740,6 +7822,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void Search(string keyword)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		keyword = Util.Clean(keyword).Trim();
 		if (keyword.Length > 60)
 		{
@@ -7816,6 +7902,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void SearchMore(string serial)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		string keyword;
 		int offset;
 		int currentSerial;
@@ -7886,6 +7976,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void RadioSearch(string keyword)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		keyword = Util.Clean(keyword ?? "").Trim();
 		if (keyword.Length > 60)
 		{
@@ -8244,6 +8338,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void BeginKugouQrLogin()
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		long generation;
 		lock (_lock)
 		{
@@ -8366,6 +8464,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void KugouSendSms(string phone)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		string raw = (phone ?? "").Trim();
 		string digits = ParseKugouPhone(raw);
 		if (digits.Length == 0)
@@ -8424,6 +8526,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void KugouLoginBySms(string code)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		string phone;
 		long generation;
 		lock (_lock)
@@ -8487,6 +8593,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void KugouChooseAccount(string userId)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		string phone;
 		string code;
 		long generation;
@@ -8538,6 +8648,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void KugouLoginByPassword(string username, string password)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		long generation;
 		lock (_lock)
 		{
@@ -8577,6 +8691,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void KugouTokenLogin(string userId, string token)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		string user = (userId ?? "").Trim();
 		string tok = (token ?? "").Trim();
 		if (user.Length == 0 || tok.Length == 0)
@@ -9060,6 +9178,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void RadioDirectory()
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		Dictionary<string, string> cookies = Api.Session.Cookies;
 		int serial;
 		lock (_lock)
@@ -9109,6 +9231,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// which is what the panel's own button sends.</summary>
 	public void RadioMore(string offset)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		string keyword;
 		int at;
 		int serial;
@@ -9166,6 +9292,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void Podcast(string channelId)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		Dictionary<string, string> cookies = Api.Session.Cookies;
 		lock (_lock)
 		{
@@ -9347,6 +9477,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// <summary>Append one 20-episode page when the episode list is scrolled to the bottom.</summary>
 	public void PodcastMore(string channel, string offset)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		string channelId;
 		string at;
 		int serial;
@@ -9557,6 +9691,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void LoadRecommendations(bool more)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		int offset;
 		HashSet<string> exclude;
 		int serial;
@@ -9675,6 +9813,15 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private void UpdateMix()
 	{
 		if (Player == null)
+		{
+			return;
+		}
+		// During a chart run the player belongs to the chart once it actually owns StreamPlayer:
+		// no queue prefetch may be armed (PlayPcm would crossfade the chart's EOF into the
+		// queue's next song) and the chart's transition marker is not ours to consume. While
+		// the chart is only loading/ready it does not own the player yet, so the queue keeps
+		// its own transition handling.
+		if (ManiaOwnsPlayback && _mania.Session.PlayerOwned)
 		{
 			return;
 		}
@@ -10513,6 +10660,36 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	{
 		string key = LyricOffsetKey(source);
 		int clamped = Math.Max(-3000, Math.Min(3000, ms));
+		if (_lockedOut)
+		{
+			// The helper owns ncm_lyric_offsets.txt while it holds the lock: keep the listener's
+			// pick in the plugin's own file (Root) and never write the helper's data root.
+			Dictionary<string, int> picked;
+			string pickedText = ReadSetting("ncm_lyric_offsets_pick.txt", null);
+			try
+			{
+				picked = ParseLyricOffsets(string.IsNullOrEmpty(pickedText)
+					? (Util.ReadText(Path.Combine(StateRootWithFreshFile(), "ncm_lyric_offsets.txt")) ?? "")
+					: pickedText);
+			}
+			catch
+			{
+				picked = ParseLyricOffsets("");
+			}
+			picked[key] = clamped;
+			WriteSetting("ncm_lyric_offsets_pick.txt",
+				"local=" + picked["local"].ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "netease=" + picked["netease"].ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "smtc=" + picked["smtc"].ToString(CultureInfo.InvariantCulture) + "\n");
+			lock (_lock)
+			{
+				_lyricOffsets["local"] = picked["local"];
+				_lyricOffsets["netease"] = picked["netease"];
+				_lyricOffsets["smtc"] = picked["smtc"];
+			}
+			_lyricOffsetAt = DateTime.UtcNow;
+			return clamped;
+		}
 		Dictionary<string, int> offsets;
 		try
 		{
@@ -10545,6 +10722,41 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		}
 		_lyricOffsetAt = DateTime.UtcNow;
 		return clamped;
+	}
+
+	/// <summary>Apply a locked-out lyric-offset pick to the shared file once the plugin owns
+	/// playback again, then drop the pick so a later game-side change is not shadowed. While
+	/// locked out the helper owns the shared file: it is read as fallback, never written.</summary>
+	private void SyncLyricOffsets()
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		string pick = ReadSetting("ncm_lyric_offsets_pick.txt", null);
+		if (string.IsNullOrEmpty(pick) || !Regex.IsMatch(pick, "(?m)^(local|netease|smtc)=-?[0-9]{1,5}"))
+		{
+			return;
+		}
+		Dictionary<string, int> offsets = ParseLyricOffsets(pick);
+		try
+		{
+			Util.AtomicWrite(ModPath("ncm_lyric_offsets.txt"),
+				"local=" + offsets["local"].ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "netease=" + offsets["netease"].ToString(CultureInfo.InvariantCulture) + "\n"
+				+ "smtc=" + offsets["smtc"].ToString(CultureInfo.InvariantCulture) + "\n");
+		}
+		catch
+		{
+			return;
+		}
+		try
+		{
+			File.Delete(Path.Combine(Root, "ncm_lyric_offsets_pick.txt"));
+		}
+		catch
+		{
+		}
 	}
 
 	/// <summary>Adjust the offset of the active playback source (local list -> local=, otherwise
@@ -11109,6 +11321,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	/// their cue published; the default false covers every user-facing caller.</summary>
 	public void Seek(double position, bool carriedEpoch = false)
 	{
+		Seek(position, carriedEpoch, null);
+	}
+
+	/// <summary>Seek with an optional mod echo: the list, row and serial the game was shown. The
+	/// echo is matched again under _lock immediately before Player.Seek so a worker starting the
+	/// next row between Command's check and this call cannot receive the old row's position.</summary>
+	private void Seek(double position, bool carriedEpoch, string[] echo)
+	{
 		if (_lockedOut)
 		{
 			Dictionary<string, string> state = HelperState();
@@ -11119,10 +11339,24 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			}
 			return;
 		}
+		if (echo != null)
+		{
+			lock (_lock)
+			{
+				if (!SeekFieldsMatch(echo))
+				{
+					return;
+				}
+			}
+		}
 		ResetMix();
 		StopAudition(restorePause: false);
 		lock (_lock)
 		{
+			if (echo != null && !SeekFieldsMatch(echo))
+			{
+				return;
+			}
 			if (_state != "playing" && _state != "paused")
 			{
 				return;
@@ -12122,6 +12356,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void SendSms(string entered)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		Match match = Regex.Match((entered ?? "").Trim(), "^(?:\\+(\\d{1,3})\\s*)?(\\d{5,20})$");
 		if (!match.Success)
 		{
@@ -12189,6 +12427,10 @@ public sealed partial class Engine : IDisposable, IRoomHost
 
 	public void SubmitSms(string code)
 	{
+		if (_lockedOut)
+		{
+			return;
+		}
 		PasswordCredentials sms;
 		long generation;
 		lock (_lock)
@@ -13117,12 +13359,46 @@ public sealed partial class Engine : IDisposable, IRoomHost
 		return true;
 	}
 
-	public bool TranslationEnabled => ReadTranslation(EffectiveModRoot);
+	public bool TranslationEnabled
+	{
+		get
+		{
+			if (_lockedOut)
+			{
+				string pick = ReadSetting("ncm_translation_pick.txt", null);
+				if (pick == "0" || pick == "1")
+				{
+					return pick == "1";
+				}
+				// The helper's 1.5.x appearance file lives in the rust mod root even when no
+				// rust2 marker resolved _dataHub.ModRoot; prefer it over the legacy copy.
+				string root = EffectiveRustModRoot;
+				if (File.Exists(Path.Combine(root, "ncm_player_appearance.txt")))
+				{
+					return ReadTranslation(root);
+				}
+			}
+			return ReadTranslation(EffectiveModRoot);
+		}
+	}
 
 	/// <summary>Flip only translation= in the game's appearance file: theme, opacity, hue and the
 	/// rest belong to the game's own appearance page. The mod reads this on (re)enable, so the
-	/// plugin does not pretend the change is live in a running game.</summary>
+	/// plugin does not pretend the change is live in a running game. While the helper holds the
+	/// lock the appearance file belongs to its data root: the choice goes to the plugin's own
+	/// pick file instead and is applied when the plugin takes the lock back.</summary>
 	public void SetTranslation(bool on)
+	{
+		if (_lockedOut)
+		{
+			WriteSetting("ncm_translation_pick.txt", on ? "1" : "0");
+			return;
+		}
+		WriteAppearanceTranslation(on);
+		Diagnostic("translation", "value=" + (on ? "1" : "0"));
+	}
+
+	private void WriteAppearanceTranslation(bool on)
 	{
 		string path = ModPath("ncm_player_appearance.txt");
 		List<string> lines = new List<string>();
@@ -13153,7 +13429,36 @@ public sealed partial class Engine : IDisposable, IRoomHost
 			lines.Add("translation=" + (on ? "1" : "0"));
 		}
 		Util.AtomicWrite(path, string.Join("\n", lines) + "\n");
-		Diagnostic("translation", "value=" + (on ? "1" : "0"));
+	}
+
+	/// <summary>Apply a locked-out translation pick to the game's appearance file once the plugin
+	/// owns the lock again, then drop the pick so a later game-side F7 change is not shadowed.</summary>
+	private void SyncTranslation()
+	{
+		if (_lockedOut)
+		{
+			return;
+		}
+		string pick = ReadSetting("ncm_translation_pick.txt", null);
+		if (pick != "0" && pick != "1")
+		{
+			return;
+		}
+		try
+		{
+			WriteAppearanceTranslation(pick == "1");
+		}
+		catch
+		{
+			return;
+		}
+		try
+		{
+			File.Delete(Path.Combine(Root, "ncm_translation_pick.txt"));
+		}
+		catch
+		{
+		}
 	}
 
 	/// <summary>Write everything a bug report needs into one file next to the state file: what the
@@ -13966,7 +14271,7 @@ public sealed partial class Engine : IDisposable, IRoomHost
 				if (text2 == "seek" && SeekFields(value, 4, out var seekFields)
 					&& double.TryParse(seekFields[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var result4))
 				{
-					Seek(result4);
+					Seek(result4, false, seekFields);
 				}
 				break;
 			case 'p':
@@ -14117,7 +14422,14 @@ public sealed partial class Engine : IDisposable, IRoomHost
 	private bool SeekFields(string value, int count, out string[] fields)
 	{
 		fields = value.Split(new char[2] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-		return fields.Length == count
+		return fields.Length == count && SeekFieldsMatch(fields);
+	}
+
+	/// <summary>Match the echoed list/row/serial against the current track. Callers that act on
+	/// the match hold _lock so the check and the seek are atomic with the worker's track change.</summary>
+	private bool SeekFieldsMatch(string[] fields)
+	{
+		return fields != null && fields.Length >= 3
 			&& fields[0] == _currentListId
 			&& fields[1] == (_index + 1).ToString(CultureInfo.InvariantCulture)
 			&& fields[2] == _seekSerial.ToString(CultureInfo.InvariantCulture);

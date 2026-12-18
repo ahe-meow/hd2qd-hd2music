@@ -1183,6 +1183,7 @@ namespace Hd2Qd.HD2Music
                 TextBlock title = new TextBlock
                 {
                     Text = rows[i],
+                    Tag = "raw",
                     FontSize = 12.0,
                     Foreground = current ? Theme.Yellow : Theme.Ink,
                     FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal,
