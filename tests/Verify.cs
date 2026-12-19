@@ -427,6 +427,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Fail("local footer count check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
             CheckLocalMusicUi(asm);
+            try { CheckLibraryInitialView(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("library initial view check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckLocalMusicEngine(asm);
             try { CheckUpstreamMusicCandidate(asm); }
             catch (Exception e)
@@ -15410,6 +15416,87 @@ namespace Hd2Qd.HD2Music.Verify
                 }
             }
             Pass("LIBRARY local-music selector, page view and bilingual labels present");
+        }
+
+        /// <summary>First entry into LIBRARY highlights 推荐歌单, so the card grid must come from
+        /// UiState.Recommended (not UiState.Lists, 我的歌单) and a recommended read must be
+        /// requested; both the highlight and the data source derive from _libraryView.</summary>
+        static void CheckLibraryInitialView(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type playlistType = asm.GetType("Hd2Qd.HD2Music.Playlist", true);
+            Type engineType = asm.GetType("Hd2Qd.HD2Music.Engine", true);
+            Type themeType = asm.GetType("Hd2Qd.HD2Music.Theme", true);
+            MethodInfo refreshLibrary = player.GetMethod("RefreshLibrary", nf);
+            MethodInfo show = player.GetMethod("ShowPage", nf);
+            MethodInfo styleOf = themeType?.GetMethod("S", BindingFlags.Static | BindingFlags.NonPublic);
+            FieldInfo recommendedField = player.GetField("_recommendedButton", nf);
+            FieldInfo mineField = player.GetField("_myPlaylistsButton", nf);
+            FieldInfo cardsField = player.GetField("_cards", nf);
+            FieldInfo recommendState = engineType?.GetField("_recommendState", nf);
+            if (refreshLibrary == null || show == null || styleOf == null || recommendedField == null
+                || mineField == null || cardsField == null || recommendState == null)
+            {
+                Fail("library initial view seams are missing");
+                return;
+            }
+            object engine = engineOf(asm);
+            var view = (FrameworkElement)Activator.CreateInstance(player, engine);
+            show.Invoke(view, new object[] { "library" });
+            MethodInfo stop = player.GetMethod("Stop", nf);
+            if (stop != null) stop.Invoke(view, null);
+            if (string.IsNullOrEmpty(recommendState.GetValue(engine) as string))
+            {
+                Fail("entering LIBRARY with 推荐歌单 selected never requested the recommended playlists");
+                return;
+            }
+            var primary = (Style)styleOf.Invoke(null, new object[] { "Primary" });
+            if (((Button)recommendedField.GetValue(view)).Style != primary
+                || ((Button)mineField.GetValue(view)).Style == primary)
+            {
+                Fail("LIBRARY should open with 推荐歌单 highlighted, not 我的歌单");
+                return;
+            }
+            object state = Activator.CreateInstance(stateType);
+            Func<string, string, object> playlist = delegate(string id, string name)
+            {
+                object p = Activator.CreateInstance(playlistType);
+                playlistType.GetField("Id").SetValue(p, id);
+                playlistType.GetField("Name").SetValue(p, name);
+                return p;
+            };
+            ((System.Collections.IList)stateType.GetField("Lists").GetValue(state)).Add(playlist("p1", "我的歌单一"));
+            ((System.Collections.IList)stateType.GetField("Recommended").GetValue(state)).Add(playlist("r1", "推荐歌单一"));
+            refreshLibrary.Invoke(view, new object[] { state });
+            Func<DependencyObject, string> cardName = delegate(DependencyObject node)
+            {
+                var stack = new Stack<DependencyObject>();
+                stack.Push(node);
+                while (stack.Count > 0)
+                {
+                    DependencyObject current = stack.Pop();
+                    if (current is TextBlock block && (block.Tag as string) == "raw")
+                    {
+                        return block.Text;
+                    }
+                    int count = VisualTreeHelper.GetChildrenCount(current);
+                    for (int i = count - 1; i >= 0; i--)
+                    {
+                        stack.Push(VisualTreeHelper.GetChild(current, i));
+                    }
+                }
+                return "";
+            };
+            var cards = (Panel)cardsField.GetValue(view);
+            string shown = cards.Children.Count == 0 ? "" : cardName(cards.Children[0]);
+            if (shown != "推荐歌单一")
+            {
+                Fail("LIBRARY opens with 推荐歌单 highlighted but renders \"" + shown + "\" (expected 推荐歌单一)");
+                return;
+            }
+            Pass("LIBRARY first entry highlights 推荐歌单, requests recommendations and shows them");
         }
 
         static void CheckLocalMusicEngine(Assembly asm)

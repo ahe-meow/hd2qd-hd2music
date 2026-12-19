@@ -130,7 +130,6 @@ namespace Hd2Qd.HD2Music
         TextBlock _libraryCount;
         TextBlock _libraryEmpty;
         Button _recommendedButton;
-        bool _showRecommended;
         string _libraryView = "recommended";
         string _librarySignature = "";
 
@@ -2385,7 +2384,7 @@ namespace Hd2Qd.HD2Music
             actions.Children.Add(GhostButton("刷新", delegate
             {
                 _engine.RefreshAccount();
-                if (_showRecommended)
+                if (_libraryView == "recommended")
                 {
                     _engine.LoadRecommendations();
                 }
@@ -3784,6 +3783,11 @@ namespace Hd2Qd.HD2Music
                 {
                     _engine.RefreshAccount();
                 }
+                if (_libraryView == "recommended" && state.Recommended.Count == 0
+                    && string.IsNullOrEmpty(state.RecommendState))
+                {
+                    _engine.LoadRecommendations();
+                }
                 _engine.SetVisiblePlaylists(state.Lists.Take(12).Select(p => p.Id).ToList());
             }
             else
@@ -4362,19 +4366,13 @@ namespace Hd2Qd.HD2Music
                 return;
             }
             _libraryView = view;
-            _showRecommended = view == "recommended";
             _libraryDetail.Visibility = Visibility.Collapsed;
             _librarySignature = "";
-            if (_showRecommended)
+            if (view == "recommended")
             {
                 _engine.LoadRecommendations();
             }
             Refresh();
-        }
-
-        void SelectPlaylists(bool recommended)
-        {
-            SelectLibraryView(recommended ? "recommended" : "mine");
         }
 
         void RefreshLibrary(UiState state)
@@ -4391,7 +4389,8 @@ namespace Hd2Qd.HD2Music
                 RefreshLocal(state);
                 return;
             }
-            List<Playlist> source = _showRecommended ? state.Recommended : state.Lists;
+            bool recommended = _libraryView == "recommended";
+            List<Playlist> source = recommended ? state.Recommended : state.Lists;
             _libraryCount.Text = source.Count.ToString();
             // the detail pane has its own signature: refreshing the card grid early must not
             // starve it of the fetched tracks
@@ -4399,7 +4398,7 @@ namespace Hd2Qd.HD2Music
             {
                 RefreshDetail(state);
             }
-            string signature = (_showRecommended ? "r:" : "p:") + string.Join("|", source.Select(p => p.Id + p.Name));
+            string signature = (recommended ? "r:" : "p:") + string.Join("|", source.Select(p => p.Id + p.Name));
             if (signature == _librarySignature)
             {
                 return;
