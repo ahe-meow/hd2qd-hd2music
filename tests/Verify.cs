@@ -433,6 +433,12 @@ namespace Hd2Qd.HD2Music.Verify
                 Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
                 Fail("library initial view check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
             }
+            try { CheckBrandSubtitle(asm); }
+            catch (Exception e)
+            {
+                Exception cause = e is TargetInvocationException tie ? tie.InnerException : e;
+                Fail("brand subtitle check threw " + (cause == null ? "null" : cause.GetType().FullName + ": " + cause.Message));
+            }
             CheckLocalMusicEngine(asm);
             try { CheckUpstreamMusicCandidate(asm); }
             catch (Exception e)
@@ -15497,6 +15503,55 @@ namespace Hd2Qd.HD2Music.Verify
                 return;
             }
             Pass("LIBRARY first entry highlights 推荐歌单, requests recommendations and shows them");
+        }
+
+        /// <summary>The brand subtitle under HD2 MUSIC must name the active source, in both
+        /// languages: 网易云 / 酷狗 · 管理器联动 and NETEASE / KUGOU · MANAGER LINK.</summary>
+        static void CheckBrandSubtitle(Assembly asm)
+        {
+            const BindingFlags nf = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type player = asm.GetType("Hd2Qd.HD2Music.PlayerView", true);
+            Type stateType = asm.GetType("Hd2Qd.HD2Music.UiState", true);
+            Type i18n = asm.GetType("Hd2Qd.HD2Music.I18n", true);
+            FieldInfo subtitleField = player.GetField("_brandSubtitle", nf);
+            MethodInfo refreshCore = player.GetMethod("RefreshCore", nf);
+            var mode = i18n?.GetField("_mode", BindingFlags.Static | BindingFlags.NonPublic);
+            if (subtitleField == null || refreshCore == null || mode == null)
+            {
+                Fail("brand subtitle seams are missing");
+                return;
+            }
+            string saved = (string)mode.GetValue(null);
+            try
+            {
+                var view = (FrameworkElement)Activator.CreateInstance(player, engineOf(asm));
+                var subtitle = (TextBlock)subtitleField.GetValue(view);
+                object state = Activator.CreateInstance(stateType);
+                var cases = new[]
+                {
+                    new[] { "zh-CN", "netease", "网易云 · 管理器联动" },
+                    new[] { "zh-CN", "kugou", "酷狗 · 管理器联动" },
+                    new[] { "en", "netease", "NETEASE · MANAGER LINK" },
+                    new[] { "en", "kugou", "KUGOU · MANAGER LINK" }
+                };
+                foreach (string[] row in cases)
+                {
+                    mode.SetValue(null, row[0]);
+                    stateType.GetField("SearchSource").SetValue(state, row[1]);
+                    refreshCore.Invoke(view, new object[] { state });
+                    if (subtitle.Text != row[2])
+                    {
+                        Fail("brand subtitle under " + row[0] + " / " + row[1] + " reads \"" + subtitle.Text
+                            + "\" (expected \"" + row[2] + "\")");
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                mode.SetValue(null, saved);
+            }
+            Pass("brand subtitle follows the active source in both languages");
         }
 
         static void CheckLocalMusicEngine(Assembly asm)

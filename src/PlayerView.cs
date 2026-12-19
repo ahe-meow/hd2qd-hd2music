@@ -40,6 +40,7 @@ namespace Hd2Qd.HD2Music
 
         Border _led;
         TextBlock _stateText;
+        TextBlock _brandSubtitle;
         Button _accountButton;
         Button _settingsButton;
         Border _sheet;
@@ -516,14 +517,15 @@ namespace Hd2Qd.HD2Music
                 FontWeight = FontWeights.Bold,
                 Foreground = Theme.Ink
             });
-            brandWords.Children.Add(new TextBlock
+            _brandSubtitle = new TextBlock
             {
                 Text = "NETEASE · MANAGER LINK",
                 FontFamily = Theme.Font("Mono"),
                 FontSize = 8.5,
                 Foreground = Theme.Muted,
                 Margin = new Thickness(0.0, 1.0, 0.0, 0.0)
-            });
+            };
+            brandWords.Children.Add(_brandSubtitle);
             brand.Children.Add(brandWords);
             grid.Children.Add(brand);
 
@@ -4215,6 +4217,8 @@ namespace Hd2Qd.HD2Music
                         StringComparison.OrdinalIgnoreCase) ? "Primary" : "Ghost");
                 }
             }
+            _brandSubtitle.Text = I18n.Text(string.Equals(state.SearchSource, "kugou", StringComparison.OrdinalIgnoreCase)
+                ? "KUGOU · MANAGER LINK" : "NETEASE · MANAGER LINK");
             _sheetAccount.Text = string.IsNullOrEmpty(state.Account) ? I18n.Text("未登录") : state.Account;
             _sheetLock.Text = _engine.IsLockedOut ? I18n.Text("网易云在线助手已在运行：点击播放会转交助手；本插件不写状态文件。") : "";
 
